@@ -331,8 +331,8 @@ test("encodeEnvelope round-trips a device frame the relay would send", () => {
     kind: "POS",
     sim: false,
     atMs: 1_772_000_006_000,
-    lat: 37.7544,
-    lon: -122.4477,
+    lat: 37.775,
+    lon: -122.419,
   };
   assert.equal(shouldPublish(frame), true);
   const env = encodeEnvelope(frame, "lsk-field", 1_772_000_006_000);
@@ -340,6 +340,6 @@ test("encodeEnvelope round-trips a device frame the relay would send", () => {
   applyNetFrame(env);
   const node = getSnapshot().nodes.get(0xcda172e0);
   assert.ok(node);
-  assert.equal(node.lat, 37.7544);
+  assert.equal(node.lat, 37.775);
   assert.equal(node.viaNet, true);
 });
