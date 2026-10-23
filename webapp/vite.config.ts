@@ -27,7 +27,7 @@ function offlineWorker(): Plugin {
       outDir = config.build.outDir
     },
     closeBundle() {
-      const shell: string[] = ['/', '/manifest.webmanifest']
+      const shell: string[] = ['/', '/manifest.webmanifest', '/anatomy/index.html']
       const walk = (dir: string): void => {
         for (const entry of readdirSync(dir)) {
           const full = join(dir, entry)
@@ -75,9 +75,10 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin || url.pathname.startsWith('/api')) return
 
   if (request.mode === 'navigate') {
-    // The app is a single page: any route serves the shell, offline included.
+    // Anatomy has its own entry point; the analyzer shell cannot render it.
+    const fallback = /^\\/anatomy(?:\\/|$)/.test(url.pathname) ? '/anatomy/index.html' : '/'
     event.respondWith(
-      fetch(request).catch(() => caches.match('/').then((hit) => hit ?? caches.match('/index.html'))),
+      fetch(request).catch(() => caches.match(fallback).then((hit) => hit ?? caches.match('/index.html'))),
     )
     return
   }
@@ -142,10 +143,11 @@ export default defineConfig({
   plugins: [react(), coverageAPI(), offlineWorker()],
   build: {
     rollupOptions: {
-      // Multi-page: the analyzer at / and the browser flasher at /flash/.
+      // Separate entry points keep the anatomy model out of the analyzer.
       input: {
         main: join(__dirname, 'index.html'),
         flash: join(__dirname, 'flash', 'index.html'),
+        anatomy: join(__dirname, 'anatomy', 'index.html'),
       },
     },
   },
