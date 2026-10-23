@@ -1,0 +1,49 @@
+{
+  "gadgets_sh_revision": "27c0c7c9b29f5f3a12bd9d6335715448dc0c38b2",
+  "board_photo": {
+    "file": "assets/board-reference.jpg",
+    "url": "https://wiki.lilygo.cc/products/t-deck-series/t-deck/index/image/t-deck-1.jpg",
+    "sha256": "4100dd0daccbb26015c0a64cc6b28efcdca4f81d2ec74e05e45b5e65b5eb32e4",
+    "role": "Photo registration and printed surface detail; not a fabrication layout"
+  },
+  "mechanical_display": {
+    "file": "assets/pcb-mechanical.glb",
+    "source": "https://github.com/Xinyuan-LilyGO/T-Deck/blob/master/shell/T-Deck-PCB-3D.stp",
+    "sha256": "be3499046feceb66cdd7eb38ffa89e574cdc628a48a04fcebb2ed7317de32dbf",
+    "source_step_sha256": "61108aa6f0ee1b3eab495d5d61402a87711988e41a69ba79eead6ba494053e2d",
+    "role": "Only the manufacturer display solid is used; full conversion retained as source"
+  },
+  "model_studio": "669be38021ed3e349a8ae701fd05ed03aaae77987174fc0ffd785019693be18e",
+  "motion_reference": {
+    "url": "https://isoglow.dev/demo/anatomy#tf",
+    "implementation": "Independent Blender timeline, no demo geometry or shader code copied"
+  },
+  "fcc_internals": {
+    "fcc_id": "2ASYE-T-DECK-PLUS",
+    "application_date": "2025-09-02",
+    "lab": "Bay Area Compliance Laboratories (Shenzhen)",
+    "project": "2501R04077E-RF",
+    "files": [
+      {
+        "file": "assets/fcc/internal-photos-part-1.pdf",
+        "url": "https://fccid.io/2ASYE-T-DECK-PLUS/Internal-Photos/Internal-Photos-Part-1-8633124.pdf",
+        "sha256": "7c0ae1130ec213e7ad1f9cc2b13fefc7e51186631e11efe321b3731205a2f761"
+      },
+      {
+        "file": "assets/fcc/internal-photos-part-2.pdf",
+        "url": "https://fccid.io/2ASYE-T-DECK-PLUS/Internal-Photos/Internal-Photos-Part-2-8633125.pdf",
+        "sha256": "137d143778041689990608e651df0a775826adea34a7e24c521d1b9029ac7e16"
+      }
+    ],
+    "variant": "MIA-M10Q GNSS, internal LoRa antenna in submitted sample",
+    "geometry_status": "Photo-derived estimates, not manufacturer component CAD"
+  },
+  "gnss_package": {
+    "url": "https://www.u-blox.com/en/product/mia-m10-series",
+    "package_mm": [
+      4.5,
+      4.5,
+      1.0
+    ]
+  }
+}

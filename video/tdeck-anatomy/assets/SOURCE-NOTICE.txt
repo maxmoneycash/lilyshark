@@ -1,0 +1,57 @@
+LILYGO T-Deck Plus — verified LilyShark product model
+
+Source scene: tdeck_v5_verified.blend (SHA-256 32ca66a3e457ba22e8f1c710221175a86d802a8c7012c555ad7231b7825b977a).
+The model was built for LilyShark from LILYGO's casing and PCB mechanical CAD, registered
+product photographs, and measured/photo-derived detail. It includes 59 meshes: the complete
+antenna, 35 individual keycaps, printed acrylic, display, trackball, rear and front casing,
+regulatory sticker, port hardware and the internal PCB mechanical model.
+
+CAD sources: https://github.com/Xinyuan-LilyGO/T-Deck/tree/master/shell
+  T-Deck-Plus-Shell.stp and T-Deck-PCB-3D.stp.
+LILYGO retains rights to its designs. The repository does not specify a hardware licence.
+The photographs and fitted model were supplied for the LilyShark project. This product
+visualization does not establish permission to manufacture LILYGO hardware.
+
+The source master was optimized losslessly for LilyShark by scripts/model/optimize-tdeck.mjs:
+mesh positions, normals and triangle topology were verified unchanged; photo textures use
+quality-98 WebP while key legends and other small print use lossless WebP.
+For gadgets.sh, scripts/models/teardown-tdeck-master.py groups existing nodes into eight
+selectable layers. Binary geometry, textures, UVs and material definitions remain unchanged.
+No decimation or replacement geometry was applied. Prepared 2026-10-11.
+
+The PCB is a mechanical envelope, not a component-level electronics model. Battery and GPS
+module are not modeled. The display image is illustrative LilyShark firmware. The separated
+view illustrates the existing model's layers; it is not a documented disassembly procedure.
+
+PCB inspection illustration (2026-10-11)
+The interactive page adds a visual reconstruction registered to LILYGO’s official T-Deck board photograph. Positions and heights are approximate, not manufacturer fabrication data; the Plus battery and GPS are not modeled. The original GLB download remains unchanged.
+Photo: https://wiki.lilygo.cc/products/t-deck-series/t-deck/index/image/t-deck-1.jpg
+Registration and geometry: /tdeck-board.js
+Design workflow: Anatomy by Ryan, https://github.com/wheresryan22/anatomy (MIT).
+
+Lilyshark anatomy film continuation (2026-10-15)
+The manufacturer mechanical display solid is read from a cached Open CASCADE
+conversion of T-Deck-PCB-3D.stp. The source conversion is retained in
+assets/pcb-mechanical.glb, SHA-256
+be3499046feceb66cdd7eb38ffa89e574cdc628a48a04fcebb2ed7317de32dbf.
+The LCD is fitted 0.6 mm below the approved glass surface. Geometry is unchanged.
+The new PCB is a photographic reconstruction with approximate package heights,
+bevels and contact geometry. Contact shapes are not pin/net assignments. The
+source photograph includes visible traces and wiring; those pixels are preserved
+as surface illustration, not recreated as a verified routed PCB or cable model.
+See sources.json for the source URLs and hashes.
+
+Plus internal reconstruction (2026-10-16)
+The second pass uses the applicant's FCC internal-photograph exhibits 8633124
+and 8633125, FCC ID 2ASYE-T-DECK-PLUS, laboratory project 2501R04077E-RF.
+Documents were prepared by Bay Area Compliance Laboratories (Shenzhen) and
+submitted by Shenzhen Xin Yuan Electronic Technology. Original PDFs are retained;
+their published SHA-256 values match. Original photograph pixels are restored
+from the PDF image strips, without generative retouching. Rights remain with
+their respective owners. These references support product visualization and do
+not provide a fabrication layout or component-level CAD.
+The pictured sample has MIA-M10Q GNSS and an internal LoRa antenna. The Lilyshark
+model retains its approved external antenna. Its battery, speaker, GNSS patch,
+package heights and lead paths are photo-derived estimates. The MIA-M10Q package
+uses u-blox's published 4.5 x 4.5 x 1.0 mm envelope. The user's GNSS revision has
+not been established. See plus-pass.md and sources.json.
