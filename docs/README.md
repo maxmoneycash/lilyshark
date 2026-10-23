@@ -108,6 +108,19 @@ matters.
 | [strategy/reticulum-announcement.md](strategy/reticulum-announcement.md) | Announcing Reticulum support. |
 | [strategy/aptos-grant-application.md](strategy/aptos-grant-application.md) | The grant application, kept for the record. |
 
+## Making the videos
+
+The short video series and the hardware films behind it.
+
+| Read this | About |
+| --- | --- |
+| [content/series-plan-v2.md](content/series-plan-v2.md) | The current plan: one mechanism an episode, each proved with a real Lilyshark capture. |
+| [content/series-plan.md](content/series-plan.md) | The first draft of ten short scripts, kept for reference. |
+| [content/shoot-sheet.md](content/shoot-sheet.md) | Recording the first batch: the pilot, sound, light and framing checks. |
+| [content/editing-preferences.md](content/editing-preferences.md) | How the edits should sound and look, from Max's feedback. |
+| [content/how-to-explain-lilyshark.md](content/how-to-explain-lilyshark.md) | Plain answers to "so what is it?", with the radio terms defined. |
+| [content/anatomy-insert-guide.md](content/anatomy-insert-guide.md) | Which T-Deck anatomy film moments go into which episode. |
+
 ---
 
 ## Every document
@@ -125,4 +138,5 @@ index, because it reads as complete.
 - `diagrams/` — diagram sources, rendered by `scripts/build_diagrams.sh`
 - `protocol/` — field receipts, witness graph, Season 0 rules
 - `strategy/` — direction, offerings, announcements
+- `content/` — video series plans, shoot sheet and editing notes
 - `media/` — images used above
