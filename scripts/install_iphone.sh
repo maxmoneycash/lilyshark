@@ -37,7 +37,7 @@ command -v xcodebuild >/dev/null 2>&1 || fail "xcodebuild not found. Install Xco
 # The same guard build_ios.sh runs: an SDK older than a target's deployment
 # floor is a warning to Xcode, so it would otherwise build something incoherent
 # and call it a success.
-python3 "${repo_dir}/scripts/check_ios_toolchain.py" \
+python3 "${repo_dir}/scripts/checks/check_ios_toolchain.py" \
     || fail "the selected Xcode cannot build every target this project declares (see above)"
 
 # Signing needs an account. Checked up front because the failure otherwise

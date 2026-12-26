@@ -1,7 +1,7 @@
 # Sample Most-Wanted Cells — Week 2026-W41
 
 > [!NOTE]
-> Synthetic test data from analysis/fixtures. These cells and dates are examples, not observed coverage or field targets. The scorer found 5 active and 6 total cells in its input, using a 4-week stale window.
+> Synthetic test data from research/fixtures. These cells and dates are examples, not observed coverage or field targets. The scorer found 5 active and 6 total cells in its input, using a 4-week stale window.
 
 | Cell (Geohash-5) | Band | Adjacent active | Last surveyed | Priority |
 | --- | --- | ---: | --- | --- |

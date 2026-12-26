@@ -46,7 +46,7 @@ command -v xcodebuild >/dev/null 2>&1 || fail "xcodebuild not found. Install Xco
 # the build would otherwise succeed while compiling against headers that do
 # not describe the system the target declares. Checked here as well as in CI,
 # because the toolchain is a property of the machine and not of the runner.
-python3 "$REPO_ROOT/scripts/check_ios_toolchain.py" || fail "the selected Xcode cannot build every target this project declares (see above)"
+python3 "$REPO_ROOT/scripts/checks/check_ios_toolchain.py" || fail "the selected Xcode cannot build every target this project declares (see above)"
 
 XCODE_PATH="$(xcode-select -p 2>/dev/null || true)"
 case "$XCODE_PATH" in

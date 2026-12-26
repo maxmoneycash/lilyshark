@@ -34,7 +34,7 @@ test("profileProtocolHint mirrors the builtin profile table", () => {
 	assert.equal(profileProtocolHint(3), "meshcore");
 	// Profile 4 is MESHTASTIC BAY MF on this firmware, not the EU RNode
 	// example it was upstream. This assertion is what makes the table's
-	// meaning checkable against src/core/builtin_profiles.cpp.
+	// meaning checkable against firmware/src/core/builtin_profiles.cpp.
 	assert.equal(profileProtocolHint(4), "meshtastic");
 	assert.equal(profileProtocolHint(5), "reticulum");
 	assert.equal(profileProtocolHint(6), "reticulum");

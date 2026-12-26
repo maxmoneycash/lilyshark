@@ -4,7 +4,7 @@
 > current hardware status. Live RNode reception has not been validated on a
 > physical deck, and the LSK browser Bluetooth path remains disabled pending
 > validation and release. Competitor and first-mover claims need a fresh
-> source check before posting. Use the [capability guide](../what-you-can-see.md)
+> source check before posting. Use the [capability guide](../guide/what-you-can-see.md)
 > for current language; no announcement has been sent from this draft.
 
 First-mover credit in a gap only counts if the people who
@@ -165,7 +165,7 @@ Any technical feedback, corrections, or feature requests from these venues are t
 - **Hostility to on-chain components (Field Receipts / Shelby):**
   Lilyshark is a standalone local instrument. It has no mandatory server, no tokens, and zero blockchain requirements. The Field Receipts and decentralized storage screens are strictly opt-in extensions that can be completely ignored.
 - **Corrections on framing:**
-  Any factual correction is verified against the reference Python implementation (`Reticulum/RNS`), written into a new golden test fixture in `test/reticulum_announce/`, and deployed to both C++ and TypeScript decoders.
+  Any factual correction is verified against the reference Python implementation (`Reticulum/RNS`), written into a new golden test fixture in `firmware/test/reticulum_announce/`, and deployed to both C++ and TypeScript decoders.
 
 ## Before posting
 

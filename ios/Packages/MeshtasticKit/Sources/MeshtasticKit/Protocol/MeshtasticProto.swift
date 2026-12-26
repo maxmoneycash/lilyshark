@@ -16,7 +16,7 @@ import Foundation
 ///
 /// Field numbers come from meshtastic/protobufs master (mesh.proto,
 /// deviceonly.proto), and every byte here is pinned by vectors that the
-/// firmware's `test/meshtastic_api` and the web client's `meshtasticProto.test`
+/// firmware's `firmware/test/meshtastic_api` and the web client's `meshtasticProto.test`
 /// pin as well. The three implementations cannot drift apart without one of the
 /// three suites going red, which is the point of hand-rolling a third copy
 /// rather than depending on a generated one.

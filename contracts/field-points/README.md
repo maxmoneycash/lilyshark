@@ -1,6 +1,6 @@
 # Lilyshark field points
 
-The on-chain scoreboard for [Field Receipts](../../docs/protocol/field-receipts.md):
+The on-chain scoreboard for [Field Receipts](../../docs/shelby/field-receipts.md):
 non-transferable points for verified field work.
 
 - `attest_witness(key)` — record that the caller captured the transmission

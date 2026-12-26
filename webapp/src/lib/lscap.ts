@@ -1,14 +1,14 @@
 /**
  * Lilyshark native capture (.lscap) reader.
  *
- * Mirrors the firmware writer in src/export/lilyshark_capture.cpp exactly.
+ * Mirrors the firmware writer in firmware/src/export/lilyshark_capture.cpp exactly.
  * All integers are little-endian.
  *
  *   File header  — 24 bytes, magic "LSCP"
  *   Record header — 80 bytes, magic "LSFR", followed by `capturedLength` frame bytes
  *
  * Keep the offsets below in step with kLilysharkCaptureFileHeaderSize /
- * kLilysharkCaptureRecordHeaderSize in include/lilyshark/export/lilyshark_capture.h.
+ * kLilysharkCaptureRecordHeaderSize in firmware/include/lilyshark/export/lilyshark_capture.h.
  */
 
 export const LSCAP_FILE_MAGIC = 'LSCP';
@@ -299,7 +299,7 @@ export function summarize(frames: LscapFrame[]) {
 /* ────────────────────────────────────────────────────────────────────────────
  * Shelby off-grid pointer
  *
- * Mirrors include/lilyshark/shelby/shelby_pointer.h exactly — 82 bytes,
+ * Mirrors firmware/include/lilyshark/shelby/shelby_pointer.h exactly — 82 bytes,
  * little-endian, magic "SHLB". A LoRa node has no IP path, so the mesh carries
  * this pointer and a connected node moves the bytes to or from Shelby.
  * ──────────────────────────────────────────────────────────────────────────── */

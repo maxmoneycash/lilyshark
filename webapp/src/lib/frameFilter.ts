@@ -103,7 +103,7 @@ export type FilterProto = "meshtastic" | "meshcore" | "rnode" | "unknown";
 
 /**
  * Protocol label for a frame, from the firmware's built-in PHY profile ids
- * (src/core/builtin_profiles.cpp): 1 MESHTASTIC US LF · 2/3 MESHCORE ·
+ * (firmware/src/core/builtin_profiles.cpp): 1 MESHTASTIC US LF · 2/3 MESHCORE ·
  * 4/5 RNODE EXAMPLE. The firmware invents no labels beyond its profiles,
  * and neither do we: anything else is "unknown".
  */

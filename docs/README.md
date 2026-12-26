@@ -10,7 +10,7 @@ dump, the channel list that carries names and no keys, and which messages the
 deck refuses to forward.
 
 Both are generated from typed sources in `diagrams/` by
-`scripts/build_diagrams.sh`.
+`scripts/generate/build_diagrams.sh`.
 
 Everything below is grouped by what you are trying to do, because that is how
 people arrive at documentation. If you already know the file you want, the
@@ -22,33 +22,34 @@ people arrive at documentation. If you already know the file you want, the
 
 | Read this | Why |
 | --- | --- |
-| [quickstart.md](quickstart.md) | Evaluate the project in ten minutes. **No radio required** — it runs in a simulator. |
-| [FLASHING.md](FLASHING.md) | Put the firmware on a real T-Deck. Start here once you have hardware. |
-| [hardware.md](hardware.md) | What a T-Deck is, what is inside one, and what else you need. |
-| [DEMO.md](DEMO.md) | Driving the demo, for a walkthrough where nothing may go wrong. |
+| [guide/quickstart.md](guide/quickstart.md) | Evaluate the project in ten minutes. **No radio required** — it runs in a simulator. |
+| [guide/flashing.md](guide/flashing.md) | Put the firmware on a real T-Deck. Start here once you have hardware. |
+| [guide/hardware.md](guide/hardware.md) | What a T-Deck is, what is inside one, and what else you need. |
+| [development/demo.md](development/demo.md) | Driving the demo, for a walkthrough where nothing may go wrong. |
 
 ## I want to get on the mesh
 
 | Read this | Why |
 | --- | --- |
-| [join-the-mesh.md](join-the-mesh.md) | Joining a real network, and what to expect on your first day. |
-| [related-networks.md](related-networks.md) | Meshtastic, MeshCore and Reticulum: what each is, and how they differ. |
-| [what-you-can-see.md](what-you-can-see.md) | What is actually readable off the air, and what is not. |
-| [meridian-gap.md](meridian-gap.md) | Why coverage has holes, and where they are. |
-| [coverage-map.md](coverage-map.md) | The native and web map, its data contracts, and verification. |
-| [most-wanted.md](most-wanted.md) | Synthetic example of a gap list; no live coverage targets are published yet. |
+| [guide/join-the-mesh.md](guide/join-the-mesh.md) | Joining a real network, and what to expect on your first day. |
+| [guide/field-demo.md](guide/field-demo.md) | Two decks in the field: flashing both, what to expect, and what went wrong the first time. |
+| [guide/related-networks.md](guide/related-networks.md) | Meshtastic, MeshCore and Reticulum: what each is, and how they differ. |
+| [guide/what-you-can-see.md](guide/what-you-can-see.md) | What is actually readable off the air, and what is not. |
+| [shelby/meridian-gap.md](shelby/meridian-gap.md) | Why coverage has holes, and where they are. |
+| [reference/coverage-map.md](reference/coverage-map.md) | The native and web map, its data contracts, and verification. |
+| [shelby/most-wanted.md](shelby/most-wanted.md) | Synthetic example of a gap list; no live coverage targets are published yet. |
 | [strategy/operator-growth-and-product-plan-2026-09-26.md](strategy/operator-growth-and-product-plan-2026-09-26.md) | Buyer study, wardriving scope, hardware gates, and points decision. |
-| [radio-map-visibility.md](radio-map-visibility.md) | How a T-Deck gets a local position or public listing, and the firmware fixes. |
+| [guide/radio-map-visibility.md](guide/radio-map-visibility.md) | How a T-Deck gets a local position or public listing, and the firmware fixes. |
 
 ## I want to understand how it works
 
 | Read this | Why |
 | --- | --- |
-| [architecture.md](architecture.md) | Firmware, tooling, web app and wire formats, on one page. |
-| [identity-watch.md](identity-watch.md) | WATCH: how the deck catches a node using somebody else's identity, and what it cannot catch. |
-| [channel-key-security.md](channel-key-security.md) | How channel keys are stored and used — and what the deck refuses to do with them. |
-| [shelby-off-grid.md](shelby-off-grid.md) | The off-grid design: blobs over a 200-byte pipe, end to end. |
-| [why-shelby.md](why-shelby.md) | Why Shelby and not the SD card, S3, IPFS or Arweave. The honest matrix. |
+| [reference/architecture.md](reference/architecture.md) | Firmware, tooling, web app and wire formats, on one page. |
+| [security/identity-watch.md](security/identity-watch.md) | WATCH: how the deck catches a node using somebody else's identity, and what it cannot catch. |
+| [security/channel-key-security.md](security/channel-key-security.md) | How channel keys are stored and used — and what the deck refuses to do with them. |
+| [shelby/shelby-off-grid.md](shelby/shelby-off-grid.md) | The off-grid design: blobs over a 200-byte pipe, end to end. |
+| [shelby/why-shelby.md](shelby/why-shelby.md) | Why Shelby and not the SD card, S3, IPFS or Arweave. The honest matrix. |
 
 ## I am writing code against it
 
@@ -59,10 +60,10 @@ radio in a field.
 
 | Read this | Format |
 | --- | --- |
-| [lilyshark-capture-format.md](lilyshark-capture-format.md) | `.lscap` — the native capture format |
-| [shelby-pointer-format.md](shelby-pointer-format.md) | `SHLB` — the 82-byte off-grid pointer |
-| [lsk-ble-contract.md](lsk-ble-contract.md) | `LSK` over USB and the pending analyzer BLE service |
-| [RECORDING_UI.md](RECORDING_UI.md) | Recording the interface, for docs and for regression frames |
+| [reference/lilyshark-capture-format.md](reference/lilyshark-capture-format.md) | `.lscap` — the native capture format |
+| [reference/shelby-pointer-format.md](reference/shelby-pointer-format.md) | `SHLB` — the 82-byte off-grid pointer |
+| [reference/lsk-ble-contract.md](reference/lsk-ble-contract.md) | `LSK` over USB and the pending analyzer BLE service |
+| [development/recording-ui.md](development/recording-ui.md) | Recording the interface, for docs and for regression frames |
 
 ## Evidence and method
 
@@ -70,11 +71,11 @@ The quantitative case, kept separate from the claims it supports.
 
 | Where | What |
 | --- | --- |
-| `analysis/` (repo root) | Scaling model, counterfactual failure models, and **measured evidence from the live Shelby network**. Start at `analysis/README.md`. |
-| [whitepaper-traceability.md](whitepaper-traceability.md) | Every claim in the whitepaper, traced to the code or measurement behind it. |
-| [protocol/field-receipts.md](protocol/field-receipts.md) | How a field receipt is produced and what it proves. |
-| [protocol/witness-graph-method.md](protocol/witness-graph-method.md) | The witness graph, and its method. |
-| [protocol/season-0.md](protocol/season-0.md) | Season 0, with its rules in `protocol/season-0-rules.json`. |
+| `research/` (repo root) | Scaling model, counterfactual failure models, and **measured evidence from the live Shelby network**. Start at `research/README.md`. |
+| [shelby/whitepaper-traceability.md](shelby/whitepaper-traceability.md) | Every claim in the whitepaper, traced to the code or measurement behind it. |
+| [shelby/field-receipts.md](shelby/field-receipts.md) | How a field receipt is produced and what it proves. |
+| [shelby/witness-graph-method.md](shelby/witness-graph-method.md) | The witness graph, and its method. |
+| [shelby/season-0.md](shelby/season-0.md) | Season 0, with its rules in `shelby/season-0-rules.json`. |
 
 ## Plans and direction
 
@@ -84,8 +85,8 @@ matters.
 | Read this | About |
 | --- | --- |
 | [strategy/lora-sniffing-market-analysis-2026-09.md](strategy/lora-sniffing-market-analysis-2026-09.md) | September 2026 research on LoRa inspection demand and its relationship to the whitepaper. |
-| [meshcore-participation-plan.md](meshcore-participation-plan.md) | Participating in MeshCore properly, rather than merely decoding it. |
-| [design-guidance.md](design-guidance.md) | Verified design skills and the shared iOS/web map direction. |
+| [development/meshcore-participation-plan.md](development/meshcore-participation-plan.md) | Participating in MeshCore properly, rather than merely decoding it. |
+| [development/design-guidance.md](development/design-guidance.md) | Verified design skills and the shared iOS/web map direction. |
 | [strategy/2026-q3-direction.md](strategy/2026-q3-direction.md) | Where this is going. |
 | [strategy/meshcore-app-direction-2026-09-14.md](strategy/meshcore-app-direction-2026-09-14.md) | MeshCore app priorities, competitor baseline, and release criteria. |
 | [strategy/hardware-offering.md](strategy/hardware-offering.md) | What a hardware offering would be. |
@@ -102,12 +103,12 @@ The short video series and the hardware films behind it.
 
 | Read this | About |
 | --- | --- |
-| [content/series-plan-v2.md](content/series-plan-v2.md) | The current plan: one mechanism an episode, each proved with a real Lilyshark capture. |
-| [content/series-plan.md](content/series-plan.md) | The first draft of ten short scripts, kept for reference. |
-| [content/shoot-sheet.md](content/shoot-sheet.md) | Recording the first batch: the pilot, sound, light and framing checks. |
-| [content/editing-preferences.md](content/editing-preferences.md) | How the edits should sound and look, from Max's feedback. |
-| [content/how-to-explain-lilyshark.md](content/how-to-explain-lilyshark.md) | Plain answers to "so what is it?", with the radio terms defined. |
-| [content/anatomy-insert-guide.md](content/anatomy-insert-guide.md) | Which T-Deck anatomy film moments go into which episode. |
+| [video/series/series-plan-v2.md](../video/series/series-plan-v2.md) | The current plan: one mechanism an episode, each proved with a real Lilyshark capture. |
+| [video/series/series-plan.md](../video/series/series-plan.md) | The first draft of ten short scripts, kept for reference. |
+| [video/series/shoot-sheet.md](../video/series/shoot-sheet.md) | Recording the first batch: the pilot, sound, light and framing checks. |
+| [video/series/editing-preferences.md](../video/series/editing-preferences.md) | How the edits should sound and look, from Max's feedback. |
+| [video/series/how-to-explain-lilyshark.md](../video/series/how-to-explain-lilyshark.md) | Plain answers to "so what is it?", with the radio terms defined. |
+| [video/series/anatomy-insert-guide.md](../video/series/anatomy-insert-guide.md) | Which T-Deck anatomy film moments go into which episode. |
 
 ---
 
@@ -117,14 +118,6 @@ Nothing in `docs/` is missing from this page. If you add a file here, add its
 row above — an index that silently omits half its directory is worse than no
 index, because it reads as complete.
 
-- `DEMO.md`, `FLASHING.md`, `RECORDING_UI.md`
-- `architecture.md`, `channel-key-security.md`, `hardware.md`
-- `identity-watch.md`, `join-the-mesh.md`, `lilyshark-capture-format.md`, `lsk-ble-contract.md`
-- `meridian-gap.md`, `meshcore-participation-plan.md`, `most-wanted.md`, `quickstart.md`
-- `related-networks.md`, `shelby-off-grid.md`, `shelby-pointer-format.md`
-- `what-you-can-see.md`, `whitepaper-traceability.md`, `why-shelby.md`
-- `diagrams/` — diagram sources, rendered by `scripts/build_diagrams.sh`
-- `protocol/` — field receipts, witness graph, Season 0 rules
+- `diagrams/` — diagram sources, rendered by `scripts/generate/build_diagrams.sh`
 - `strategy/` — direction, offerings, announcements
-- `content/` — video series plans, shoot sheet and editing notes
 - `media/` — images used above

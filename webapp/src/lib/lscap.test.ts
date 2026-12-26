@@ -17,7 +17,7 @@ import {
 import { buildLscap } from './lscapWrite';
 
 // Byte-exact output of the firmware C++ encoder for the field values below,
-// pinned in docs/shelby-pointer-format.md as the format's test vector. The
+// pinned in docs/reference/shelby-pointer-format.md as the format's test vector. The
 // Python tooling in scripts/shelby_pointer.py is checked against the same
 // bytes, so all three implementations provably agree on the wire format.
 const GOLDEN_POINTER = Uint8Array.from(

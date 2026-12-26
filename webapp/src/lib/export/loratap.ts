@@ -2,8 +2,8 @@
  * Classic pcap (DLT 270, LoRaTap v0) writer.
  *
  * Byte-for-byte compatible with the firmware writer in
- * src/export/pcap_loratap.cpp — the golden bytes in export.test.ts are
- * lifted from that writer's own tests in test/pcap_export/. Keep the two in
+ * firmware/src/export/pcap_loratap.cpp — the golden bytes in export.test.ts are
+ * lifted from that writer's own tests in firmware/test/pcap_export/. Keep the two in
  * step: the pcap record header is little-endian, the LoRaTap fields are
  * big-endian, and every unit conversion below mirrors the C++ exactly.
  *
@@ -26,9 +26,9 @@ import type { ExportOptions } from "./rows";
 
 /** DLT_LORATAP. */
 export const PCAP_LORATAP_LINK_TYPE = 270;
-/** kLoraTapV0HeaderSize in include/lilyshark/export/pcap_loratap.h. */
+/** kLoraTapV0HeaderSize in firmware/include/lilyshark/export/pcap_loratap.h. */
 export const LORATAP_V0_HEADER_SIZE = 15;
-/** kMaxFrameBytes in include/lilyshark/core/raw_frame.h. */
+/** kMaxFrameBytes in firmware/include/lilyshark/core/raw_frame.h. */
 export const MAX_FRAME_BYTES = 255;
 /** kPcapCaptureLength: LoRaTap header + max payload. Coincidentally 270. */
 export const PCAP_SNAPLEN = LORATAP_V0_HEADER_SIZE + MAX_FRAME_BYTES;

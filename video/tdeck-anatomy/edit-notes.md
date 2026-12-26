@@ -28,7 +28,7 @@ validation reports.
 ## Fit the insert to the explanation
 
 Keep your recorded speech at its natural speed, as specified in
-[the editing preferences](../../docs/content/editing-preferences.md). Place an
+[the editing preferences](../series/editing-preferences.md). Place an
 insert over a complete phrase or use it to cover a sentence edit. If a thought
 needs more time, return to your explanation or extend a settled visual hold.
 Do not squeeze the words to fit the 10–15-second source clip.

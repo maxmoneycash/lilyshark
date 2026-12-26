@@ -61,7 +61,7 @@ public enum LSKLine: Equatable, Sendable {
 
 /// `LSK ID {"app":…,"fw":…,"board":…,"node":…}`.
 ///
-/// Printed by `handle_analyzer_link_command` in `src/sim_main.cpp` on every
+/// Printed by `handle_analyzer_link_command` in `firmware/src/sim_main.cpp` on every
 /// `LSK HELLO`, not only the first, so a host may re-ask at any time.
 public struct LSKIdentity: Equatable, Sendable {
     public let app: String
@@ -90,7 +90,7 @@ public struct LSKIdentity: Equatable, Sendable {
     }
 }
 
-/// `LSK T` — the deck's own status, printed from `loop()` in `src/sim_main.cpp`
+/// `LSK T` — the deck's own status, printed from `loop()` in `firmware/src/sim_main.cpp`
 /// every 2000 ms while the link is up.
 public struct LSKTelemetry: Equatable, Sendable {
     /// Human labels the deck also shows on its own status bar.
@@ -146,11 +146,11 @@ public enum LSKFrameOrigin: String, Equatable, Sendable, CaseIterable {
 }
 
 /// `LSK F` — one decoded frame, printed by `emit_analyzer_heard_frame` in
-/// `src/sim_main.cpp`.
+/// `firmware/src/sim_main.cpp`.
 public struct LSKHeardFrame: Equatable, Sendable {
     public let source: UInt32
     public let destination: UInt32
-    /// `protocolName()` from `include/lilyshark/core/protocol.h`: one of
+    /// `protocolName()` from `firmware/include/lilyshark/core/protocol.h`: one of
     /// Meshtastic, MeshCore, Reticulum, Custom, Unknown.
     public let protocolLabel: String
     public let applicationPort: UInt32
@@ -160,7 +160,7 @@ public struct LSKHeardFrame: Equatable, Sendable {
     public let rssiDBmX10: Int
     public let snrDBX10: Int
     /// The deck's own one-word packet label from `packetKindLabel`
-    /// (`src/ui/packet_presentation.cpp`) — "TEXT", "BAD", "UNSUP" and so on.
+    /// (`firmware/src/ui/packet_presentation.cpp`) — "TEXT", "BAD", "UNSUP" and so on.
     public let kindLabel: String
     /// Redundant with `origin == .synthetic`; the deck prints both.
     public let simulated: Bool
@@ -231,7 +231,7 @@ public struct LSKRawFrame: Equatable, Sendable {
 }
 
 /// `LSK S` — one completed sweep pass, printed by `emit_analyzer_sweep_result`
-/// in `src/sim_main.cpp`.
+/// in `firmware/src/sim_main.cpp`.
 public struct LSKSweep: Equatable, Sendable {
     /// Outer edges of the reported bins, not bin centres: the firmware pushes
     /// each end half a step outward precisely so a reader placing bin *i* at
@@ -253,7 +253,7 @@ public struct LSKSweep: Equatable, Sendable {
 }
 
 /// `LSK P` — a Shelby pointer, printed from the frame-ingest path in
-/// `src/sim_main.cpp` when `decode_frame_shelby_pointer` succeeds.
+/// `firmware/src/sim_main.cpp` when `decode_frame_shelby_pointer` succeeds.
 public struct LSKPointer: Equatable, Sendable {
     public let sizeBytes: UInt32
     public let expiresAtUnix: UInt32
@@ -627,7 +627,7 @@ private extension Unicode.Scalar {
 /// stream is reassembled here and only complete lines leave.
 public struct LSKLineAssembler: Sendable {
     /// A full `LSK F` line with a 255-byte frame is about 800 characters —
-    /// `kMaxFrameBytes` is 255 in `include/lilyshark/core/raw_frame.h`, so the
+    /// `kMaxFrameBytes` is 255 in `firmware/include/lilyshark/core/raw_frame.h`, so the
     /// hex alone is 510. Eight kilobytes leaves an order of magnitude of room
     /// and still bounds the memory a garbage stream can make us hold.
     public static let defaultLineLimit = 8192

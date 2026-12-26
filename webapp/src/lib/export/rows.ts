@@ -126,7 +126,7 @@ export function exportColumns(
 
 /**
  * Protocol label for a frame, from its capture profile ID. Mirrors the
- * builtin profile table in src/core/builtin_profiles.cpp: IDs 1-5 are the
+ * builtin profile table in firmware/src/core/builtin_profiles.cpp: IDs 1-5 are the
  * firmware's shipped profiles, anything else a user-defined one (the
  * firmware's ProtocolId::Custom). A frame that never reported its profile
  * stays "Unknown".

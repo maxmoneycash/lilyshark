@@ -64,12 +64,12 @@ else
 fi
 
 # 3. The staged image is not older than the compiled artifact.
-built="${repo_dir}/.pio/build/t-deck/firmware.factory.bin"
+built="${repo_dir}/firmware/.pio/build/t-deck/firmware.factory.bin"
 if [[ -f "${built}" ]]; then
   if cmp -s "${built}" "${image}"; then
     pass "staged image is byte-identical to the current build"
   else
-    bad "staged image differs from .pio build — restage before flashing"
+    bad "staged image differs from firmware/.pio build — restage before flashing"
   fi
 else
   note "no local build to compare against (using a downloaded release?)"

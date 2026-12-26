@@ -35,7 +35,7 @@ Premium — the workflows of someone being *paid* to look at RF:
 | History | Server-side retention of published captures with search across them (time, cell, protocol, filter expression) | Storage costs real money; hobbyists keep files, professionals need the archive queryable |
 | Correlation workspace | Multi-capture open, diff view, witness-pair alignment across devices | The site-survey deliverable: "two sensors, one incident" |
 | Alerting | Standing filters over feeds ("CRC storm in cell X", "new node ID on band Y") with webhook/email | Monitoring is an operations budget, not a hobby one |
-| API access | Programmatic reads of aggregated coverage/spectrum data (the [Field Receipts](../protocol/field-receipts.md) dataset), rate-limited | This is the data product's retail door |
+| API access | Programmatic reads of aggregated coverage/spectrum data (the [Field Receipts](../shelby/field-receipts.md) dataset), rate-limited | This is the data product's retail door |
 | Team workspaces | Shared captures, annotations, and alert routing under one org | Teams have procurement; individuals don't need it |
 
 Rule of thumb for future features: if it analyzes *a capture*, it is
@@ -49,7 +49,7 @@ premium is free that month.**
 
 - A *verified capture-hour* is one hour of non-synthetic capture time,
   published to Shelby and anchored, that passes the season scorer's
-  plausibility checks (same machinery as [Season 0](../protocol/season-0.md)
+  plausibility checks (same machinery as [Season 0](../shelby/season-0.md)
   scoring — no separate entitlement infrastructure).
 - Entitlement is computed from **on-chain receipts, not a private
   database**: the anchor events carry publisher, size, and time; the

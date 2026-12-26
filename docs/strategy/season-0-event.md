@@ -8,7 +8,7 @@ fest, a hackerspace, a village, or as a distributed weekend — scored by
 the same rules and the same published scorer as the season itself.
 
 Scoring, weights, and redemption are **not** redefined here. They live in
-[docs/protocol/season-0.md](../protocol/season-0.md) and are frozen for
+[docs/shelby/season-0.md](../shelby/season-0.md) and are frozen for
 the season; this document is the event wrapper around them.
 
 ## The one rule that shapes everything
@@ -42,10 +42,10 @@ with everything mobile that passes.
 
 **3. The Expedition (a weekend, distributed).**
 Score weighted toward previously unsurveyed cells: the
-[most-wanted list](../../scripts/field_receipts_score.py) (`most-wanted
+[most-wanted list](../../scripts/receipts/field_receipts_score.py) (`most-wanted
 --markdown`) is published at the start, and it names where the gaps are.
 Flightradar24's most-wanted receiver map, applied to LoRa.
-The checked-in [example list](../most-wanted.md) uses synthetic fixtures and
+The checked-in [example list](../shelby/most-wanted.md) uses synthetic fixtures and
 must not be used as a real route or event target.
 
 ## Entry rules
@@ -80,7 +80,7 @@ Run the published scorer — no organizer discretion, no private
 spreadsheet:
 
 ```sh
-python3 scripts/field_receipts_score.py score \
+python3 scripts/receipts/field_receipts_score.py score \
   --events events.json --cells cells.json > standings.json
 ```
 

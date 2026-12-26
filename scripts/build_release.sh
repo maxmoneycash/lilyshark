@@ -3,7 +3,7 @@ set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_dir="$(cd "${script_dir}/.." && pwd)"
-build_dir="${repo_dir}/.pio/build/t-deck"
+build_dir="${repo_dir}/firmware/.pio/build/t-deck"
 dist_dir="${repo_dir}/dist"
 
 cd "${repo_dir}"
@@ -31,10 +31,10 @@ pio=(uvx --with pip==25.2 --with intelhex==2.3.0 --from platformio==6.1.19 platf
 
 # The factory merge is a PlatformIO post-build action. Force a clean device
 # build so an up-to-date app target can never leave a stale merged image behind.
-"${pio[@]}" run -e t-deck -t clean
-"${pio[@]}" run -e t-deck
+"${pio[@]}" run -d firmware -e t-deck -t clean
+"${pio[@]}" run -d firmware -e t-deck
 
-python3 scripts/validate_factory.py \
+python3 scripts/checks/validate_factory.py \
   --factory "${build_dir}/firmware.factory.bin" \
   --app "${build_dir}/firmware.bin" \
   --bootloader "${build_dir}/bootloader.bin" \

@@ -76,12 +76,12 @@ export type ProtocolHint =
 
 /**
  * Protocol hint for a frame's capture profile id — the firmware's builtin
- * table (src/core/builtin_profiles.cpp: ids 1–5 are the shipped profiles,
+ * table (firmware/src/core/builtin_profiles.cpp: ids 1–5 are the shipped profiles,
  * anything else is user-defined). Pass null for a frame that never reported
  * its profile; nothing then guesses, matching the firmware's own fallback.
  */
 export function profileProtocolHint(profileId: number | null): ProtocolHint {
-	// One table, in profileProtocol.ts, which cites src/core/builtin_profiles.cpp
+	// One table, in profileProtocol.ts, which cites firmware/src/core/builtin_profiles.cpp
 	// as its authority. This was its own copy and said profile 4 was Reticulum;
 	// it is MESHTASTIC BAY MF, and the copy's own tests agreed with the error.
 	return profileProtocol(profileId);

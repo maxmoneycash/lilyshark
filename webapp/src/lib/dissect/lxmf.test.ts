@@ -7,7 +7,7 @@ import type { DissectNode } from "./types";
 
 // One fixture source for both decoders. The generator uses LXMF 1.1.1 and
 // RNS 1.5.2 to pack real LXMessage objects, including opportunistic packets.
-const fixtureSource = readFileSync(new URL("../../../../test/lxmf/fixtures.h", import.meta.url), "utf8");
+const fixtureSource = readFileSync(new URL("../../../../firmware/test/lxmf/fixtures.h", import.meta.url), "utf8");
 function fixture(name: string): Uint8Array {
 	const body = fixtureSource.match(new RegExp(`${name}\\[\\] = \\{([\\s\\S]*?)\\};`))?.[1];
 	assert.ok(body, `missing reference fixture ${name}`);

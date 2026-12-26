@@ -1,6 +1,6 @@
 /**
  * Reticulum-over-RNode structural dissector — port of
- * src/core/reticulum_decoder.cpp.
+ * firmware/src/core/reticulum_decoder.cpp.
  *
  * Physical layout:
  *   shim[1]     RNode physical framing byte; bit 0 marks a split frame
@@ -35,7 +35,7 @@ export const RETICULUM_HEADER_TWO_LENGTH = 35;
 export const RETICULUM_MINIMUM_IFAC_BYTES = 1;
 export const RETICULUM_MAXIMUM_HOPS_EXCLUSIVE = 128;
 
-/* ── announce semantic tier — include/lilyshark/protocols/reticulum_decoder.h
+/* ── announce semantic tier — firmware/include/lilyshark/protocols/reticulum_decoder.h
  *
  * An RNS announce payload has a fixed layout apart from two optional tails:
  *
@@ -66,7 +66,7 @@ export const RETICULUM_ANNOUNCE_MINIMUM_BYTES =
 	RETICULUM_ANNOUNCE_RANDOM_HASH_BYTES +
 	RETICULUM_ANNOUNCE_SIGNATURE_BYTES;
 
-/** kMaxFrameBytes in include/lilyshark/core/raw_frame.h. */
+/** kMaxFrameBytes in firmware/include/lilyshark/core/raw_frame.h. */
 export const RETICULUM_MAX_FRAME_BYTES = 255;
 
 /**
@@ -80,7 +80,7 @@ export const RETICULUM_ANNOUNCE_MAX_APP_DATA_BYTES =
 	RETICULUM_HEADER_ONE_LENGTH -
 	RETICULUM_ANNOUNCE_MINIMUM_BYTES;
 
-/** ReticulumPacketType in include/lilyshark/protocols/reticulum_decoder.h. */
+/** ReticulumPacketType in firmware/include/lilyshark/protocols/reticulum_decoder.h. */
 export const RETICULUM_PACKET_TYPE = {
 	data: 0,
 	announce: 1,
@@ -234,7 +234,7 @@ export function reticulumPathLabel(path: ReticulumPath): string {
 
 /**
  * One decoded announce — the TypeScript form of ReticulumAnnounce filled by
- * readReticulumAnnounce in src/core/reticulum_decoder.cpp. Present only when
+ * readReticulumAnnounce in firmware/src/core/reticulum_decoder.cpp. Present only when
  * the frame proves, by length and flag arithmetic, that every fixed field
  * fits: ANNOUNCE packet type, SINGLE destination, no split, no IFAC, no
  * truncation, and a payload long enough for every promised field (including

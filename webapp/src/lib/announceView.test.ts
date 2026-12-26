@@ -2,7 +2,7 @@
  * Reading Reticulum announces and the paths they arrived on.
  *
  * Frames are built here the way the firmware's own announce test builds them
- * (buildAnnounceFrame in test/reticulum_announce/test_reticulum_announce.cpp),
+ * (buildAnnounceFrame in firmware/test/reticulum_announce/test_reticulum_announce.cpp),
  * and the first test pins that builder against the byte fixtures the
  * dissector corpus already carries — so what this module reads is the same
  * bytes the C++ reader is tested against, not a shape invented here.
@@ -47,7 +47,7 @@ interface BuildOptions {
 	packetType?: number;
 }
 
-/** buildAnnounceFrame in test/reticulum_announce/test_reticulum_announce.cpp. */
+/** buildAnnounceFrame in firmware/test/reticulum_announce/test_reticulum_announce.cpp. */
 function announceBytes(opts: BuildOptions): Uint8Array {
 	const {
 		destination,
@@ -94,7 +94,7 @@ const TRANSPORT_A = rampHex(0x70);
 
 /**
  * Profile 5 is RNODE EXAMPLE US, the only Reticulum profile this firmware
- * ships (lib/profileProtocol.ts, from src/core/builtin_profiles.cpp).
+ * ships (lib/profileProtocol.ts, from firmware/src/core/builtin_profiles.cpp).
  */
 const RETICULUM_PROFILE = 5;
 /** Profile 4 is MESHTASTIC BAY MF here, whatever it was upstream. */

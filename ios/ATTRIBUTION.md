@@ -78,7 +78,7 @@ What deliberately did **not** change:
 Lilyshark deck advertises Meshtastic's client service instead, so reaching it
 takes a sibling protocol module rather than a change to this one. The wire
 format for that module is not guesswork: it is implemented and byte-tested on
-both sides already, in `src/core/meshtastic_api.cpp` on the firmware and
+both sides already, in `firmware/src/core/meshtastic_api.cpp` on the firmware and
 `webapp/src/mesh/meshtasticProto.ts` in the browser.
 
 ## The chat's Liquid Glass design

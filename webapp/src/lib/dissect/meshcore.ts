@@ -1,5 +1,5 @@
 /**
- * MeshCore structural dissector — port of src/core/meshcore_decoder.cpp.
+ * MeshCore structural dissector — port of firmware/src/core/meshcore_decoder.cpp.
  *
  * MeshCore v1 wire format:
  *   header[1]         route (bits 0-1), payload type (bits 2-5), version (6-7)
@@ -25,7 +25,7 @@ export const MESHCORE_MAX_PATH_BYTES = 64;
 export const MESHCORE_MAX_PAYLOAD_BYTES = 184;
 export const MESHCORE_ADVERT_MINIMUM_PAYLOAD_BYTES = 100;
 
-/** MeshCoreRouteType in include/lilyshark/protocols/meshcore_decoder.h. */
+/** MeshCoreRouteType in firmware/include/lilyshark/protocols/meshcore_decoder.h. */
 export const MESHCORE_ROUTE = {
 	transportFlood: 0,
 	flood: 1,
@@ -40,7 +40,7 @@ const ROUTE_LABEL = [
 	"transport direct",
 ] as const;
 
-/** MeshCorePayloadType in include/lilyshark/protocols/meshcore_decoder.h. */
+/** MeshCorePayloadType in firmware/include/lilyshark/protocols/meshcore_decoder.h. */
 export const MESHCORE_PAYLOAD_TYPE = {
 	request: 0,
 	response: 1,

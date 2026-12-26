@@ -2,24 +2,24 @@
  * Shared model for the in-browser protocol dissection tree.
  *
  * Mirrors the firmware's decoder vocabulary in
- * include/lilyshark/core/decoded_packet.h and include/lilyshark/core/decoder.h:
+ * firmware/include/lilyshark/core/decoded_packet.h and firmware/include/lilyshark/core/decoder.h:
  * a decode either does not match, matches, or is malformed, and a matched
  * packet is header-only or payload-decoded. The tree itself is the browser's
  * addition — every node carries the byte range it was decoded from so a hex
  * view can highlight it.
  */
 
-/** DecodeResult in include/lilyshark/core/decoder.h. */
+/** DecodeResult in firmware/include/lilyshark/core/decoder.h. */
 export type DissectResult = "matched" | "malformed" | "no-match";
 
-/** DecodeState in include/lilyshark/core/decoded_packet.h. */
+/** DecodeState in firmware/include/lilyshark/core/decoded_packet.h. */
 export type DecodeState =
 	| "unknown"
 	| "header-only"
 	| "payload-decoded"
 	| "malformed";
 
-/** PacketKind in include/lilyshark/core/decoded_packet.h. */
+/** PacketKind in firmware/include/lilyshark/core/decoded_packet.h. */
 export type PacketKind =
 	| "unknown"
 	| "encrypted-payload"

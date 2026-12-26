@@ -1,0 +1,18429 @@
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <cstdio>
+#include <cstdarg>
+#if !defined(ESP_PLATFORM)
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+#include <cstring>
+#include <functional>
+#include <new>
+
+#if defined(LILYSHARK_DEVICE)
+#include <Arduino.h>
+#include <Preferences.h>
+#include <SD.h>
+#include <SPI.h>
+#include <TFT_eSPI.h>
+#include <Wire.h>
+#include <esp_timer.h>
+#if defined(ESP_PLATFORM)
+#include <esp_heap_caps.h>
+#endif
+#else
+#include <SDL.h>
+#endif
+#include <lvgl.h>
+#if !defined(LILYSHARK_DEVICE)
+#include <src/drivers/sdl/lv_sdl_keyboard.h>
+#include <src/drivers/sdl/lv_sdl_mouse.h>
+#include <src/drivers/sdl/lv_sdl_window.h>
+#include "lilyshark/simulator/live_telemetry.h"
+#endif
+
+#include "theme.h"
+#include "lilyshark/core/app_settings.h"
+#include "lilyshark/core/channel_keys.h"
+#include "lilyshark/core/identity_watch.h"
+#include "lilyshark/core/mesh_identity.h"
+#include "lilyshark/core/builtin_profiles.h"
+#include "lilyshark/core/diagnostic_tools.h"
+#include "lilyshark/core/spectrum.h"
+#include "lilyshark/export/capture_storage.h"
+#include "lilyshark/ui/app_shell.h"
+#include "lilyshark/ui/assets/lilyshark_wordmark_a8.h"
+#if !defined(LILYSHARK_DEVICE)
+#include "lilyshark/device/simulate_source.h"
+#include "lilyshark/export/lilyshark_capture.h"
+#include "lilyshark/export/posix_capture_sink.h"
+#include "lilyshark/protocols/meshcore_decoder.h"
+#include "lilyshark/protocols/meshtastic_decoder.h"
+#include "lilyshark/protocols/meshtastic_encode.h"
+#include "lilyshark/protocols/meshtastic_payload.h"
+#include "lilyshark/protocols/reticulum_decoder.h"
+#include "lilyshark/ui/packet_presentation.h"
+#endif
+#if defined(LILYSHARK_DEVICE)
+#include "lilyshark/core/monotonic_time.h"
+#include "lilyshark/core/capture_runtime.h"
+#include "lilyshark/device/simulate_source.h"
+#include "lilyshark/core/profile_settings.h"
+#include "lilyshark/core/profile_tuning.h"
+#include "lilyshark/core/rolling_diagnostics.h"
+#include "lilyshark/core/runtime_event_history.h"
+#include "lilyshark/core/survey_accumulator.h"
+#include "lilyshark/crypto/ed25519.h"
+#include "lilyshark/device/hardware_status.h"
+#include "lilyshark/device/tdeck_chime.h"
+#include "lilyshark/device/tdeck_ble.h"
+#include "lilyshark/protocols/meshtastic_api.h"
+#include "lilyshark/device/radio_service.h"
+#include "lilyshark/device/screenshot.h"
+#include "lilyshark/device/tdeck_display_init.h"
+#include "lilyshark/device/touch.h"
+#include "lilyshark/device/tdeck_sd_sink.h"
+#include "lilyshark/export/lilyshark_capture.h"
+#include "lilyshark/export/pcap_loratap.h"
+#include "lilyshark/protocols/meshcore_decoder.h"
+#include "lilyshark/protocols/meshcore_encode.h"
+#include "lilyshark/protocols/meshtastic_decoder.h"
+#include "lilyshark/protocols/meshtastic_encode.h"
+#include "lilyshark/protocols/meshtastic_payload.h"
+#include "lilyshark/protocols/lxmf_decoder.h"
+#include "lilyshark/protocols/reticulum_decoder.h"
+#include "lilyshark/shelby/shelby_pointer_decoder.h"
+#include "lilyshark/tdeck.h"
+#include "lilyshark/ui/packet_presentation.h"
+#endif
+
+/// Which channel a frame goes out on. All-null is the public default channel,
+/// which is what every caller but Chat sends on and what this deck did
+/// exclusively until it learned to answer a keyed one.
+///
+/// The three fields are set together or not at all, because they are three
+/// views of one decision: `key` seals the body and is half of the header
+/// hash, `name` is the other half, and `fingerprint` is the one of the three
+/// that is safe to keep — it is what a chat line records so a sent message
+/// lands in the conversation it was written in instead of beside the public
+/// one. Only `key` is secret; it is handed to AES and never stored.
+///
+/// Declared for both builds, not just the one that owns a radio: the
+/// simulator's Chat has to be able to say which channel a message went out
+/// on, and a screen that models the wrong thing is not a rehearsal.
+struct MeshtasticChannelSeal {
+    const std::uint8_t *key = nullptr;
+    const char *name = nullptr;
+    const char *fingerprint = nullptr;
+};
+
+#if defined(LILYSHARK_DEVICE)
+bool transmit_meshtastic(lilyshark::MeshtasticPort port, const char *text,
+                         std::uint32_t to_node = 0xffffffffU,
+                         const MeshtasticChannelSeal &seal = MeshtasticChannelSeal{}) noexcept;
+void transmit_meshtastic_ack(std::uint32_t to_node, std::uint32_t packet_id,
+                             const MeshtasticChannelSeal &seal = MeshtasticChannelSeal{}) noexcept;
+void announce_local_mesh_identity() noexcept;
+#endif
+
+#if defined(SET_LOOP_TASK_STACK_SIZE)
+// The loop task checks signatures as frames arrive. Doubting one goes about
+// 6 KB deep on the ESP32-S3, on top of whatever LVGL and the radio callback
+// already had on the default 8 KB.
+SET_LOOP_TASK_STACK_SIZE(16U * 1024U);
+#endif
+
+#if defined(LILYSHARK_DEVICE)
+// Defined in firmware/src/assets/map_tiles_baked.cpp, generated by
+// scripts/maps/embed_map_tiles.py from firmware/assets/maps/*.rgb565. Declared at global
+// scope on purpose: inside the anonymous namespace below this would name a
+// different symbol and fail to link.
+namespace lilyshark {
+const std::uint16_t *bakedMapTile(const char *kind, double cell_lat,
+                                  double cell_lon, int zoom) noexcept;
+double bakedMapTileLat() noexcept;
+double bakedMapTileLon() noexcept;
+bool hasBakedMapTiles() noexcept;
+int bakedMapTileZoomAtOrBelow(const char *kind, double cell_lat, double cell_lon,
+                              int zoom) noexcept;
+}
+#endif
+
+namespace {
+
+using namespace lilyshark;
+
+enum class Screen : uint8_t {
+    traffic,
+    traffic_filter,
+    protocols,
+    protocol_detail,
+    spectrum,
+    nodes,
+    node_detail,
+    packet_detail,
+    map,
+    survey,
+    utilization,
+    timeline,
+    events,
+    messages,
+    identity,
+    count,
+};
+
+enum class SpectrumScanMode : std::uint8_t {
+    FastNarrow = 0U,
+    DeepBand,
+};
+
+struct PacketRow {
+    const char * time;
+    const char * source;
+    const char * destination;
+    const char * port;
+    const char * hops;
+    const char * snr;
+};
+
+struct NodeRow {
+    const char * name;
+    const char * seen;
+    const char * battery;
+    uint8_t spark_seed;
+};
+
+struct Point {
+    lv_coord_t x;
+    lv_coord_t y;
+};
+
+constexpr std::array<const char *, static_cast<size_t>(Screen::count)> screen_names = {
+    "TRAFFIC", "TRAFFIC FILTER", "PROTOCOLS", "PROTOCOL DETAIL", "SPECTRUM", "NODES", "NODE DETAIL", "PACKET DETAIL",
+    "MAP", "SURVEY", "UTILIZATION", "TIMELINE", "EVENTS", "MESSAGES", "WATCH",
+};
+
+constexpr std::array<PacketRow, 15> packets = {{
+    {"14:02:11", "Yosemite",  "^all",   "POS",   "3", "-7.2"},
+    {"14:02:09", "Hilltop7",  "Node42", "TEXT",  "1", "-11.4"},
+    {"14:02:07", "Relay-3",   "^all",   "TELE",  "2", "-9.1"},
+    {"14:02:05", "Node42",    "^all",   "ROUTE", "1", "-14.0"},
+    {"14:02:05", "Node42",    "^all",   "ROUTE", "1", "-14.0"},
+    {"14:02:03", "Tracker-9", "^all",   "POS",   "1", "-14.0"},
+    {"14:02:01", "Relay-3",   "^all",   "HUKE",  "2", "-12.0"},
+    {"14:01:59", "Mearnes-7", "^all",   "ROUTE", "1", "-14.4"},
+    {"14:01:57", "Node42",    "^all",   "ROUTE", "1", "-14.0"},
+    {"14:01:55", "Tracker-9", "^all",   "POS",   "1", "-14.0"},
+    {"14:01:53", "Hilltop7",  "Node42", "TEXT",  "1", "-14.0"},
+    {"14:01:51", "Node42",    "^all",   "ROUTE", "2", "-14.0"},
+    {"14:01:49", "Tracker-9", "^all",   "POS",   "1", "-5.2"},
+    {"14:01:47", "Relay-3",   "^all",   "TELE",  "2", "-8.6"},
+    {"14:01:45", "Yosemite",  "Node42", "ROUTE", "1", "-10.1"},
+}};
+
+constexpr std::array<NodeRow, 8> nodes = {{
+    {"Yosemite",  "12s", "85%",  3},
+    {"Hilltop7",  "1m",  "100%", 7},
+    {"Relay3",    "4m",  "78%",  11},
+    {"BaseCamp",  "7m",  "92%",  17},
+    {"Mobile-4",  "12m", "61%",  23},
+    {"Tracker-9", "15m", "55%",  29},
+    {"Node42",    "18m", "67%",  31},
+    {"RidgeLink", "22m", "48%",  37},
+}};
+
+struct FieldPeerFix {
+    const char *name;
+    double lat;
+    double lon;
+};
+
+constexpr std::array<FieldPeerFix, 8> kFieldPeers = {{
+    {"Yosemite",  37.77850, -122.42180},
+    {"Hilltop7",  37.78180, -122.41250},
+    {"Relay3",    37.77210, -122.40600},
+    {"BaseCamp",  37.78750, -122.42800},
+    {"Mobile-4",  37.77300, -122.42400},
+    {"Tracker-9", 37.77650, -122.40050},
+    {"Node42",    37.76680, -122.41600},
+    {"RidgeLink", 37.78400, -122.41480},
+}};
+
+constexpr char firmware_version[] = "v0.1.0-alpha.8";
+Screen current_screen = Screen::traffic;
+AppShell app_shell{};
+AppSettings app_settings = defaultAppSettings();
+std::size_t onboarding_network_selection = 0;
+std::size_t onboarding_profile_selection = 0;
+std::size_t display_input_selection = 0;
+bool onboarding_complete = false;
+bool onboarding_save_failed = false;
+bool reset_save_failed = false;
+bool display_settings_save_failed = false;
+bool capture_settings_save_failed = false;
+bool startup_services_complete = false;
+bool reset_confirmation_yes = false;
+std::size_t spectrum_confirmation_selection = 1U;
+SpectrumScanMode spectrum_scan_mode = SpectrumScanMode::FastNarrow;
+char shell_notice[64]{};
+// A message banner should fade on its own; a stale "NEW MESSAGE" is worse than
+// none. Zero means nothing is pending.
+std::uint32_t chat_notice_until_ms = 0;
+// Nodes we have already announced. The capture store is bounded, so a node
+// can drop out of it and come back; without this the same neighbour would be
+// announced as new over and over.
+std::array<std::uint32_t, 16> announced_nodes{};
+std::size_t announced_node_count = 0;
+
+// The internet's view of the neighbourhood, pushed down the USB link by the
+// web analyzer as "LSK NODE" lines. Rumour, not reception: these fill the
+// node list and map only behind everything the radio itself heard, and carry
+// the same via-net provenance as bridged frames.
+struct NetRumourNode {
+    std::uint32_t id = 0;
+    char label[9]{};
+    double latitude_degrees = 0.0;
+    double longitude_degrees = 0.0;
+    std::uint32_t heard_ms = 0;
+};
+std::array<NetRumourNode, 16> net_rumour_nodes{};
+
+// Where the PHONE says it is.
+//
+// The deck's GPS is a patch antenna behind a plastic case; indoors it often
+// never fixes, and a deck with no fix beacons no position, so nobody on the
+// mesh can place it. The phone in the same pocket almost always has a fix
+// and a far better antenna, and Meshtastic's own app already sends its
+// position to the radio -- so an ordinary client expects this to work.
+//
+// It is a FALLBACK, never an override: the deck's own receiver is the better
+// evidence about where the DECK is, and a phone left on a desk while the deck
+// walks away would otherwise quietly beacon the desk. Used only while the
+// deck has no fix of its own, and it goes stale on its own schedule so a
+// disconnected phone stops speaking for the deck within the hour.
+struct PhoneFix {
+    bool valid = false;
+    double latitude_degrees = 0.0;
+    double longitude_degrees = 0.0;
+    std::uint32_t received_ms = 0;
+};
+PhoneFix phone_fix{};
+
+/// A phone fix is good for an hour. Long enough that a phone that briefly
+/// drops Bluetooth keeps the deck placed, short enough that a deck carried
+/// away from its phone stops claiming the phone's last known corner.
+constexpr std::uint32_t kPhoneFixStaleMs = 3600000U;
+
+bool phone_fix_usable(std::uint32_t now_ms) noexcept
+{
+    if (!phone_fix.valid) return false;
+    return now_ms - phone_fix.received_ms < kPhoneFixStaleMs;
+}
+
+// Our Curve25519 identity, and the public keys peers have published in their
+// NodeInfo. A direct message can only be sealed to someone whose key we hold;
+// everyone else still gets the channel-key message they can read, because a
+// message nobody can open is worse than one the channel can.
+::lilyshark::MeshtasticPkcKeypair pkc_identity{};
+bool pkc_identity_ready = false;
+
+// Who is on the mesh, which keys they hold to, and what does not add up. The
+// watch owns peer keys because a key is only as good as the care taken over
+// replacing it: a direct message is sealed to the first key heard from a node,
+// and stays sealed to that one until the operator says otherwise.
+#if defined(ESP_PLATFORM)
+/// 25 KB, so PSRAM. The heap is a fallback and a missing watch is survivable:
+/// peers then have no key, and a message to one says so by going out under the
+/// channel key as it would to any node that never published one.
+IdentityWatch *identity_watch() noexcept
+{
+    static IdentityWatch *watch = nullptr;
+    static bool tried = false;
+    if (!tried) {
+        tried = true;
+        void *memory = heap_caps_malloc(sizeof(IdentityWatch), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (memory == nullptr) memory = heap_caps_malloc(sizeof(IdentityWatch), MALLOC_CAP_8BIT);
+        if (memory != nullptr) watch = new (memory) IdentityWatch;
+    }
+    return watch;
+}
+#else
+IdentityWatch *identity_watch() noexcept
+{
+    static IdentityWatch watch;
+    return &watch;
+}
+#endif
+
+/// The key we hold for `node`, or nullptr when we have never heard its
+/// NodeInfo carry one.
+const std::uint8_t *peer_public_key_for(std::uint32_t node) noexcept
+{
+    const IdentityWatch *watch = identity_watch();
+    return watch == nullptr ? nullptr : watch->keyFor(node);
+}
+// Why the capture path is not writing, right now. Held next to the counters
+// below because a count with no cause is half an answer: "eleven frames did
+// not reach the card" is only actionable once it also says the card was full.
+lilyshark::CaptureStorageStatus capture_storage_status =
+    lilyshark::CaptureStorageStatus::CaptureDisabled;
+
+// Frames that arrived while the operator had capture switched ON and no LSCAP
+// file was taking them.
+//
+// The deck already logs one event when a write fails and stops recording.
+// What it did not do is account for everything that arrived afterwards: the
+// radio kept decoding, the screens kept filling, and the .lscap on the card
+// ended at a clean record boundary, so it read back as a complete, valid
+// capture of a quiet hour. Nothing anywhere said the hour had not been quiet.
+//
+// This is the same shape as heard_but_unreported below, and for the same
+// reason: an instrument that discards evidence has to say how much it
+// discarded and why. Bucketed by cause because "the card was full" and "the
+// card was pulled" cost the operator different things.
+struct CaptureUnwritten {
+    std::uint32_t no_card = 0;
+    std::uint32_t card_full = 0;
+    std::uint32_t write_refused = 0;
+    std::uint32_t card_gone = 0;
+    std::uint32_t other = 0;
+
+    std::uint32_t total() const noexcept
+    {
+        return no_card + card_full + write_refused + card_gone + other;
+    }
+};
+CaptureUnwritten capture_unwritten{};
+
+// Count one frame the capture file did not get, under whatever the storage
+// path last said was wrong with it.
+void count_unwritten_frame() noexcept
+{
+    switch(capture_storage_status) {
+    case lilyshark::CaptureStorageStatus::NoCard:
+        ++capture_unwritten.no_card;
+        break;
+    case lilyshark::CaptureStorageStatus::CardFull:
+        ++capture_unwritten.card_full;
+        break;
+    case lilyshark::CaptureStorageStatus::WriteRefused:
+        ++capture_unwritten.write_refused;
+        break;
+    case lilyshark::CaptureStorageStatus::CardStoppedAnswering:
+        ++capture_unwritten.card_gone;
+        break;
+    default:
+        // Every other status is a real cause too -- a refused folder, 9999
+        // used names -- and lumping them into one bucket is honest as long as
+        // the label beside the count still names the specific status.
+        ++capture_unwritten.other;
+        break;
+    }
+}
+
+lv_obj_t * root = nullptr;
+#if defined(LILYSHARK_DEVICE)
+static uint8_t * spectrum_buffer = nullptr;
+CaptureRuntime<64> capture_runtime{};
+MeshtasticDecoder meshtastic_decoder{};
+MeshCoreDecoder meshcore_decoder{};
+ReticulumDecoder reticulum_decoder{};
+ShelbyPointerDecoder shelby_pointer_decoder{};
+TDeckRadioService radio_service{};
+TDeckHardwareStatus hardware_status{};
+// Simulate mode exercises the real decoder and analyzer path. Its frames carry
+// explicit provenance in native captures, stay out of LoRaTap PCAP, and cannot
+// mix with live SX1262 traffic because receive is paused while the mode is on.
+lilyshark::device::SimulateSource simulate_source{};
+TDeckTouch touch_service{};
+TDeckSdByteSink pcap_sink{};
+PcapLoraTapWriter pcap_writer{pcap_sink};
+TDeckSdByteSink native_capture_sink{};
+LilysharkCaptureWriter native_capture_writer{native_capture_sink};
+std::size_t active_profile_index = 0;
+bool live_data_dirty = false;
+bool sd_mounted = false;
+bool sd_io_error = false;
+bool keyboard_ready = false;
+bool screenshot_attempted = false;
+bool pcap_recording = false;
+bool native_capture_recording = false;
+bool survey_running = false;
+bool survey_has_result = false;
+SurveyAccumulator survey_accumulator{};
+RollingDiagnosticAccumulator rolling_diagnostics{};
+RuntimeEventHistory runtime_event_history{};
+bool first_frame_event_recorded = false;
+// Defined with the ingest path below; the packet inspector renders with them.
+void format_unix_date(std::uint32_t unix_seconds, char *out, std::size_t capacity) noexcept;
+bool decode_frame_shelby_pointer(const FrameRecord &record, ShelbyPointer &out) noexcept;
+// Defined with the channel-key store below, and declared here because the node
+// summary and the packet inspector are built above it. Every screen that shows
+// a decoded Meshtastic payload reads it through this pair, so the rule that a
+// borrowed key never looks like the public one holds in one place rather than
+// having to be remembered at each call site.
+bool read_frame_payload(const FrameRecord &record, MeshtasticPayload &payload,
+                        MeshtasticKeyState &key_state) noexcept;
+bool read_frame_lxmf(const FrameRecord &record, LxmfMessage &message) noexcept;
+const char *stored_key_name(const MeshtasticKeyState &key_state) noexcept;
+void format_key_provenance(char *out, std::size_t capacity,
+                           const MeshtasticKeyState &key_state) noexcept;
+
+// Web-analyzer links share the LSK command path over USB CDC and BLE. The
+// aggregate state gates telemetry; each carrier retains its own session flag.
+bool analyzer_link_active = false;
+bool analyzer_usb_link_active = false;
+bool analyzer_ble_link_active = false;
+
+// Frames the radio decoded cleanly and the analyzer link still did not
+// report, counted rather than merely not sent.
+//
+// emit_analyzer_heard_frame drops anything that fails contributesToNodeSummary:
+// a bad CRC, a malformed decode, or -- the one that surprises people -- a
+// frame carrying no SOURCE at all. That last is not a bug: Reticulum names a
+// destination and no sender, and MeshCore names neither, so there is
+// genuinely nobody to attribute those to and inventing an attribution would
+// be worse than dropping them.
+//
+// What WAS a bug is that the drop left no trace. The radio would count
+// eighty received frames while the analyzer showed two, and every screen and
+// script downstream reported "heard nothing" -- which reads as a dead band
+// rather than as a band full of traffic this build cannot attribute. An
+// instrument that discards evidence has to say how much.
+struct HeardButUnreported {
+    std::uint32_t crc_failed = 0;
+    std::uint32_t malformed = 0;
+    std::uint32_t no_source = 0;
+
+    std::uint32_t total() const noexcept { return crc_failed + malformed + no_source; }
+};
+HeardButUnreported heard_but_unreported{};
+std::uint32_t analyzer_link_last_telemetry_ms = 0;
+std::uint32_t analyzer_link_last_position_ms = 0;
+// Mesh beacons run off the radio, independent of any USB link.
+std::uint32_t mesh_beacon_last_position_ms = 0;
+std::uint32_t mesh_beacon_last_nodeinfo_ms = 0;
+// Meshtastic's own defaults, and they are defaults for a reason.
+//
+// These were 60 s and 90 s, chosen when two decks on a private LongFast
+// channel were the entire mesh and the only cost of chattiness was to each
+// other. Measured on the Bay Area community slot they came to 42
+// transmissions in 24 minutes -- one every 34 seconds, 15x stock for position
+// and 120x for NodeInfo -- into a channel shared with everyone else in the
+// region. On a slow LoRa channel airtime is the one resource nobody can make
+// more of, and a node that takes an unfair share of it is not a bug the
+// operator sees; it is a bug everybody else sees.
+//
+// At SF9/250 kHz a position is 144 ms and a NodeInfo 185 ms, so the old
+// spacing spent 0.24% and 0.21% duty. These spacings spend 0.016% and
+// 0.0017%. Peers' dots go stale more slowly than they used to, which is the
+// trade every other radio on the channel has already made.
+constexpr std::uint32_t kPositionBeaconMs = 900000U;
+constexpr std::uint32_t kNodeInfoBeaconMs = 10800000U;
+
+// Our MeshCore identity. The public key IS the address on that network, so
+// this has the same all-or-nothing rule as the Curve25519 keypair above: a
+// deck that mints a new key every boot is a different stranger every boot.
+// Only the expanded private key is persisted, because the public half is
+// derivable from it and a second stored copy would be a second thing to go
+// stale — the same choice MeshCore's own LocalIdentity::readFrom makes.
+std::uint8_t meshcore_public_key[::lilyshark::crypto::kEd25519PublicKeySize]{};
+std::uint8_t meshcore_private_key[::lilyshark::crypto::kEd25519PrivateKeySize]{};
+bool meshcore_identity_ready = false;
+
+// The advert clock. The deck has no real-time clock, and MeshCore receivers
+// enforce per-identity monotonicity, so what is persisted is a floor rather
+// than a time: seconds are reserved in NVS *before* any of them go on the air,
+// which means every timestamp actually transmitted is below the stored floor
+// and a power cycle mid-block resumes above everything already emitted.
+// Persisting after transmitting would leave exactly the gap that makes a deck
+// advertise perfectly and stay invisible.
+std::uint32_t meshcore_clock_floor = 0;
+std::uint32_t meshcore_clock_reserved_through = 0;
+std::uint32_t meshcore_last_advert_timestamp = 0;
+// Where the clock starts on a deck that has never advertised. Any plausible
+// recent epoch works, because peers compare an advert only against the last
+// one they stored for this key and never against their own clock; starting
+// near this firmware's own age just keeps the number from looking absurd in a
+// stock app's contact list. 2026-09-01T00:00:00Z.
+constexpr std::uint32_t kMeshCoreAdvertEpochFloor = 1788220800U;
+// One hour of seconds per NVS write. Long enough that the deck writes flash
+// once an hour rather than once an advert, short enough that a reboot does not
+// jump the identity's clock far enough to look like a different node's.
+constexpr std::uint32_t kMeshCoreClockReserveSeconds = 3600U;
+
+// MeshCore advert pacing. Zero is "not advertised on this profile yet", which
+// is how walking into a MeshCore profile produces an immediate advert.
+std::uint16_t meshcore_advert_profile_id = 0;
+std::uint32_t meshcore_last_advert_ms = 0;
+// A 107-byte advert at MeshCore's SF7/62.5 kHz costs about 0.42 s of airtime,
+// so a quarter of an hour between them is roughly 0.05 % duty — fifteen times
+// more sparing than the position beacon above, which is the floor this had to
+// clear. An advert is a discovery packet rather than telemetry: a node that
+// has heard us once keeps the contact, so repeating faster buys nothing and
+// spends everybody's airtime. Arrival on the profile is what needs to be
+// prompt, and that is handled separately.
+constexpr std::uint32_t kMeshCoreAdvertMs = 900000U;
+
+char analyzer_link_line[240]{};
+std::size_t analyzer_link_line_length = 0;
+bool analyzer_link_line_discarding = false;
+
+bool observed_radio_initialized = false;
+bool observed_radio_receiving = false;
+bool pcap_bandwidth_warning_recorded = false;
+bool pcap_synthetic_warning_recorded = false;
+std::uint32_t last_ui_refresh_ms = 0;
+std::uint32_t last_hardware_ui_refresh_ms = 0;
+std::uint32_t last_dynamic_ui_refresh_ms = 0;
+std::uint32_t last_capture_flush_ms = 0;
+std::uint32_t last_screenshot_gap_ms = 0;
+std::uint32_t survey_elapsed_ms = 0;
+std::uint32_t survey_last_accounted_ms = 0;
+SpectrumSweepState observed_spectrum_state = SpectrumSweepState::Idle;
+std::uint16_t observed_spectrum_points = 0;
+std::uint64_t traffic_selected_sequence = 0;
+std::uint64_t packet_detail_sequence = 0;
+ProtocolId node_selected_protocol = ProtocolId::Unknown;
+std::uint32_t node_selected_id = 0;
+bool node_selection_valid = false;
+ProtocolId node_detail_protocol = ProtocolId::Unknown;
+std::uint32_t node_detail_id = 0;
+bool node_detail_selection_valid = false;
+PcapWriteResult last_pcap_result = PcapWriteResult::NotStarted;
+LilysharkCaptureWriteResult last_native_capture_result = LilysharkCaptureWriteResult::NotStarted;
+ScreenshotWriteResult last_screenshot_result = ScreenshotWriteResult::StorageError;
+char pcap_path[48]{};
+char native_capture_path[48]{};
+char screenshot_path[48]{};
+char live_battery_label[16] = "BAT --";
+char live_gps_label[16] = "GPS --";
+char live_radio_label[16] = "RX INIT";
+Preferences profile_preferences{};
+bool profile_preferences_ready = false;
+const char *protocol_abbreviation(ProtocolId protocol) noexcept;
+
+bool touch_input_ready() noexcept
+{
+    return touch_service.status() == TouchStatus::Ready;
+}
+#else
+static uint8_t spectrum_buffer[LV_CANVAS_BUF_SIZE(306, 145, 16, LV_DRAW_BUF_STRIDE_ALIGN)];
+lilyshark::simulator::LiveTelemetry simulator_live_telemetry{};
+#endif
+
+// Defined with the channel-key store below, and declared here because Chat is
+// built above it. These are the whole bridge between the key list and the
+// conversations it implies, and both builds need them: the simulator's Chat
+// has to behave exactly like the deck's, or rehearsing on it proves nothing.
+void chat_sync_key_threads() noexcept;
+/// Looks up the stored key a chat thread's fingerprint names. False when the
+/// key is gone, which is the point of resolving by fingerprint rather than by
+/// slot: a removed key must never be silently replaced by whichever key slid
+/// into its index.
+bool channel_key_for_fingerprint(const char *fingerprint, const std::uint8_t *&key,
+                                 const char *&name) noexcept;
+
+constexpr lv_coord_t kSatelliteWidth = 320;
+constexpr lv_coord_t kSatelliteHeight = 204;
+static bool map_using_imagery = false;
+static bool map_imagery_edge = false;
+#if !defined(LILYSHARK_DEVICE)
+static std::array<std::uint16_t, kSatelliteWidth * kSatelliteHeight> satellite_store{};
+static std::array<std::uint16_t, kSatelliteWidth * kSatelliteHeight> satellite_scratch{};
+static bool satellite_ready = false;
+static char satellite_cache_key[48]{};
+std::uint16_t *satellite_pixel_ptr() noexcept { return satellite_store.data(); }
+std::uint16_t *satellite_scratch_ptr() noexcept { return satellite_scratch.data(); }
+#elif defined(ESP_PLATFORM)
+static std::uint16_t *satellite_store = nullptr;
+static std::uint16_t *satellite_scratch = nullptr;
+static bool satellite_ready = false;
+static char satellite_cache_key[48]{};
+std::uint16_t *satellite_pixel_ptr() noexcept
+{
+    if (satellite_store == nullptr) {
+        satellite_store = static_cast<std::uint16_t *>(heap_caps_malloc(
+            static_cast<std::size_t>(kSatelliteWidth * kSatelliteHeight) * sizeof(std::uint16_t),
+            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (satellite_store == nullptr) {
+            satellite_store = static_cast<std::uint16_t *>(heap_caps_malloc(
+                static_cast<std::size_t>(kSatelliteWidth * kSatelliteHeight) *
+                    sizeof(std::uint16_t),
+                MALLOC_CAP_8BIT));
+        }
+    }
+    return satellite_store;
+}
+std::uint16_t *satellite_scratch_ptr() noexcept
+{
+    if (satellite_scratch == nullptr) {
+        satellite_scratch = static_cast<std::uint16_t *>(heap_caps_malloc(
+            static_cast<std::size_t>(kSatelliteWidth * kSatelliteHeight) * sizeof(std::uint16_t),
+            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    }
+    return satellite_scratch;
+}
+#endif
+
+constexpr lv_coord_t kPlotMaxW = 312;
+constexpr lv_coord_t kPlotMaxH = 52;
+// Split on ESP_PLATFORM, not on LILYSHARK_DEVICE. PSRAM exists only on the
+// real chip; every host build -- the simulator and the device-shell tests
+// alike -- gets static buffers.
+//
+// The device-shell test compiles LILYSHARK_DEVICE without ESP_PLATFORM, so it
+// used to fall through to the null case and take draw_plot_columns, which
+// draws one LVGL object per column. A 280-pixel sparkline became 244 objects
+// where the device makes about five, Home reached 346 children against a
+// 96 KB LVGL heap, and the realloc of the child array returned null while
+// LVGL wrote through it anyway. The test crashed on a path the firmware never
+// takes, which is worse than not testing it: the failure looked like a device
+// bug and was an artifact of the fixture.
+#if defined(ESP_PLATFORM)
+static std::uint16_t *plot_store_a = nullptr;
+static std::uint16_t *plot_store_b = nullptr;
+std::uint16_t *plot_pixels(int slot) noexcept
+{
+    std::uint16_t *&slot_ptr = slot == 0 ? plot_store_a : plot_store_b;
+    if (slot_ptr == nullptr) {
+        slot_ptr = static_cast<std::uint16_t *>(heap_caps_malloc(
+            static_cast<std::size_t>(kPlotMaxW * kPlotMaxH) * sizeof(std::uint16_t),
+            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    }
+    return slot_ptr;
+}
+#else
+static std::array<std::uint16_t, kPlotMaxW * kPlotMaxH> plot_store_a{};
+static std::array<std::uint16_t, kPlotMaxW * kPlotMaxH> plot_store_b{};
+std::uint16_t *plot_pixels(int slot) noexcept
+{
+    return slot == 0 ? plot_store_a.data() : plot_store_b.data();
+}
+#endif
+
+// The static preview path is compiled for both targets even though device views
+// return after drawing live data. Keep its state available to both builds while
+// only the simulator mutates it.
+std::size_t simulator_traffic_selection = 5;
+std::uint64_t simulator_traffic_selected_sequence = 0U;
+std::size_t simulator_packet_detail_selection = 5;
+std::size_t simulator_node_selection = 2;
+std::uint32_t simulator_node_selected_id = 0U;
+bool simulator_node_selection_valid = false;
+std::uint32_t simulator_node_detail_id = 0U;
+bool simulator_node_detail_selection_valid = false;
+std::size_t simulator_active_profile_index = 0;
+std::size_t packet_detail_byte_offset = 0;
+std::size_t packet_detail_tab = 0;
+std::size_t events_scroll_offset = 0;
+std::size_t protocols_selection = 0;
+std::size_t timeline_filter_selection = 0;
+TrafficFilter traffic_filter{};
+std::size_t traffic_filter_selection = 0U;
+bool event_detail_open = false;
+std::size_t identity_selection = 0U;
+bool identity_detail_open = false;
+/// Accepting a node's new key takes two presses, because the first press is
+/// where a person finds out what they are agreeing to.
+bool identity_accept_armed = false;
+bool simulator_spectrum_scanning = false;
+bool simulator_survey_running = false;
+#if !defined(LILYSHARK_DEVICE)
+std::uint32_t simulator_spectrum_started_ms = 0U;
+std::uint16_t simulator_spectrum_partial_points = 0U;
+bool simulator_spectrum_cancelled = false;
+simulator::TrafficSample simulator_packet_detail_sample{};
+bool simulator_packet_detail_sample_valid = false;
+#endif
+
+constexpr std::size_t kChatLogCapacity = 24;
+constexpr std::size_t kChatTextCapacity = 80;
+// EVERYONE, one thread per stored channel key, and room left for the people
+// this deck is talking to directly. Eight was the whole budget when every
+// thread was a person; with `kChannelKeyCapacity` keys each owning a thread of
+// their own, eight would have meant a stored key evicting a correspondent.
+constexpr std::size_t kChatPeerCapacity = 1U + kChannelKeyCapacity + 7U;
+struct ChatLine {
+    char from[8]{};
+    char text[kChatTextCapacity]{};
+    char when[6]{};
+    std::uint32_t peer = 0xffffffffU;
+    /// For a direct message this device sent with the want-ack bit: the
+    /// packet id a Routing acknowledgement will name. Zero otherwise.
+    std::uint32_t pending_id = 0;
+    bool mine = false;
+    /// The peer's radio confirmed delivery of this exact packet.
+    bool acked = false;
+    /// Arrived through the internet bridge rather than over the air. Shown on
+    /// the line, because a message that did not cross the radio must never
+    /// read like one that did.
+    bool via_net = false;
+    /// Name of the operator's stored channel key that opened this message, and
+    /// empty for the ordinary case of the key every radio ships with. The name
+    /// is copied rather than referenced by slot because the line outlives the
+    /// key list: a key can be renamed, removed, or reordered afterwards, and a
+    /// line that then pointed at a different key would be worse than one that
+    /// records what actually opened it.
+    char key_name[kChannelKeyNameCapacity]{};
+    /// Fingerprint of that same key, and empty alongside an empty name. This
+    /// is the field that decides which conversation the line belongs to, and
+    /// the name is only what gets drawn, because a name can be typed twice.
+    /// Rename a key and its history follows it; remove a key and add a
+    /// different one under the old name and the old lines stay where they
+    /// were, in a thread the new key does not seal. A message moving between
+    /// threads is the one thing this file must never allow, and a digest of
+    /// the key material is the only handle that cannot be made to move.
+    char key_fp[kChannelKeyFingerprintDigits + 1]{};
+};
+struct ChatPeer {
+    std::uint32_t node = 0xffffffffU;
+    /// Long enough for a whole key name: a keyed thread is titled by its key,
+    /// and a truncated title would name a channel the operator does not have.
+    char name[kChannelKeyNameCapacity] = "EVERYONE";
+    std::uint8_t unread = 0;
+    /// Set for a thread that speaks under one of the operator's stored keys,
+    /// empty for EVERYONE and for a direct message. Matched against
+    /// `ChatLine::key_fp`, so what is drawn in a thread is exactly what that
+    /// thread's key opened.
+    char key_fp[kChannelKeyFingerprintDigits + 1]{};
+};
+// The log lives in RAM, so a power cycle used to wipe the conversation. NVS is
+// flash with a finite write budget, so saving is debounced rather than done on
+// every line that arrives.
+constexpr std::uint32_t kChatSaveDebounceMs = 15000U;
+bool chat_log_dirty = false;
+std::uint32_t chat_log_save_due_ms = 0;
+ChatLine chat_log[kChatLogCapacity]{};
+std::size_t chat_log_count = 0;
+std::size_t chat_log_start = 0;
+ChatPeer chat_peers[kChatPeerCapacity] = {{0xffffffffU, "EVERYONE"}};
+std::size_t chat_peer_count = 1;
+std::size_t chat_peer_index = 0;
+char chat_draft[kChatTextCapacity]{};
+std::size_t chat_draft_len = 0;
+// Which conversation the draft was typed in. A reviewer proved what its
+// absence cost: type on a keyed thread, press TAB once, press ENTER, and the
+// text goes out sealed under a DIFFERENT channel's key -- a different
+// audience than the one the operator was looking at when they wrote it. And
+// when a key is removed, the tab list rebuilds onto EVERYONE, so the same
+// draft would have gone out under the default key, in public. The draft is
+// discarded whenever the conversation under it changes; losing a half-typed
+// line is a visible, harmless annoyance, and sending it to strangers is not.
+std::uint32_t chat_draft_peer = 0xffffffffU;
+char chat_draft_key_fp[8]{};
+
+void chat_forget_draft_on_thread_change(std::uint32_t peer, const char *key_fp) noexcept
+{
+    const char *fp = key_fp != nullptr ? key_fp : "";
+    if (chat_draft_len == 0U) {
+        chat_draft_peer = peer;
+        std::snprintf(chat_draft_key_fp, sizeof(chat_draft_key_fp), "%s", fp);
+        return;
+    }
+    if (chat_draft_peer == peer && std::strcmp(chat_draft_key_fp, fp) == 0) return;
+    chat_draft[0] = '\0';
+    chat_draft_len = 0;
+    chat_draft_peer = peer;
+    std::snprintf(chat_draft_key_fp, sizeof(chat_draft_key_fp), "%s", fp);
+}
+bool chat_open = false;
+std::uint8_t chat_unread = 0;
+std::size_t chat_scroll_offset = 0;
+bool chat_tx_failed = false;
+constexpr std::size_t kChatVisible = 5;
+constexpr std::size_t kChatTabVisible = 4;
+constexpr lv_coord_t kChatSendX = 256;
+// SEND shares the compose box's top edge and height. It used to be 20 tall
+// against a 26 tall box, two pixels lower, so the pair read as misaligned.
+constexpr lv_coord_t kChatSendY = 196;
+constexpr lv_coord_t kChatSendW = 56;
+constexpr lv_coord_t kChatSendH = 26;
+
+enum class FieldTab : std::uint8_t {
+    Lily = 0,
+    Nodes,
+    Map,
+    Chat,
+    Radio,
+    Count,
+};
+FieldTab field_tab = FieldTab::Lily;
+
+// z8 spans about 150 km at this latitude. The floor was z12 -- 9.6 km --
+// which meant a peer past Santa Rosa could be *heard*, listed with a range,
+// and still be impossible to put on the map at any zoom. A mesh whose whole
+// point is distance needs a map that can hold one.
+//
+// The baked tile set must reach this floor. It once stopped at z12 while this
+// said 8, so zooming out past a town silently dropped to the drawn chart and
+// looked like the map had simply stopped working. scripts/maps/embed_map_tiles.py
+// and scripts/maps/build_map_card.py both take --min-zoom; keep them at or below
+// this value.
+constexpr int kMapZoomMin = 8;
+// z20 is ~0.12 m/px: two operators standing five metres apart are ~43 px
+// apart on screen, which is the point of zooming in this far.
+constexpr int kMapZoomMax = 23;
+// Open as tight as the imagery is real. Past z20 the picture is
+// magnified rather than sharper, so that is not a useful default.
+// z20 is about 38 m across this panel -- close enough that two operators in
+// one room share a pixel and anybody further is off-screen. A mesh map should
+// open at mesh distances: z13 spans roughly 5 km.
+constexpr int kMapZoomDefault = 13;
+int map_zoom = kMapZoomDefault;
+bool map_satellite = true;
+bool map_chart = false;
+// The render test hashes pixels, so the map must not depend on whatever a
+// previous run happened to leave in /tmp. With this set, imagery comes only
+// from the tiles committed to the repository.
+bool map_bundled_tiles_only = false;
+bool map_opened_node_detail = false;
+
+// A tap on a map mark opens a card over the map instead of replacing the
+// screen: the operator keeps their bearings, and the two things they actually
+// want next — the node's numbers, or a message to it — are one tap away.
+struct MapPopup {
+    bool open = false;
+    int node_index = -1;
+    std::uint32_t id = 0;
+    char name[16]{};
+    double range_m = 0.0;
+    double bearing_deg = 0.0;
+    double lat = 0.0;
+    double lon = 0.0;
+    bool has_position = false;
+    /// Only ever heard through the internet bridge, never on this radio.
+    bool via_net = false;
+};
+MapPopup map_popup{};
+
+// Dragging the map moves the view off your own position. Held in metres so a
+// zoom change keeps you looking at the same ground.
+double map_pan_east_m = 0.0;
+double map_pan_north_m = 0.0;
+bool map_panned = false;
+std::uint32_t map_drag_build_ms = 0;
+
+// The origin the last map render projected from. The popup reuses it so its
+// range and bearing describe the same geometry the dots were drawn with.
+double map_last_origin_lat = 0.0;
+double map_last_origin_lon = 0.0;
+bool map_last_origin_valid = false;
+
+constexpr lv_coord_t kPopX = 26;
+constexpr lv_coord_t kPopY = 58;
+// Ends before the chip column at x=278 so the close target and the layer
+// chips never share pixels. The tap handler already ordered them; this
+// stops them looking like they overlap.
+constexpr lv_coord_t kPopW = 248;
+constexpr lv_coord_t kPopH = 118;
+constexpr lv_coord_t kPopBtnY = kPopY + kPopH - 30;
+constexpr lv_coord_t kPopBtnH = 22;
+constexpr lv_coord_t kPopMsgX = kPopX + 10;
+constexpr lv_coord_t kPopMsgW = 108;
+constexpr lv_coord_t kPopTelX = kPopX + 126;
+constexpr lv_coord_t kPopTelW = 116;
+constexpr lv_coord_t kPopCloseW = 22;
+constexpr lv_coord_t kPopCloseX = kPopX + kPopW - kPopCloseW - 6;
+constexpr lv_coord_t kPopCloseY = kPopY + 6;
+
+constexpr lv_coord_t kMapCtrlX = 278;
+constexpr lv_coord_t kMapCtrlW = 40;
+constexpr lv_coord_t kMapCtrlH = 22;
+constexpr lv_coord_t kMapPlusY = 42;
+constexpr lv_coord_t kMapMinusY = 66;
+constexpr lv_coord_t kMapSatY = 90;
+constexpr lv_coord_t kMapMapY = 114;
+constexpr lv_coord_t kMapChartY = 138;
+constexpr lv_coord_t kMapHereY = 162;
+constexpr lv_coord_t kHomeGearX = 200;
+constexpr lv_coord_t kHomeGearY = 28;
+constexpr lv_coord_t kHomeGearW = 44;
+constexpr lv_coord_t kHomeGearH = 20;
+constexpr lv_coord_t kHomeHelpX = 200;
+constexpr lv_coord_t kHomeHelpY = 50;
+constexpr lv_coord_t kHomeIdX = 200;
+constexpr lv_coord_t kHomeIdY = 72;
+constexpr lv_coord_t kHomeIdW = 44;
+constexpr lv_coord_t kHomeIdH = 20;
+constexpr lv_coord_t kHomeHelpW = 44;
+constexpr lv_coord_t kHomeHelpH = 20;
+constexpr lv_coord_t kSettingsFirstY = 24;
+constexpr lv_coord_t kSettingsRowH = 26;
+constexpr std::size_t kDisplayInputRows = 6;
+// Peers start below the pinned THIS DEVICE row (y 44..64).
+constexpr lv_coord_t kNodesFirstY = 70;
+constexpr lv_coord_t kNodesRowH = 22;
+// 70 + 6*22 = 202, which clears the nav bar.
+constexpr std::size_t kNodesVisible = 6;
+constexpr lv_coord_t kNodesFooterY = 204;
+constexpr lv_coord_t kRadioHeadY = 24;
+constexpr lv_coord_t kRadioFirstY = 38;
+constexpr lv_coord_t kRadioRowH = 18;
+constexpr std::size_t kRadioVisible = 8;
+constexpr lv_coord_t kRadioFooterY = 184;
+constexpr lv_coord_t kRadioToolY = 204;
+constexpr lv_coord_t kRadioToolH = 18;
+constexpr lv_coord_t kRadioToolW = 58;
+constexpr lv_coord_t kFiltFirstY = 52;
+constexpr lv_coord_t kFiltRowH = 26;
+constexpr lv_coord_t kSpecFastX = 6;
+constexpr lv_coord_t kSpecDeepX = 62;
+constexpr lv_coord_t kSpecModeW = 52;
+constexpr lv_coord_t kRadioTimeX = 2;
+constexpr lv_coord_t kRadioSrcX = 56;
+constexpr lv_coord_t kRadioSrcW = 56;
+constexpr lv_coord_t kRadioDstX = 114;
+constexpr lv_coord_t kRadioDstW = 56;
+constexpr lv_coord_t kRadioPrX = 172;
+constexpr lv_coord_t kRadioKindX = 204;
+constexpr lv_coord_t kRadioHX = 248;
+constexpr lv_coord_t kRadioSnrX = 270;
+constexpr lv_coord_t kEventsFirstY = 40;
+constexpr lv_coord_t kEventsRowH = 32;
+constexpr std::size_t kEventsVisible = 5;
+constexpr lv_coord_t kEventsFooterY = 204;
+constexpr lv_coord_t kEventBackX = 8;
+constexpr lv_coord_t kEventBackY = 204;
+constexpr lv_coord_t kEventBackW = 56;
+constexpr lv_coord_t kEventBackH = 18;
+// The message log: a summary panel, then one card per message heard.
+constexpr lv_coord_t kMsgSummaryY = 26;
+constexpr lv_coord_t kMsgFirstY = 66;
+constexpr lv_coord_t kMsgRowH = 34;
+constexpr std::size_t kMsgVisible = 4;
+
+// Where a finished capture sends you. Without these the survey ended on the
+// word COMPLETE and a START button, and everything it had just collected was
+// reachable only by knowing which other screen to go to.
+constexpr lv_coord_t kSurveyActY = 176;
+constexpr lv_coord_t kSurveyActH = 22;
+constexpr lv_coord_t kSurveyActW = 98;
+
+constexpr lv_coord_t kToolStripY = 204;
+constexpr lv_coord_t kToolChipX = 248;
+constexpr lv_coord_t kToolChipW = 64;
+constexpr lv_coord_t kToolChipH = 18;
+constexpr lv_coord_t kTlChipY = 26;
+constexpr lv_coord_t kTlChipH = 14;
+constexpr lv_coord_t kTlChipW = 58;
+constexpr lv_coord_t kTlChipGap = 62;
+constexpr lv_coord_t kTlChipX0 = 8;
+constexpr lv_coord_t kChatTabY = 26;
+constexpr lv_coord_t kChatTabH = 16;
+constexpr lv_coord_t kChatRuleY = 44;
+constexpr lv_coord_t kChatOlderY = 44;
+constexpr lv_coord_t kChatOlderH = 16;
+constexpr lv_coord_t kChatOlderBtnX = 158;
+constexpr lv_coord_t kChatOlderBtnW = 50;
+constexpr lv_coord_t kChatNewerBtnX = 212;
+constexpr lv_coord_t kChatNewerBtnW = 50;
+constexpr lv_coord_t kChatMsgY = 62;
+// A 12px message face plus its 8px sender line needs more than 24.
+constexpr lv_coord_t kChatRowH = 26;
+constexpr lv_coord_t kNodeChatX = 8;
+constexpr lv_coord_t kNodeMapX = 72;
+constexpr lv_coord_t kNodeActionY = 62;
+constexpr lv_coord_t kNodeActionW = 56;
+constexpr lv_coord_t kNodeActionH = 18;
+std::size_t nodes_scroll_offset = 0;
+
+struct MapHit {
+    lv_coord_t x = 0;
+    lv_coord_t y = 0;
+    int node_index = -1;
+};
+std::array<MapHit, 9> map_hits{};
+std::size_t map_hit_count = 0;
+
+void open_field_tab(FieldTab tab) noexcept;
+bool field_nav_tap(std::uint16_t x, std::uint16_t y) noexcept;
+
+/// The thread the operator is looking at. EVERYONE stands in for an empty
+/// list, which is the same public thread the deck boots with.
+const ChatPeer &chat_active_thread() noexcept
+{
+    static const ChatPeer everyone{};
+    if (chat_peer_count == 0U) return everyone;
+    if (chat_peer_index >= chat_peer_count) chat_peer_index = 0;
+    const ChatPeer &thread = chat_peers[chat_peer_index];
+    // Every path that changes conversation -- the TAB key, a tap on the tab
+    // strip, and the rebuild that drops you back to EVERYONE when a key is
+    // removed -- ends up here. Enforcing the draft binding at the accessor
+    // rather than at each of those means a path added later cannot forget it,
+    // and forgetting it means a message going to the wrong audience.
+    chat_forget_draft_on_thread_change(thread.node, thread.key_fp);
+    return thread;
+}
+
+std::uint32_t chat_active_dest() noexcept
+{
+    return chat_active_thread().node;
+}
+
+/// A thread's identity is the node it addresses AND the key it is sealed
+/// under, never one without the other. Comparing both is what keeps the
+/// public EVERYONE thread and a keyed broadcast thread apart: they share a
+/// destination and differ only in the key, so a comparison on node alone
+/// would pour a private channel into the public conversation.
+bool chat_line_belongs_to(const ChatLine &line, const ChatPeer &thread) noexcept
+{
+    return line.peer == thread.node && std::strcmp(line.key_fp, thread.key_fp) == 0;
+}
+
+/// Index of the first direct-message thread. EVERYONE holds slot 0 and the
+/// stored keys hold the run of slots after it, which `chat_sync_key_threads`
+/// maintains, so everything from here on is a person.
+std::size_t chat_first_dm_index() noexcept
+{
+    std::size_t index = 1U;
+    while (index < chat_peer_count && chat_peers[index].key_fp[0] != '\0') ++index;
+    return index;
+}
+
+void chat_remember_peer(std::uint32_t node, const char *name) noexcept
+{
+    if (node == 0U || node == 0xffffffffU || node == localMeshtasticNodeNum()) {
+        return;
+    }
+    for (std::size_t index = 0; index < chat_peer_count; ++index) {
+        if (chat_peers[index].node != node) continue;
+        if (name != nullptr && name[0] != '\0') {
+            std::snprintf(chat_peers[index].name, sizeof(chat_peers[index].name), "%.7s",
+                          name);
+        }
+        return;
+    }
+    if (chat_peer_count >= kChatPeerCapacity) {
+        // Evict the oldest correspondent, never EVERYONE and never a keyed
+        // channel: those two are threads the operator configured, and a
+        // stranger's first packet must not be able to close one.
+        const std::size_t first = chat_first_dm_index();
+        if (first + 1U >= kChatPeerCapacity) return;
+        for (std::size_t index = first; index + 1U < chat_peer_count; ++index) {
+            chat_peers[index] = chat_peers[index + 1U];
+        }
+        chat_peer_count = kChatPeerCapacity - 1U;
+        if (chat_peer_index >= chat_peer_count) chat_peer_index = 0;
+    }
+    ChatPeer &peer = chat_peers[chat_peer_count++];
+    peer = ChatPeer{};
+    peer.node = node;
+    if (name != nullptr && name[0] != '\0') {
+        std::snprintf(peer.name, sizeof(peer.name), "%.7s", name);
+    } else {
+        std::snprintf(peer.name, sizeof(peer.name), "%04X",
+                      static_cast<unsigned>(node & 0xffffU));
+    }
+}
+
+void open_chat_with_node(std::uint32_t id, const char *name) noexcept
+{
+    chat_remember_peer(id, name);
+    for (std::size_t index = 0; index < chat_peer_count; ++index) {
+        if (chat_peers[index].node != id) continue;
+        chat_peer_index = index;
+        break;
+    }
+    open_field_tab(FieldTab::Chat);
+}
+
+bool activate_node_detail_action(bool open_chat) noexcept;
+
+std::size_t chat_tab_first() noexcept
+{
+    if (chat_peer_count <= kChatTabVisible) return 0U;
+    if (chat_peer_index + 1U <= kChatTabVisible) return 0U;
+    return chat_peer_index + 1U - kChatTabVisible;
+}
+
+std::size_t chat_tab_shown() noexcept
+{
+    if (chat_peer_count == 0U) return 1U;
+    return chat_peer_count < kChatTabVisible ? chat_peer_count : kChatTabVisible;
+}
+
+void chat_cycle_dest(int step) noexcept
+{
+    if (chat_peer_count == 0U) return;
+    const std::size_t count = chat_peer_count;
+    chat_peer_index = static_cast<std::size_t>(
+        (static_cast<int>(chat_peer_index) + step + static_cast<int>(count)) %
+        static_cast<int>(count));
+    chat_scroll_offset = 0;
+}
+
+void chat_sync_unread() noexcept
+{
+    std::uint16_t total = 0;
+    for (std::size_t index = 0; index < chat_peer_count; ++index) {
+        total = static_cast<std::uint16_t>(total + chat_peers[index].unread);
+    }
+    chat_unread = total > 99U ? 99U : static_cast<std::uint8_t>(total);
+}
+
+void chat_clear_active_unread() noexcept
+{
+    if (chat_peer_count == 0U) return;
+    if (chat_peer_index >= chat_peer_count) chat_peer_index = 0;
+    chat_peers[chat_peer_index].unread = 0;
+    chat_sync_unread();
+}
+
+struct ChatArchiveHeader {
+    std::uint32_t magic;
+    std::uint16_t version;
+    std::uint16_t count;
+    std::uint16_t start;
+    std::uint16_t reserved;
+};
+constexpr std::uint32_t kChatArchiveMagic = 0x4C534348UL;  // "LSCH"
+// v2: ChatLine gained delivery state. A v1 archive has a different record
+// size and is refused, which costs one saved conversation once.
+// v3: ChatLine records whether a message arrived over the air or over the
+// internet bridge. A v2 archive has a different record size and is refused,
+// which costs one saved conversation once.
+// v4: ChatLine records which stored channel key opened the message. A v3
+// archive has a different record size and is refused, which costs one saved
+// conversation once.
+// v5: ChatLine records that key's fingerprint as well as its name, which is
+// what sorts a restored line into the right conversation. A v4 archive has a
+// different record size and is refused, which costs one saved conversation
+// once. Loading a v4 archive by size alone would be worse than losing it: its
+// lines carry a key name and no fingerprint, so every one of them would land
+// in the public EVERYONE thread.
+constexpr std::uint16_t kChatArchiveVersion = 5U;
+constexpr std::size_t kChatArchiveSize = sizeof(ChatArchiveHeader) + sizeof(chat_log);
+
+/// The log as bytes. Kept apart from the NVS call so the round trip can be
+/// exercised on the host, where there is no NVS to exercise it against.
+std::size_t encode_chat_archive(std::uint8_t *bytes, std::size_t capacity) noexcept
+{
+    if(bytes == nullptr || capacity < kChatArchiveSize) return 0;
+    ChatArchiveHeader header{};
+    header.magic = kChatArchiveMagic;
+    header.version = kChatArchiveVersion;
+    header.count = static_cast<std::uint16_t>(chat_log_count);
+    header.start = static_cast<std::uint16_t>(chat_log_start);
+    header.reserved = 0U;
+    std::memcpy(bytes, &header, sizeof(header));
+    std::memcpy(bytes + sizeof(header), chat_log, sizeof(chat_log));
+    return kChatArchiveSize;
+}
+
+bool decode_chat_archive(const std::uint8_t *bytes, std::size_t size) noexcept
+{
+    if(bytes == nullptr || size != kChatArchiveSize) return false;
+    ChatArchiveHeader header{};
+    std::memcpy(&header, bytes, sizeof(header));
+    if(header.magic != kChatArchiveMagic || header.version != kChatArchiveVersion) return false;
+    if(header.count > kChatLogCapacity || header.start >= kChatLogCapacity) return false;
+    std::memcpy(chat_log, bytes + sizeof(header), sizeof(chat_log));
+    chat_log_count = header.count;
+    chat_log_start = header.start;
+    return true;
+}
+
+void chat_push(const char *from, const char *text, bool mine,
+               std::uint32_t peer = 0xffffffffU, const char *when = nullptr,
+               std::uint32_t pending_id = 0, bool via_net = false,
+               const char *key_name = nullptr,
+               const char *key_fingerprint = nullptr) noexcept
+{
+    if (from == nullptr || text == nullptr || text[0] == '\0') return;
+    // The threads have to exist before a line can be filed into one, and a key
+    // added while the operator was on another screen is exactly when a keyed
+    // message arrives.
+    chat_sync_key_threads();
+    const std::size_t slot = (chat_log_start + chat_log_count) % kChatLogCapacity;
+    ChatLine &line = chat_log[slot];
+    line.pending_id = pending_id;
+    line.acked = false;
+    line.via_net = via_net;
+    std::snprintf(line.key_name, sizeof(line.key_name), "%s",
+                  key_name != nullptr ? key_name : "");
+    std::snprintf(line.key_fp, sizeof(line.key_fp), "%s",
+                  key_fingerprint != nullptr ? key_fingerprint : "");
+    std::snprintf(line.from, sizeof(line.from), "%.7s", from);
+    std::snprintf(line.text, sizeof(line.text), "%s", text);
+    if (when != nullptr && when[0] != '\0') {
+        std::snprintf(line.when, sizeof(line.when), "%.5s", when);
+    } else {
+        line.when[0] = '\0';
+    }
+    line.peer = peer;
+    line.mine = mine;
+    if (chat_log_count < kChatLogCapacity) {
+        ++chat_log_count;
+    } else {
+        chat_log_start = (chat_log_start + 1U) % kChatLogCapacity;
+    }
+#if defined(LILYSHARK_DEVICE)
+    chat_log_dirty = true;
+    chat_log_save_due_ms = millis() + kChatSaveDebounceMs;
+#endif
+    // A keyed line is filed under its channel, not under whoever sent it: the
+    // reply to it goes back on that channel, so a per-sender thread would be a
+    // Send button aimed somewhere the message never came from.
+    if (!mine && line.key_fp[0] == '\0' && peer != 0U && peer != 0xffffffffU) {
+        chat_remember_peer(peer, from);
+    }
+    if (!mine && !(chat_open && chat_line_belongs_to(line, chat_active_thread()))) {
+        for (std::size_t index = 0; index < chat_peer_count; ++index) {
+            if (!chat_line_belongs_to(line, chat_peers[index])) continue;
+            if (chat_peers[index].unread < 99U) ++chat_peers[index].unread;
+            break;
+        }
+    }
+    chat_sync_unread();
+#if defined(LILYSHARK_DEVICE)
+    if (chat_open) live_data_dirty = true;
+#endif
+}
+
+const char *simulator_survey_footer() noexcept
+{
+    if(simulator_spectrum_scanning) return "SPECTRUM SCANNING";
+    return simulator_survey_running ? "ENTER  CANCEL SURVEY" : "ENTER  START 60s SURVEY";
+}
+static std::array<std::array<lv_point_precise_t, 160>, 16> trace_buffers;
+size_t trace_buffer_index = 0;
+void add_status_bar(lv_obj_t *parent, const char *title, const char *left_value,
+                    const char *middle_value, const char *right_value);
+const char *home_protocol_tag(ProtocolId protocol) noexcept;
+
+#if !defined(LILYSHARK_DEVICE)
+const char *simulator_protocol_label(simulator::SimulatedProtocol protocol) noexcept
+{
+    switch(protocol) {
+        case simulator::SimulatedProtocol::Meshtastic: return "MESH";
+        case simulator::SimulatedProtocol::MeshCore: return "MCORE";
+        case simulator::SimulatedProtocol::Reticulum: return "RNS";
+        case simulator::SimulatedProtocol::Unknown:
+        case simulator::SimulatedProtocol::Count:
+        default: return "UNKNOWN";
+    }
+}
+
+simulator::SimulatedProtocol simulator_protocol_for_profile(
+    const RadioProfile &profile) noexcept
+{
+    switch(profile.protocol_hint) {
+        case ProtocolId::Meshtastic: return simulator::SimulatedProtocol::Meshtastic;
+        case ProtocolId::MeshCore: return simulator::SimulatedProtocol::MeshCore;
+        case ProtocolId::Reticulum: return simulator::SimulatedProtocol::Reticulum;
+        case ProtocolId::Custom:
+        case ProtocolId::Unknown:
+        default: return simulator::SimulatedProtocol::Unknown;
+    }
+}
+
+simulator::SimulatedRfProfile simulator_rf_profile_for_profile(
+    const RadioProfile &profile) noexcept
+{
+    simulator::SimulatedRfProfile simulated{};
+    simulated.protocol = simulator_protocol_for_profile(profile);
+    simulated.center_frequency_hz = profile.center_frequency_hz;
+    simulated.bandwidth_hz = profile.bandwidth_hz;
+    simulated.spreading_factor = profile.spreading_factor;
+    simulated.coding_rate_denominator = profile.coding_rate_denominator;
+    simulated.sync_word = profile.sync_word;
+    simulated.profile_id = static_cast<std::uint8_t>(profile.id);
+    return simulated;
+}
+
+const char *simulator_packet_kind_label(
+    const simulator::TrafficSample &sample) noexcept
+{
+    if(sample.decode_outcome == simulator::SimulatedDecodeOutcome::Raw) return "RAW";
+    if(sample.decode_outcome == simulator::SimulatedDecodeOutcome::Malformed) return "BAD";
+    if(sample.protocol == simulator::SimulatedProtocol::MeshCore) {
+        switch(sample.port) {
+            case 0U: return "REQ";
+            case 1U: return "RESP";
+            case 2U: return "TEXT";
+            case 3U: return "ACK";
+            case 4U: return "ADV";
+            case 5U: return "GTXT";
+            case 6U: return "GDATA";
+            case 7U: return "ANON";
+            case 8U: return "PATH";
+            case 9U: return "TRACE";
+            case 10U: return "MULTI";
+            case 11U: return "CTRL";
+            case 15U: return "RAW";
+            default: return "RSVD";
+        }
+    }
+    if(sample.protocol == simulator::SimulatedProtocol::Meshtastic) {
+        switch (sample.sequence % 5U) {
+        case 0U: return "TEXT";
+        case 1U: return "POS";
+        case 2U: return "NODE";
+        case 3U: return "TELE";
+        default: return "ROUTE";
+        }
+    }
+    if(sample.protocol == simulator::SimulatedProtocol::Reticulum) return "DATA";
+    return "RAW";
+}
+
+bool decode_simulator_packet(const simulator::TrafficSample &sample,
+                             DecodedPacket &decoded) noexcept
+{
+    RawFrame frame{};
+    if(!frame.assignPayload(sample.bytes.data(), sample.captured_bytes)) return false;
+    RadioProfile profile{};
+    switch(sample.protocol) {
+        case simulator::SimulatedProtocol::Meshtastic: {
+            profile.protocol_hint = ProtocolId::Meshtastic;
+            MeshtasticDecoder decoder{};
+            return decoder.decode(frame, profile, decoded) != DecodeResult::NoMatch;
+        }
+        case simulator::SimulatedProtocol::MeshCore: {
+            profile.protocol_hint = ProtocolId::MeshCore;
+            MeshCoreDecoder decoder{};
+            return decoder.decode(frame, profile, decoded) != DecodeResult::NoMatch;
+        }
+        case simulator::SimulatedProtocol::Reticulum: {
+            profile.protocol_hint = ProtocolId::Reticulum;
+            ReticulumDecoder decoder{};
+            return decoder.decode(frame, profile, decoded) != DecodeResult::NoMatch;
+        }
+        case simulator::SimulatedProtocol::Unknown:
+        case simulator::SimulatedProtocol::Count:
+        default:
+            decoded = makeUnknownPacket(frame);
+            return false;
+    }
+}
+
+const char *simulator_node_name(std::uint8_t node) noexcept
+{
+    return node == simulator::kNoNode ? "^all" : nodes[node % nodes.size()].name;
+}
+
+void format_simulator_node_id(char *output, std::size_t capacity,
+                              std::uint8_t node, bool broadcast) noexcept
+{
+    if(node == simulator::kNoNode) {
+        std::snprintf(output, capacity, "%s", broadcast ? "ALL" : "RF");
+        return;
+    }
+    const simulator::NodeSnapshot &snapshot =
+        simulator_live_telemetry.nodes().nodes[node % simulator::kNodeCount];
+    std::snprintf(output, capacity, "%08lX", static_cast<unsigned long>(snapshot.id));
+}
+
+void format_radio_endpoint(char *output, std::size_t capacity, std::uint8_t node,
+                           bool decoded) noexcept
+{
+    if (node == simulator::kNoNode) {
+        std::snprintf(output, capacity, decoded ? "ALL" : "RF");
+        return;
+    }
+    std::snprintf(output, capacity, "%s", simulator_node_name(node));
+}
+
+std::size_t simulator_established_node_count() noexcept
+{
+    std::size_t count = 0U;
+    for(const simulator::NodeSnapshot &node : simulator_live_telemetry.nodes().nodes) {
+        if(node.frame_count != 0U) ++count;
+    }
+    return count;
+}
+
+const simulator::NodeSnapshot *simulator_established_node(
+    std::size_t offset, std::size_t *raw_index = nullptr) noexcept
+{
+    std::size_t visible = 0U;
+    const simulator::NodesSnapshot &snapshot = simulator_live_telemetry.nodes();
+    for(std::size_t index = 0U; index < snapshot.nodes.size(); ++index) {
+        if(snapshot.nodes[index].frame_count == 0U) continue;
+        if(visible == offset) {
+            if(raw_index != nullptr) *raw_index = index;
+            return &snapshot.nodes[index];
+        }
+        ++visible;
+    }
+    return nullptr;
+}
+
+const simulator::NodeSnapshot *simulator_established_node_by_id(
+    std::uint32_t id) noexcept
+{
+    for(const simulator::NodeSnapshot &node : simulator_live_telemetry.nodes().nodes) {
+        if(node.frame_count != 0U && node.id == id) return &node;
+    }
+    return nullptr;
+}
+
+std::size_t resolve_simulator_node_selection() noexcept
+{
+    const std::size_t count = simulator_established_node_count();
+    if(count == 0U) {
+        simulator_node_selection = 0U;
+        simulator_node_selected_id = 0U;
+        simulator_node_selection_valid = false;
+        return 0U;
+    }
+    if(simulator_node_selection_valid) {
+        for(std::size_t offset = 0U; offset < count; ++offset) {
+            const simulator::NodeSnapshot *node = simulator_established_node(offset);
+            if(node != nullptr && node->id == simulator_node_selected_id) {
+                simulator_node_selection = offset;
+                return offset;
+            }
+        }
+    }
+    if(simulator_node_selection >= count) simulator_node_selection = count - 1U;
+    const simulator::NodeSnapshot *node = simulator_established_node(simulator_node_selection);
+    simulator_node_selected_id = node == nullptr ? 0U : node->id;
+    simulator_node_selection_valid = node != nullptr;
+    return simulator_node_selection;
+}
+
+bool simulator_sample_matches_filter(const simulator::TrafficSample &sample) noexcept
+{
+    bool protocol_matches = false;
+    switch(traffic_filter.protocol) {
+        case TrafficProtocolPredicate::Any: protocol_matches = true; break;
+        case TrafficProtocolPredicate::Meshtastic:
+            protocol_matches = sample.protocol == simulator::SimulatedProtocol::Meshtastic; break;
+        case TrafficProtocolPredicate::MeshCore:
+            protocol_matches = sample.protocol == simulator::SimulatedProtocol::MeshCore; break;
+        case TrafficProtocolPredicate::Reticulum:
+            protocol_matches = sample.protocol == simulator::SimulatedProtocol::Reticulum; break;
+        case TrafficProtocolPredicate::Unknown:
+            protocol_matches = sample.protocol == simulator::SimulatedProtocol::Unknown; break;
+        case TrafficProtocolPredicate::Custom:
+        case TrafficProtocolPredicate::Count:
+        default: protocol_matches = false; break;
+    }
+    if(!protocol_matches) return false;
+
+    bool decode_matches = false;
+    switch(traffic_filter.decode) {
+        case TrafficDecodePredicate::Any: decode_matches = true; break;
+        case TrafficDecodePredicate::PayloadDecoded:
+            decode_matches = sample.decode_outcome == simulator::SimulatedDecodeOutcome::Decoded; break;
+        case TrafficDecodePredicate::HeaderOnly:
+            decode_matches = sample.decode_outcome == simulator::SimulatedDecodeOutcome::Opaque; break;
+        case TrafficDecodePredicate::Raw:
+            decode_matches = sample.decode_outcome == simulator::SimulatedDecodeOutcome::Raw; break;
+        case TrafficDecodePredicate::NonMalformed:
+            decode_matches = sample.decode_outcome !=
+                simulator::SimulatedDecodeOutcome::Malformed; break;
+        case TrafficDecodePredicate::Malformed:
+            decode_matches = sample.decode_outcome == simulator::SimulatedDecodeOutcome::Malformed; break;
+        case TrafficDecodePredicate::Count:
+        default: decode_matches = false; break;
+    }
+    if(!decode_matches) return false;
+
+    switch(traffic_filter.crc) {
+        case TrafficCrcPredicate::Any: return true;
+        case TrafficCrcPredicate::Valid: return sample.crc_valid;
+        case TrafficCrcPredicate::Invalid: return !sample.crc_valid;
+        case TrafficCrcPredicate::NotPresent:
+        case TrafficCrcPredicate::Unknown:
+        case TrafficCrcPredicate::Count:
+        default: return false;
+    }
+}
+
+const simulator::TrafficSample *simulator_matching_sample(std::size_t matching_offset) noexcept
+{
+    const simulator::TrafficSnapshot &traffic = simulator_live_telemetry.traffic();
+    std::size_t seen = 0U;
+    for(std::size_t offset = 0U; offset < traffic.size; ++offset) {
+        const simulator::TrafficSample *sample = traffic.newest(offset);
+        if(sample == nullptr || !simulator_sample_matches_filter(*sample)) continue;
+        if(seen == matching_offset) return sample;
+        ++seen;
+    }
+    return nullptr;
+}
+
+std::size_t simulator_matching_sample_count() noexcept
+{
+    const simulator::TrafficSnapshot &traffic = simulator_live_telemetry.traffic();
+    std::size_t count = 0U;
+    for(std::size_t offset = 0U; offset < traffic.size; ++offset) {
+        const simulator::TrafficSample *sample = traffic.newest(offset);
+        if(sample != nullptr && simulator_sample_matches_filter(*sample)) ++count;
+    }
+    return count;
+}
+
+void focus_simulator_packet_with_minimum_bytes(std::size_t minimum_bytes) noexcept
+{
+    const std::size_t count = simulator_matching_sample_count();
+    for(std::size_t offset = 0U; offset < count; ++offset) {
+        const simulator::TrafficSample *sample = simulator_matching_sample(offset);
+        if(sample == nullptr || sample->captured_bytes < minimum_bytes) continue;
+        simulator_traffic_selection = offset;
+        simulator_traffic_selected_sequence = sample->sequence;
+        return;
+    }
+    simulator_traffic_selection = 0U;
+    const simulator::TrafficSample *sample = simulator_matching_sample(0U);
+    simulator_traffic_selected_sequence = sample == nullptr ? 0U : sample->sequence;
+}
+
+void focus_simulator_inspector_packet() noexcept
+{
+    const std::size_t count = simulator_matching_sample_count();
+    for(std::size_t offset = 0U; offset < count; ++offset) {
+        const simulator::TrafficSample *sample = simulator_matching_sample(offset);
+        if(sample == nullptr || sample->captured_bytes < 81U ||
+           sample->protocol != simulator::SimulatedProtocol::Meshtastic ||
+           sample->decode_outcome != simulator::SimulatedDecodeOutcome::Opaque) {
+            continue;
+        }
+        simulator_traffic_selection = offset;
+        simulator_traffic_selected_sequence = sample->sequence;
+        return;
+    }
+    focus_simulator_packet_with_minimum_bytes(81U);
+}
+
+std::size_t resolve_simulator_traffic_selection() noexcept
+{
+    const std::size_t matching_count = simulator_matching_sample_count();
+    if(matching_count == 0U) {
+        simulator_traffic_selection = 0U;
+        simulator_traffic_selected_sequence = 0U;
+        return 0U;
+    }
+
+    if(simulator_traffic_selected_sequence != 0U) {
+        for(std::size_t offset = 0U; offset < matching_count; ++offset) {
+            const simulator::TrafficSample *sample = simulator_matching_sample(offset);
+            if(sample != nullptr && sample->sequence == simulator_traffic_selected_sequence) {
+                simulator_traffic_selection = offset;
+                return offset;
+            }
+        }
+    }
+
+    if(simulator_traffic_selection >= matching_count) {
+        simulator_traffic_selection = matching_count - 1U;
+    }
+    const simulator::TrafficSample *fallback =
+        simulator_matching_sample(simulator_traffic_selection);
+    simulator_traffic_selected_sequence = fallback == nullptr ? 0U : fallback->sequence;
+    return simulator_traffic_selection;
+}
+
+bool move_simulator_traffic_selection(int direction) noexcept
+{
+    const std::size_t matching_count = simulator_matching_sample_count();
+    if(matching_count == 0U || direction == 0) return false;
+    std::size_t selected_offset = resolve_simulator_traffic_selection();
+    if(direction > 0) {
+        selected_offset = (selected_offset + 1U) % matching_count;
+    } else {
+        selected_offset = selected_offset == 0U ? matching_count - 1U
+                                                 : selected_offset - 1U;
+    }
+    const simulator::TrafficSample *selected = simulator_matching_sample(selected_offset);
+    if(selected == nullptr) return false;
+    simulator_traffic_selection = selected_offset;
+    simulator_traffic_selected_sequence = selected->sequence;
+    return true;
+}
+
+bool select_simulator_packet_for_detail() noexcept
+{
+    const std::size_t matching_count = simulator_matching_sample_count();
+    if(matching_count == 0U) {
+        simulator_packet_detail_sample_valid = false;
+        return false;
+    }
+    const std::size_t selected_offset = resolve_simulator_traffic_selection();
+    const simulator::TrafficSample *sample = simulator_matching_sample(selected_offset);
+    if(sample == nullptr) {
+        simulator_packet_detail_sample_valid = false;
+        return false;
+    }
+    simulator_packet_detail_sample = *sample;
+    simulator_packet_detail_selection = selected_offset;
+    simulator_packet_detail_sample_valid = true;
+    packet_detail_byte_offset = 0U;
+    return true;
+}
+
+void format_simulator_clock(char *output, std::size_t capacity,
+                            std::uint32_t seconds_of_day) noexcept
+{
+    const std::uint32_t hours = (seconds_of_day / 3600U) % 24U;
+    const std::uint32_t minutes = (seconds_of_day / 60U) % 60U;
+    const std::uint32_t seconds = seconds_of_day % 60U;
+    std::snprintf(output, capacity, "%02lu:%02lu:%02lu",
+                  static_cast<unsigned long>(hours), static_cast<unsigned long>(minutes),
+                  static_cast<unsigned long>(seconds));
+}
+
+void format_simulator_age(char *output, std::size_t capacity,
+                          std::uint32_t seconds) noexcept
+{
+    if(seconds < 60U) {
+        std::snprintf(output, capacity, "%luS", static_cast<unsigned long>(seconds));
+    } else if(seconds < 3600U) {
+        std::snprintf(output, capacity, "%luM", static_cast<unsigned long>(seconds / 60U));
+    } else {
+        std::snprintf(output, capacity, "%luH", static_cast<unsigned long>(seconds / 3600U));
+    }
+}
+
+int plot_scale(int value, int low, int high, int height) noexcept;
+void draw_field_plot(lv_obj_t *parent, int slot, lv_coord_t x, lv_coord_t y,
+                     lv_coord_t width, lv_coord_t height, const int *values,
+                     std::size_t count, int low, int high, lv_color_t fill,
+                     lv_color_t tip, bool mark_zero) noexcept;
+void draw_plot_columns(lv_obj_t *parent, lv_coord_t x, lv_coord_t y, lv_coord_t width,
+                       lv_coord_t height, const int *values, std::size_t count,
+                       int low, int high, lv_color_t fill, lv_color_t tip) noexcept;
+
+void add_simulator_live_status_bar(lv_obj_t *parent, const char *title,
+                                   const char *middle = nullptr)
+{
+    char packet_rate[20]{};
+    std::snprintf(packet_rate, sizeof(packet_rate), "%u PKT/MIN",
+                  static_cast<unsigned>(simulator_live_telemetry.traffic().packets_per_minute));
+    const char *gps = app_settings.gps_enabled ? "GPS ON" : "GPS OFF";
+    add_status_bar(parent, title, "BAT 87%", middle == nullptr ? gps : middle, packet_rate);
+}
+
+void draw_simulator_node_history(lv_obj_t *parent,
+                                 const simulator::NodeSnapshot &node,
+                                 lv_coord_t x, lv_coord_t y,
+                                 lv_coord_t width, lv_coord_t height,
+                                 lv_color_t color, bool rssi = false) noexcept
+{
+    const std::size_t sample_count = node.history_size < simulator::kNodeHistoryCapacity
+        ? node.history_size : simulator::kNodeHistoryCapacity;
+    if(sample_count == 0U) return;
+    int values[simulator::kNodeHistoryCapacity]{};
+    for(std::size_t index = 0U; index < sample_count; ++index) {
+        const std::size_t age = sample_count - 1U - index;
+        values[index] = rssi ? node.rssi(age) : node.snr(age);
+    }
+    const int low = rssi ? -1250 : -250;
+    const int high = rssi ? -800 : 50;
+    if (width >= 160) {
+        draw_field_plot(parent, rssi ? 1 : 0, x, y, width, height, values, sample_count,
+                        low, high, color, theme::text(), !rssi);
+        return;
+    }
+    theme::rect(parent, x, y, width, height, lv_color_hex(0x040C0B));
+    if (trace_buffer_index < trace_buffers.size()) {
+        auto &points = trace_buffers[trace_buffer_index++];
+        for (std::size_t index = 0; index < sample_count; ++index) {
+            const int bar = plot_scale(values[index], low, high, height);
+            points[index].x = sample_count == 1U ? 0 : static_cast<lv_coord_t>(
+                (index * static_cast<std::size_t>(width - 1)) / (sample_count - 1U));
+            points[index].y = static_cast<lv_coord_t>(height - 1 - bar);
+        }
+        lv_obj_t *line = lv_line_create(parent);
+        theme::reset(line);
+        lv_line_set_points(line, points.data(), static_cast<std::uint32_t>(sample_count));
+        lv_obj_set_pos(line, x, y);
+        lv_obj_set_size(line, width, height);
+        lv_obj_set_style_line_color(line, color, 0);
+        lv_obj_set_style_line_width(line, 2, 0);
+    }
+}
+#endif
+
+void ascii_upper(char *output, std::size_t capacity, const char *input) noexcept
+{
+    if (output == nullptr || capacity == 0U) return;
+    std::size_t n = 0;
+    if (input != nullptr) {
+        for (; input[n] != '\0' && n + 1U < capacity; ++n) {
+            const char c = input[n];
+            output[n] = (c >= 'a' && c <= 'z') ? static_cast<char>(c - ('a' - 'A')) : c;
+        }
+    }
+    output[n] = '\0';
+}
+
+lv_obj_t * put_label(lv_obj_t * parent, const char * value, lv_coord_t x, lv_coord_t y,
+                     lv_color_t color = theme::text(), const lv_font_t * font = &font_condensed_12)
+{
+    lv_obj_t * object = theme::label(parent, value, color, font);
+    lv_obj_set_pos(object, x, y);
+    return object;
+}
+
+lv_obj_t * put_clipped_label(lv_obj_t * parent, const char * value, lv_coord_t x,
+                             lv_coord_t y, lv_coord_t width,
+                             lv_color_t color = theme::text(),
+                             const lv_font_t * font = &font_condensed_12)
+{
+    lv_obj_t * object = put_label(parent, value, x, y, color, font);
+    lv_obj_set_width(object, width);
+    lv_obj_set_height(object, font->line_height);
+    lv_label_set_long_mode(object, LV_LABEL_LONG_CLIP);
+    return object;
+}
+
+void draw_outline_rect(lv_obj_t *parent, lv_coord_t x, lv_coord_t y, lv_coord_t width,
+                       lv_coord_t height, lv_color_t color) noexcept
+{
+    theme::rule_line(parent, x, y, width, 1, color);
+    theme::rule_line(parent, x, y + height - 1, width, 1, color);
+    theme::rule_line(parent, x, y, 1, height, color);
+    theme::rule_line(parent, x + width - 1, y, 1, height, color);
+}
+
+void draw_mode_chip(lv_obj_t *parent, lv_coord_t x, lv_coord_t y, lv_coord_t width,
+                    lv_coord_t height, const char *label, bool selected,
+                    bool enabled) noexcept
+{
+    const lv_color_t ink = !enabled ? theme::text_muted() :
+                           (selected ? theme::pink() : theme::text());
+    theme::rect(parent, x, y, width, height,
+                selected && enabled ? lv_color_hex(0x180810) : lv_color_hex(0x050808));
+    draw_outline_rect(parent, x, y, width, height, ink);
+    const lv_coord_t text_w = static_cast<lv_coord_t>(std::strlen(label) * 6);
+    put_label(parent, label, x + (width - text_w) / 2, y + 5, ink, &font_pixel_6x8);
+}
+
+void draw_spectrum_mode_chips(lv_obj_t *parent, bool enabled) noexcept
+{
+    const bool fast = spectrum_scan_mode == SpectrumScanMode::FastNarrow;
+    draw_mode_chip(parent, kSpecFastX, kToolStripY, kSpecModeW, kToolChipH, "FAST",
+                   fast, enabled);
+    draw_mode_chip(parent, kSpecDeepX, kToolStripY, kSpecModeW, kToolChipH, "DEEP",
+                   !fast, enabled);
+}
+
+/// Which destination a tap on the finished-capture row means. Kept pure and
+/// beside the drawing constants so the boxes and the hit targets cannot drift
+/// apart the way the chat scroll buttons once did.
+Screen survey_action_screen(std::uint16_t x) noexcept
+{
+    if (x < static_cast<std::uint16_t>(8 + kSurveyActW)) return Screen::messages;
+    if (x < static_cast<std::uint16_t>(8 + 2 * (kSurveyActW + 3))) return Screen::traffic;
+    return Screen::nodes;
+}
+
+/// The three places a finished capture leads. Drawn only once there is
+/// something to look at.
+void draw_survey_result_actions(lv_obj_t *parent, bool ready) noexcept
+{
+    const lv_color_t ink = ready ? theme::pink() : theme::text_muted();
+    // Not "FRAMES": that word is already a statistic three rows above, and a
+    // button wearing the same label as a number reads like it shows that number.
+    const std::array<const char *, 3> labels = {{"MESSAGES", "PACKETS", "NODES"}};
+    for (std::size_t index = 0; index < labels.size(); ++index) {
+        const lv_coord_t x = 8 + static_cast<lv_coord_t>(index) * (kSurveyActW + 3);
+        draw_outline_rect(parent, x, kSurveyActY, kSurveyActW, kSurveyActH, ink);
+        const lv_coord_t text_w = static_cast<lv_coord_t>(std::strlen(labels[index]) * 6);
+        put_label(parent, labels[index], x + (kSurveyActW - text_w) / 2, kSurveyActY + 7,
+                  ink, &font_pixel_6x8);
+    }
+}
+
+void draw_start_stop_strip(lv_obj_t *parent, const char *status, lv_color_t status_color,
+                           const char *chip, bool enabled, bool armed = false,
+                           lv_coord_t status_x = 8) noexcept
+{
+    theme::rect(parent, 0, kToolStripY, 320, 20, lv_color_hex(0x050808));
+    if (status != nullptr && status[0] != '\0') {
+        put_clipped_label(parent, status, status_x, kToolStripY + 6,
+                          kToolChipX - status_x - 4, status_color, &font_pixel_6x8);
+    }
+    const lv_color_t ink = !enabled ? theme::text_muted() :
+                           (armed ? theme::amber() : theme::pink());
+    const char *label = chip;
+    if (std::strcmp(chip, "START") == 0) label = "START";
+    else if (std::strcmp(chip, "STOP") == 0) label = "STOP";
+    draw_outline_rect(parent, kToolChipX, kToolStripY, kToolChipW, kToolChipH, ink);
+    const lv_coord_t text_w = static_cast<lv_coord_t>(std::strlen(label) * 6);
+    put_label(parent, label, kToolChipX + (kToolChipW - text_w) / 2, kToolStripY + 5,
+              ink, &font_pixel_6x8);
+}
+
+void draw_spectrum_action_strip(lv_obj_t *parent, const char *status, lv_color_t status_color,
+                                const char *chip, bool enabled, bool armed,
+                                bool modes_enabled) noexcept
+{
+    draw_start_stop_strip(parent, status, status_color, chip, enabled, armed, 118);
+    draw_spectrum_mode_chips(parent, modes_enabled);
+}
+
+void draw_back_strip(lv_obj_t *parent, const char *note = nullptr) noexcept
+{
+    theme::rect(parent, 0, kEventBackY, 320, 20, lv_color_hex(0x050808));
+    draw_outline_rect(parent, kEventBackX, kEventBackY, kEventBackW, kEventBackH, theme::pink());
+    put_label(parent, "BACK", kEventBackX + 4, kEventBackY + 5, theme::pink(),
+              &font_pixel_6x8);
+    if (note != nullptr && note[0] != '\0') {
+        put_clipped_label(parent, note, 72, kEventBackY + 6, 240,
+                          theme::text_muted(), &font_pixel_6x8);
+    }
+}
+
+bool field_chrome_active() noexcept
+{
+    const ShellRoute route = app_shell.route();
+    if (route == ShellRoute::Splash || isOnboardingRoute(route)) return false;
+    if (route == ShellRoute::SpectrumConfirmation ||
+        route == ShellRoute::ResetConfirmation) {
+        return false;
+    }
+    return true;
+}
+
+void add_field_nav(lv_obj_t *parent, FieldTab active) noexcept
+{
+    theme::rect(parent, 0, theme::nav_top, theme::screen_width, theme::nav_height,
+                lv_color_hex(0x050808));
+    theme::rule_line(parent, 0, theme::nav_top, theme::screen_width, 1, theme::pink());
+    const char *labels[] = {"HOME", "NODES", "MAP", "CHAT", "RADIO"};
+    if (active == FieldTab::Radio && app_shell.route() == ShellRoute::Analyzer &&
+        !chat_open) {
+        if (current_screen == Screen::spectrum) labels[4] = "SPEC";
+        else if (current_screen == Screen::survey) labels[4] = "SURV";
+        else if (current_screen == Screen::utilization) labels[4] = "AIR";
+        else if (current_screen == Screen::events) labels[4] = "EVNT";
+        else if (current_screen == Screen::identity) labels[4] = "WATCH";
+        else if (current_screen == Screen::protocols ||
+                 current_screen == Screen::protocol_detail) {
+            labels[4] = "PROTO";
+        } else if (current_screen == Screen::timeline) labels[4] = "TIME";
+        else if (current_screen == Screen::traffic_filter) labels[4] = "FILT";
+    }
+    const std::size_t active_index = static_cast<std::size_t>(active);
+    for (std::size_t index = 0; index < 5U; ++index) {
+        const lv_coord_t x = static_cast<lv_coord_t>(index) * theme::tab_width;
+        const bool selected = index == active_index;
+        if (selected) {
+            draw_outline_rect(parent, x, theme::nav_top, theme::tab_width,
+                              theme::nav_height, theme::pink());
+        }
+        const lv_coord_t text_w = static_cast<lv_coord_t>(std::strlen(labels[index]) * 6);
+        const lv_coord_t text_x = x + (theme::tab_width - text_w) / 2;
+        put_label(parent, labels[index], text_x, 229,
+                  selected ? theme::pink() : theme::text_muted(),
+                  &font_pixel_6x8);
+        if (index == 3U && chat_unread > 0U) {
+            const lv_coord_t badge_x = x + theme::tab_width - 14;
+            theme::rect(parent, badge_x, 228, 12, 10, theme::pink());
+            char badge[4]{};
+            if (chat_unread < 10U) {
+                std::snprintf(badge, sizeof(badge), "%u",
+                              static_cast<unsigned>(chat_unread));
+            } else {
+                std::snprintf(badge, sizeof(badge), "+");
+            }
+            put_label(parent, badge, badge_x + 3, 229, theme::on_accent(),
+                      &font_pixel_6x8);
+        }
+    }
+}
+
+void add_status_bar(lv_obj_t * parent, const char * title, const char * left_value = "BAT 100%",
+                    const char * middle_value = "GPS LOCK", const char * right_value = "18 PKT/MIN")
+{
+    lv_color_t middle_color = theme::text();
+    lv_color_t right_color = theme::text();
+#if defined(LILYSHARK_DEVICE)
+    left_value = live_battery_label;
+    if(app_settings.simulate_mode) {
+        middle_value = "SIM MODE";
+        middle_color = theme::amber();
+    } else {
+        // The bar answers one question: do I have a position, yes or no.
+        // "SEARCH" versus "FIX" versus "N/A" made the operator decode radio
+        // states to find that out. Device Status still carries the detail.
+        const GpsStatus &bar_gps = hardware_status.snapshot().gps;
+        const bool located = bar_gps.state == GpsState::Fix && bar_gps.position_valid;
+        middle_value = located ? "GPS ON" : "GPS OFF";
+        middle_color = located ? theme::lime() : theme::fault();
+    }
+    // The web analyzer is attached to this device right now; say so where the
+    // user is already looking, not only in the event log.
+    if(analyzer_link_active) {
+        right_value = "USB LINKED";
+        right_color = theme::cyan();
+    } else {
+        right_value = live_radio_label;
+    }
+#endif
+    lv_obj_t * bar = theme::rect(parent, 0, 0, theme::screen_width, theme::status_height, theme::surface());
+    theme::rule_line(bar, 0, theme::status_height - 1, theme::screen_width);
+
+#if defined(LILYSHARK_DEVICE)
+    // An arrived message takes the whole bar until it expires or the operator
+    // opens the conversation. Every screen draws this bar, so there is nowhere
+    // to be standing where the alert does not reach.
+    if(chat_notice_until_ms != 0U) {
+        if(static_cast<std::int32_t>(millis() - chat_notice_until_ms) >= 0) {
+            chat_notice_until_ms = 0;
+            // One more redraw so the bar returns to battery/GPS/radio rather
+            // than holding an expired alert until something else happens.
+            live_data_dirty = true;
+            if(std::strncmp(shell_notice, "NEW MESSAGE", 11) == 0) shell_notice[0] = '\0';
+        } else if(std::strncmp(shell_notice, "NEW MESSAGE", 11) == 0) {
+            theme::rect(bar, 0, 0, theme::screen_width, theme::status_height - 1,
+                        theme::pink());
+            put_clipped_label(bar, shell_notice, 6, 3, 236, theme::on_accent(),
+                              &font_mono_semibold_12);
+            put_label(bar, "CHAT", 266, 4, theme::on_accent(), &font_mono_semibold_12);
+            return;
+        }
+    }
+#endif
+
+    put_clipped_label(bar, title, 4, 2, 86, theme::pink(), &font_condensed_bold_16);
+    put_label(bar, left_value, 94, 4, theme::text(), &font_mono_semibold_12);
+    theme::rule_line(bar, 160, 3, 1, 15, theme::rule());
+    put_label(bar, middle_value, 170, 4, middle_color, &font_mono_semibold_12);
+    theme::rule_line(bar, 236, 3, 1, 15, theme::rule());
+    put_clipped_label(bar, right_value, 246, 4, 70, right_color, &font_mono_semibold_12);
+}
+
+void add_gear_status(lv_obj_t *parent, const char *title) noexcept
+{
+#if defined(LILYSHARK_DEVICE)
+    add_status_bar(parent, title);
+#else
+    add_simulator_live_status_bar(parent, title);
+#endif
+}
+
+lv_obj_t * put_centered_label(lv_obj_t * parent, const char * value, lv_coord_t y,
+                              lv_color_t color = theme::text(),
+                              const lv_font_t * font = &font_condensed_12)
+{
+    lv_obj_t * object = theme::label(parent, value, color, font);
+    lv_obj_set_width(object, theme::screen_width);
+    lv_obj_set_style_text_align(object, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_pos(object, 0, y);
+    return object;
+}
+
+void add_shell_header(lv_obj_t * parent, const char * title, const char * step = nullptr)
+{
+    lv_obj_t * bar = theme::rect(parent, 0, 0, theme::screen_width, theme::status_height,
+                                 theme::surface());
+    theme::rule_line(bar, 0, theme::status_height - 1, theme::screen_width);
+    put_label(bar, title, 7, 3, theme::text(), &font_condensed_bold_16);
+    if(step != nullptr) {
+        lv_obj_t * label = theme::label(bar, step, theme::pink(), &font_mono_semibold_12);
+        lv_obj_align(label, LV_ALIGN_TOP_RIGHT, -7, 4);
+    }
+}
+
+void add_setup_header(lv_obj_t *parent, const char *title, const char *step) noexcept
+{
+    theme::rect(parent, 0, 0, theme::screen_width, theme::status_height, theme::surface());
+    theme::rule_line(parent, 0, theme::status_height - 1, theme::screen_width, 1, theme::pink());
+    put_label(parent, title, 6, 6, theme::pink(), &font_pixel_6x8);
+    if (step != nullptr && step[0] != '\0') {
+        const lv_coord_t step_w = static_cast<lv_coord_t>(std::strlen(step) * 6);
+        put_label(parent, step, theme::screen_width - 8 - step_w, 6, theme::pink(),
+                  &font_pixel_6x8);
+    }
+}
+
+void add_action_strip(lv_obj_t * parent, const char * left, const char * right,
+                      lv_color_t right_color = theme::cyan())
+{
+    theme::rect(parent, 0, 204, theme::screen_width, 36, lv_color_hex(0x050808));
+    theme::rule_line(parent, 0, 204, theme::screen_width, 1, theme::pink());
+    put_label(parent, left, 8, 216, theme::text_muted(), &font_pixel_6x8);
+    const lv_coord_t right_w = static_cast<lv_coord_t>(std::strlen(right) * 6);
+    put_label(parent, right, theme::screen_width - 8 - right_w, 216, right_color,
+              &font_pixel_6x8);
+}
+
+void add_pixel_list_row(lv_obj_t *parent, lv_coord_t y, lv_coord_t height,
+                        const char *label, const char *value, bool selected,
+                        lv_color_t value_color = theme::text_muted()) noexcept
+{
+    if (selected) {
+        theme::rect(parent, 0, y, theme::screen_width, height, lv_color_hex(0x0C1A18));
+        theme::rect(parent, 0, y, 3, height, theme::pink());
+    }
+    const lv_coord_t label_y = y + (height > 26 ? (height - 8) / 2 : 8);
+    const lv_coord_t value_y = y + (height > 26 ? (height - 12) / 2 : 8);
+    put_clipped_label(parent, label, 10, label_y, 168,
+                      selected ? theme::pink() : theme::text(), &font_pixel_6x8);
+    if (value != nullptr && value[0] != '\0') {
+        lv_obj_t *value_label = theme::label(parent, value,
+            selected ? theme::lime() : value_color, &font_mono_10);
+        lv_obj_align_to(value_label, parent, LV_ALIGN_TOP_RIGHT, -8, value_y);
+    }
+    theme::rule_line(parent, 6, y + height - 1, 308, 1, theme::grid());
+}
+
+void add_shell_list_row(lv_obj_t * parent, lv_coord_t y, lv_coord_t height,
+                        const char * label, const char * value, bool selected,
+                        lv_color_t value_color = theme::text_muted())
+{
+    if(selected) {
+        theme::rect(parent, 0, y, theme::screen_width, height, lv_color_hex(0x0C1A18));
+        theme::rect(parent, 0, y, 3, height, theme::pink());
+    }
+    put_label(parent, label, 9, y + 8,
+              selected ? theme::pink() : theme::text(), &font_mono_semibold_12);
+    if(value != nullptr && value[0] != '\0') {
+        lv_obj_t * value_label = theme::label(parent, value,
+            selected ? theme::lime() : value_color, &font_mono_10);
+        lv_obj_align_to(value_label, parent, LV_ALIGN_TOP_RIGHT, -8, y + 9);
+    }
+    theme::rule_line(parent, 6, y + height - 1, 308, 1, theme::grid());
+}
+
+lv_obj_t * add_wordmark(lv_obj_t * parent, lv_coord_t x, lv_coord_t y,
+                        std::uint32_t scale = LV_SCALE_NONE)
+{
+    lv_obj_t * logo = lv_image_create(parent);
+    lv_image_set_src(logo, &lilyshark_wordmark_a8);
+    lv_obj_set_style_image_recolor(logo, theme::pink(), 0);
+    lv_obj_set_style_image_recolor_opa(logo, LV_OPA_COVER, 0);
+    if(scale != LV_SCALE_NONE) lv_image_set_scale(logo, scale);
+    lv_obj_set_pos(logo, x, y);
+    return logo;
+}
+
+lv_obj_t * add_scaled_wordmark(lv_obj_t * parent, lv_coord_t left, lv_coord_t top,
+                               lv_coord_t visual_width)
+{
+    const std::uint32_t scale = static_cast<std::uint32_t>(visual_width) * LV_SCALE_NONE /
+                                LILYSHARK_WORDMARK_A8_WIDTH;
+    const lv_coord_t visual_height = static_cast<lv_coord_t>(
+        (LILYSHARK_WORDMARK_A8_HEIGHT * scale) / LV_SCALE_NONE);
+    const lv_coord_t object_x = left -
+        (static_cast<lv_coord_t>(LILYSHARK_WORDMARK_A8_WIDTH) - visual_width) / 2;
+    const lv_coord_t object_y = top -
+        (static_cast<lv_coord_t>(LILYSHARK_WORDMARK_A8_HEIGHT) - visual_height) / 2;
+    return add_wordmark(parent, object_x, object_y, scale);
+}
+
+void draw_pixel_line(lv_obj_t * parent, lv_coord_t x, lv_coord_t y, lv_coord_t width,
+                     lv_coord_t height, uint8_t seed, lv_color_t color, bool bars = false)
+{
+    if(width < 2 || height < 2) return;
+
+    if(trace_buffer_index >= trace_buffers.size()) return;
+    auto & points = trace_buffers[trace_buffer_index++];
+    const lv_coord_t step = width > 150 ? 2 : 3;
+    size_t point_count = 0;
+    for(lv_coord_t px = 0; px < width && point_count < points.size(); px += step) {
+        const uint32_t hash = static_cast<uint32_t>((px + seed * 17) * 1103515245u + seed * 12345u);
+        const lv_coord_t jitter = static_cast<lv_coord_t>((hash >> 27) % static_cast<uint32_t>(height - 2));
+        points[point_count++] = {px, static_cast<lv_coord_t>(1 + jitter)};
+    }
+
+    lv_obj_t * line = lv_line_create(parent);
+    theme::reset(line);
+    lv_line_set_points(line, points.data(), static_cast<uint32_t>(point_count));
+    lv_obj_set_pos(line, x, y);
+    lv_obj_set_size(line, width, height);
+    lv_obj_set_style_line_color(line, color, 0);
+    lv_obj_set_style_line_width(line, bars ? 1 : 1, 0);
+    lv_obj_set_style_line_rounded(line, false, 0);
+
+    if(bars) {
+        for(size_t index = 0; index < point_count; index += 4) {
+            const lv_coord_t bar_x = x + static_cast<lv_coord_t>(points[index].x);
+            const lv_coord_t bar_y = y + static_cast<lv_coord_t>(points[index].y);
+            theme::rect(parent, bar_x, bar_y, 1, y + height - bar_y, color);
+        }
+    }
+}
+
+void add_grid(lv_obj_t * parent, lv_coord_t x, lv_coord_t y, lv_coord_t width, lv_coord_t height,
+              lv_coord_t x_step, lv_coord_t y_step)
+{
+    for(lv_coord_t px = x; px <= x + width; px += x_step) theme::rule_line(parent, px, y, 1, height, theme::grid());
+    for(lv_coord_t py = y; py <= y + height; py += y_step) theme::rule_line(parent, x, py, width, 1, theme::grid());
+}
+
+int plot_scale(int value, int low, int high, int height) noexcept
+{
+    if (high <= low || height <= 1) return 0;
+    int bar = ((value - low) * (height - 1)) / (high - low);
+    if (bar < 0) bar = 0;
+    if (bar > height - 1) bar = height - 1;
+    return bar;
+}
+
+int plot_sample_at(const int *values, std::size_t count, int column, int columns) noexcept
+{
+    if (values == nullptr || count == 0U || columns <= 0) return 0;
+    if (count == 1U) return values[0];
+    if (columns == 1) return values[count - 1U];
+    const int span = static_cast<int>(count - 1U);
+    const int num = column * span;
+    const int den = columns - 1;
+    const int i0 = num / den;
+    const int i1 = i0 + 1 < static_cast<int>(count) ? i0 + 1 : i0;
+    const int frac = num - i0 * den;
+    return (values[i0] * (den - frac) + values[i1] * frac) / den;
+}
+
+void draw_plot_columns(lv_obj_t *parent, lv_coord_t x, lv_coord_t y, lv_coord_t width,
+                       lv_coord_t height, const int *values, std::size_t count,
+                       int low, int high, lv_color_t fill, lv_color_t tip) noexcept
+{
+    if (count == 0U || width < 2 || height < 4) return;
+    int columns = width;
+    int col_w = 1;
+    if (columns > 96) {
+        col_w = 2;
+        columns = width / 2;
+    }
+    if (columns > 120) columns = 120;
+    int prev_top = -1;
+    for (int column = 0; column < columns; ++column) {
+        const int value = plot_sample_at(values, count, column, columns);
+        const int bar = plot_scale(value, low, high, height);
+        const lv_coord_t px = x + static_cast<lv_coord_t>((column * width) / columns);
+        const lv_coord_t top = y + height - static_cast<lv_coord_t>(bar);
+        if (prev_top >= 0) {
+            const lv_coord_t lo = prev_top < top ? prev_top : top;
+            const lv_coord_t hi = prev_top > top ? prev_top : top;
+            theme::rect(parent, px, lo, static_cast<lv_coord_t>(col_w),
+                        hi - lo + 1, fill);
+        }
+        theme::rect(parent, px, top, static_cast<lv_coord_t>(col_w), 2, tip);
+        prev_top = top;
+    }
+}
+
+void draw_field_plot(lv_obj_t *parent, int slot, lv_coord_t x, lv_coord_t y,
+                     lv_coord_t width, lv_coord_t height, const int *values,
+                     std::size_t count, int low, int high, lv_color_t fill,
+                     lv_color_t tip, bool mark_zero) noexcept
+{
+    if (width < 8 || height < 8 || width > kPlotMaxW || height > kPlotMaxH) return;
+    std::uint16_t *pixels = plot_pixels(slot);
+    if (pixels == nullptr) {
+        theme::rect(parent, x, y, width, height, lv_color_hex(0x040C0B));
+        for (lv_coord_t gy = y + 8; gy < y + height; gy += 8) {
+            theme::rect(parent, x, gy, width, 1, lv_color_hex(0x142826));
+        }
+        draw_plot_columns(parent, x, y, width, height, values, count, low, high, fill, tip);
+        return;
+    }
+    const std::uint16_t bg = lv_color_to_u16(lv_color_hex(0x040C0B));
+    const std::uint16_t grid = lv_color_to_u16(lv_color_hex(0x142826));
+    const std::uint16_t axis = lv_color_to_u16(lv_color_hex(0x2A4A46));
+    const std::uint16_t body = lv_color_to_u16(fill);
+    const std::uint16_t cap = lv_color_to_u16(tip);
+    const std::uint16_t stem = lv_color_to_u16(lv_color_mix(fill, lv_color_hex(0x040C0B), 160));
+    const int stride = width;
+    for (int row = 0; row < height; ++row) {
+        std::uint16_t *line = pixels + row * stride;
+        const std::uint16_t row_color = (row % 8 == 0) ? grid : bg;
+        for (int col = 0; col < width; ++col) line[col] = row_color;
+    }
+    if (mark_zero && low < 0 && high > 0) {
+        const int zero_y = height - 1 - plot_scale(0, low, high, height);
+        if (zero_y >= 0 && zero_y < height) {
+            std::uint16_t *line = pixels + zero_y * stride;
+            for (int col = 0; col < width; ++col) line[col] = axis;
+        }
+    }
+    if (count > 0U) {
+        int prev_y = -1;
+        for (int col = 0; col < width; ++col) {
+            const int value = plot_sample_at(values, count, col, width);
+            const int bar = plot_scale(value, low, high, height);
+            const int y0 = height - 1 - bar;
+            if (prev_y >= 0) {
+                const int lo = prev_y < y0 ? prev_y : y0;
+                const int hi = prev_y > y0 ? prev_y : y0;
+                for (int row = lo; row <= hi && row < height; ++row) {
+                    pixels[row * stride + col] = body;
+                }
+            }
+            for (int row = y0; row <= y0 + 3 && row < height; ++row) {
+                pixels[row * stride + col] = stem;
+            }
+            if (y0 >= 0 && y0 < height) pixels[y0 * stride + col] = cap;
+            if (y0 > 0) pixels[(y0 - 1) * stride + col] = cap;
+            prev_y = y0;
+        }
+    }
+    lv_obj_t *canvas = lv_canvas_create(parent);
+    theme::reset(canvas);
+    lv_canvas_set_buffer(canvas, pixels, width, height, LV_COLOR_FORMAT_RGB565);
+    lv_obj_set_pos(canvas, x, y);
+}
+
+void draw_linear_gauge(lv_obj_t *parent, lv_coord_t x, lv_coord_t y, lv_coord_t width,
+                       lv_coord_t height, int value, int low, int high,
+                       lv_color_t fill) noexcept
+{
+    theme::rect(parent, x, y, width, height, lv_color_hex(0x040C0B));
+    draw_outline_rect(parent, x, y, width, height, theme::grid());
+    const int fill_w = plot_scale(value, low, high, width);
+    if (fill_w > 1) {
+        theme::rect(parent, x + 1, y + 2, static_cast<lv_coord_t>(fill_w - 1),
+                    height - 4, fill);
+        theme::rect(parent, x + static_cast<lv_coord_t>(fill_w) - 1, y + 1, 2,
+                    height - 2, theme::text());
+    }
+    for (int tick = 1; tick < 10; ++tick) {
+        const lv_coord_t tx = x + static_cast<lv_coord_t>((tick * (width - 1)) / 10);
+        theme::rect(parent, tx, y + height - 4, 1, 3, theme::rule());
+    }
+}
+
+// The unit circle a ring is drawn from, as exact float literals.
+//
+// These points become an anti-aliased LVGL line, so a last-ulp difference in
+// std::cos does not merely move a point -- it changes the coverage the
+// rasteriser computes, and therefore the intensity of neighbouring pixels. On
+// a test that hashes exact pixels that is the difference between passing on
+// macOS and failing on Linux, which is precisely what Home's compass was
+// doing. Literals parse identically everywhere; libm does not.
+constexpr std::size_t kRingSegments = 36;
+constexpr float kRingCos[kRingSegments + 1] = {
+    1.0f, 0.9848077297210693f, 0.9396926164627075f, 0.8660253882408142f,
+    0.7660444378852844f, 0.6427876353263855f, 0.5f, 0.3420201539993286f,
+    0.1736481785774231f, 6.123234262925839e-17f, -0.1736481785774231f,
+    -0.3420201539993286f, -0.5f, -0.6427876353263855f, -0.7660444378852844f,
+    -0.8660253882408142f, -0.9396926164627075f, -0.9848077297210693f, -1.0f,
+    -0.9848077297210693f, -0.9396926164627075f, -0.8660253882408142f, -0.7660444378852844f,
+    -0.6427876353263855f, -0.5f, -0.3420201539993286f, -0.1736481785774231f,
+    -1.8369701465288538e-16f, 0.1736481785774231f, 0.3420201539993286f, 0.5f,
+    0.6427876353263855f, 0.7660444378852844f, 0.8660253882408142f, 0.9396926164627075f,
+    0.9848077297210693f, 1.0f
+};
+constexpr float kRingSin[kRingSegments + 1] = {
+    0.0f, 0.1736481785774231f, 0.3420201539993286f, 0.5f, 0.6427876353263855f,
+    0.7660444378852844f, 0.8660253882408142f, 0.9396926164627075f, 0.9848077297210693f,
+    1.0f, 0.9848077297210693f, 0.9396926164627075f, 0.8660253882408142f,
+    0.7660444378852844f, 0.6427876353263855f, 0.5f, 0.3420201539993286f,
+    0.1736481785774231f, 1.2246468525851679e-16f, -0.1736481785774231f,
+    -0.3420201539993286f, -0.5f, -0.6427876353263855f, -0.7660444378852844f,
+    -0.8660253882408142f, -0.9396926164627075f, -0.9848077297210693f, -1.0f,
+    -0.9848077297210693f, -0.9396926164627075f, -0.8660253882408142f, -0.7660444378852844f,
+    -0.6427876353263855f, -0.5f, -0.3420201539993286f, -0.1736481785774231f,
+    -2.4492937051703357e-16f
+};
+
+void draw_map_ring(lv_obj_t *parent, lv_coord_t cx, lv_coord_t cy, lv_coord_t radius,
+                   lv_color_t color, lv_coord_t width = 1) noexcept
+{
+    if (radius < 3 || trace_buffer_index >= trace_buffers.size()) return;
+    auto &points = trace_buffers[trace_buffer_index++];
+    constexpr std::size_t kSeg = kRingSegments;
+    for (std::size_t index = 0; index <= kSeg; ++index) {
+        points[index].x = static_cast<float>(cx) + static_cast<float>(radius) * kRingCos[index];
+        points[index].y = static_cast<float>(cy) + static_cast<float>(radius) * kRingSin[index];
+    }
+    lv_obj_t *line = lv_line_create(parent);
+    theme::reset(line);
+    lv_line_set_points(line, points.data(), static_cast<std::uint32_t>(kSeg + 1U));
+    lv_obj_set_pos(line, 0, 0);
+    lv_obj_set_style_line_color(line, color, 0);
+    lv_obj_set_style_line_width(line, width < 1 ? 1 : width, 0);
+}
+
+void draw_map_segment(lv_obj_t *parent, lv_coord_t x0, lv_coord_t y0, lv_coord_t x1,
+                      lv_coord_t y1, lv_color_t color) noexcept
+{
+    if (trace_buffer_index >= trace_buffers.size()) return;
+    auto &points = trace_buffers[trace_buffer_index++];
+    points[0].x = static_cast<float>(x0);
+    points[0].y = static_cast<float>(y0);
+    points[1].x = static_cast<float>(x1);
+    points[1].y = static_cast<float>(y1);
+    lv_obj_t *line = lv_line_create(parent);
+    theme::reset(line);
+    lv_line_set_points(line, points.data(), 2U);
+    lv_obj_set_pos(line, 0, 0);
+    lv_obj_set_style_line_color(line, color, 0);
+    lv_obj_set_style_line_width(line, 1, 0);
+}
+
+void draw_map_chevron(lv_obj_t *parent, lv_coord_t x, lv_coord_t y, double east_m,
+                      double north_m) noexcept
+{
+    const double len = std::hypot(east_m, north_m);
+    if (len < 1.0) return;
+    const double ux = east_m / len;
+    const double uy = -north_m / len;
+    const lv_coord_t ax = static_cast<lv_coord_t>(std::lround(static_cast<double>(x) - ux * 7.0 + uy * 4.0));
+    const lv_coord_t ay = static_cast<lv_coord_t>(std::lround(static_cast<double>(y) - uy * 7.0 - ux * 4.0));
+    const lv_coord_t bx = static_cast<lv_coord_t>(std::lround(static_cast<double>(x) - ux * 7.0 - uy * 4.0));
+    const lv_coord_t by = static_cast<lv_coord_t>(std::lround(static_cast<double>(y) - uy * 7.0 + ux * 4.0));
+    draw_map_segment(parent, ax, ay, x, y, theme::pink());
+    draw_map_segment(parent, bx, by, x, y, theme::pink());
+}
+
+/// A raw 1 Hz fix wanders by metres even when standing still, and at a zoom
+/// where the screen is forty metres across that wander is the whole picture.
+/// This averages the recent fixes so the marker sits still, and snaps to the
+/// new position when the jump is too large to be noise — that is walking, not
+/// jitter.
+void map_smooth_position(double raw_lat, double raw_lon, double &out_lat,
+                         double &out_lon) noexcept
+{
+    static double smooth_lat = 0.0;
+    static double smooth_lon = 0.0;
+    static bool have_smooth = false;
+
+    if (!have_smooth) {
+        smooth_lat = raw_lat;
+        smooth_lon = raw_lon;
+        have_smooth = true;
+    } else {
+        const double lat_rad = smooth_lat * 0.017453292519943295;
+        const double de = (raw_lon - smooth_lon) * 111320.0 * std::cos(lat_rad);
+        const double dn = (raw_lat - smooth_lat) * 110540.0;
+        if (std::hypot(de, dn) > 15.0) {
+            smooth_lat = raw_lat;
+            smooth_lon = raw_lon;
+        } else {
+            constexpr double kBlend = 0.25;
+            smooth_lat += (raw_lat - smooth_lat) * kBlend;
+            smooth_lon += (raw_lon - smooth_lon) * kBlend;
+        }
+    }
+    out_lat = smooth_lat;
+    out_lon = smooth_lon;
+}
+
+double map_fix_accuracy_m(float hdop, std::uint8_t satellites) noexcept
+{
+    double meters = 0.0;
+    if (hdop > 0.05f) {
+        meters = static_cast<double>(hdop) * 5.0;
+    } else if (satellites > 0U) {
+        const int extra = satellites > 4U ? static_cast<int>(satellites) - 4 : 0;
+        meters = 25.0 - static_cast<double>(extra) * 2.0;
+        if (meters < 8.0) meters = 8.0;
+    } else {
+        return 0.0;
+    }
+    if (meters < 5.0) meters = 5.0;
+    if (meters > 120.0) meters = 120.0;
+    return meters;
+}
+
+void format_map_range(char *output, std::size_t capacity, double meters) noexcept
+{
+    if (output == nullptr || capacity == 0U) return;
+    if (meters < 1.0) {
+        std::snprintf(output, capacity, "<1M");
+    } else if (meters >= 10000.0) {
+        std::snprintf(output, capacity, "%.0fKM", meters / 1000.0);
+    } else if (meters >= 1000.0) {
+        std::snprintf(output, capacity, "%.1fKM", meters / 1000.0);
+    } else {
+        std::snprintf(output, capacity, "%.0fM", meters);
+    }
+}
+
+void format_hemisphere_fix(char *output, std::size_t capacity, double lat,
+                           double lon) noexcept
+{
+    if (output == nullptr || capacity == 0U) return;
+    std::snprintf(output, capacity, "%.4f %c  %.3f %c",
+                  std::abs(lat), lat >= 0.0 ? 'N' : 'S',
+                  std::abs(lon), lon >= 0.0 ? 'E' : 'W');
+}
+
+double map_bearing_deg(double east_m, double north_m) noexcept
+{
+    double deg = std::atan2(east_m, north_m) * (180.0 / 3.141592653589793);
+    if (deg < 0.0) deg += 360.0;
+    return deg;
+}
+
+void field_local_meters(double from_lat, double from_lon, double to_lat, double to_lon,
+                        double &east_m, double &north_m) noexcept
+{
+    const double lat_rad = from_lat * 0.017453292519943295;
+    east_m = (to_lon - from_lon) * 111320.0 * std::cos(lat_rad);
+    north_m = (to_lat - from_lat) * 110540.0;
+}
+
+bool field_peer_fix(std::size_t raw_index, double &lat, double &lon) noexcept
+{
+    if (raw_index >= kFieldPeers.size()) return false;
+    lat = kFieldPeers[raw_index].lat;
+    lon = kFieldPeers[raw_index].lon;
+    return true;
+}
+
+#if !defined(LILYSHARK_DEVICE)
+// A deterministic circle for the synthetic demo walk.
+//
+// This fed std::sin and std::cos into coordinates printed with %.4f and %.3f,
+// and the walk's own radius puts those digits astride a rounding boundary:
+// the longitude swings +/-0.0008 degrees around -122.4194, so 122.4195 sits
+// inside its range. A last-ulp disagreement between Apple's libm and glibc
+// therefore flipped a printed digit, and the pixel-exact render test failed on
+// Linux while passing on macOS -- invisibly, because the render stage only
+// starts running in CI once the device-shell suite ahead of it passes.
+//
+// The motion here is invented, so it owes nothing to real trigonometry; it
+// owes the test bit-identical results on every platform. Sixty-four points
+// around a circle as exact decimal literals give that, since IEEE-754 parsing
+// of a decimal literal is specified and does not vary by library.
+constexpr std::size_t kSimulatorWalkSteps = 64;
+constexpr double kSimulatorWalkSin[kSimulatorWalkSteps] = {
+    0.0, 0.0980171403295606, 0.19509032201612825, 0.29028467725446233, 0.3826834323650898,
+    0.47139673682599764, 0.5555702330196022, 0.6343932841636455, 0.7071067811865475,
+    0.773010453362737, 0.8314696123025452, 0.8819212643483549, 0.9238795325112867,
+    0.9569403357322088, 0.9807852804032304, 0.9951847266721968, 1.0, 0.9951847266721969,
+    0.9807852804032304, 0.9569403357322089, 0.9238795325112867, 0.881921264348355,
+    0.8314696123025453, 0.7730104533627371, 0.7071067811865476, 0.6343932841636455,
+    0.5555702330196022, 0.47139673682599786, 0.3826834323650899, 0.2902846772544624,
+    0.1950903220161286, 0.09801714032956083, 1.2246467991473532e-16, -0.09801714032956059,
+    -0.19509032201612836, -0.2902846772544621, -0.38268343236508967, -0.47139673682599764,
+    -0.555570233019602, -0.6343932841636453, -0.7071067811865475, -0.7730104533627367,
+    -0.8314696123025452, -0.8819212643483549, -0.9238795325112865, -0.9569403357322088,
+    -0.9807852804032303, -0.9951847266721969, -1.0, -0.9951847266721969,
+    -0.9807852804032304, -0.9569403357322089, -0.9238795325112866, -0.881921264348355,
+    -0.8314696123025455, -0.7730104533627369, -0.7071067811865477, -0.6343932841636459,
+    -0.5555702330196022, -0.471396736825998, -0.3826834323650904, -0.2902846772544625,
+    -0.19509032201612872, -0.0980171403295605
+};
+constexpr double kSimulatorWalkCos[kSimulatorWalkSteps] = {
+    1.0, 0.9951847266721969, 0.9807852804032304, 0.9569403357322088, 0.9238795325112867,
+    0.881921264348355, 0.8314696123025452, 0.773010453362737, 0.7071067811865476,
+    0.6343932841636455, 0.5555702330196023, 0.4713967368259978, 0.38268343236508984,
+    0.29028467725446233, 0.19509032201612833, 0.09801714032956077, 6.123233995736766e-17,
+    -0.09801714032956065, -0.1950903220161282, -0.29028467725446216, -0.3826834323650897,
+    -0.4713967368259977, -0.555570233019602, -0.6343932841636454, -0.7071067811865475,
+    -0.773010453362737, -0.8314696123025453, -0.8819212643483549, -0.9238795325112867,
+    -0.9569403357322088, -0.9807852804032304, -0.9951847266721968, -1.0,
+    -0.9951847266721969, -0.9807852804032304, -0.9569403357322089, -0.9238795325112868,
+    -0.881921264348355, -0.8314696123025455, -0.7730104533627371, -0.7071067811865477,
+    -0.6343932841636458, -0.5555702330196022, -0.4713967368259979, -0.38268343236509034,
+    -0.29028467725446244, -0.19509032201612866, -0.09801714032956045,
+    -1.8369701987210297e-16, 0.09801714032956009, 0.1950903220161283, 0.29028467725446205,
+    0.38268343236509, 0.4713967368259976, 0.5555702330196018, 0.6343932841636456,
+    0.7071067811865474, 0.7730104533627367, 0.8314696123025452, 0.8819212643483548,
+    0.9238795325112865, 0.9569403357322088, 0.9807852804032303, 0.9951847266721969
+};
+
+void simulator_you_latlon(double &lat, double &lon) noexcept
+{
+    constexpr double origin_lat = 37.77490;
+    constexpr double origin_lon = -122.41940;
+    const std::uint32_t phase =
+        static_cast<std::uint32_t>(simulator_live_telemetry.tick() / 4U);
+    const std::size_t step = static_cast<std::size_t>(phase) % kSimulatorWalkSteps;
+    const double you_east = 70.0 * kSimulatorWalkCos[step];
+    const double you_north = 70.0 * kSimulatorWalkSin[step];
+    // Metres per degree of longitude at the demo origin, as a literal. This
+    // was 111320.0 * std::cos(origin_lat in radians), and that libm call is
+    // the last thing standing between this walk and the same longitude on
+    // every platform -- it divides you_east, and the printed digit sits on a
+    // rounding boundary.
+    constexpr double metres_per_degree_lon = 87989.93705403568;
+    lat = origin_lat + you_north / 110540.0;
+    lon = origin_lon + you_east / metres_per_degree_lon;
+}
+
+bool simulator_node_fix(const simulator::NodeSnapshot &node, double &lat,
+                        double &lon) noexcept
+{
+    const auto &snapshot = simulator_live_telemetry.nodes();
+    for (std::size_t index = 0; index < snapshot.nodes.size(); ++index) {
+        if (snapshot.nodes[index].id != node.id) continue;
+        return field_peer_fix(index, lat, lon);
+    }
+    return false;
+}
+#endif
+
+void draw_node_fix_strip(lv_obj_t *parent, double lat, double lon, bool have_you,
+                         double you_lat, double you_lon) noexcept
+{
+    char line[40]{};
+    format_hemisphere_fix(line, sizeof(line), lat, lon);
+    put_label(parent, line, 136, 64, theme::pink(), &font_pixel_6x8);
+    if (!have_you) return;
+    double east_m = 0.0;
+    double north_m = 0.0;
+    field_local_meters(you_lat, you_lon, lat, lon, east_m, north_m);
+    char range[12]{};
+    format_map_range(range, sizeof(range), std::hypot(east_m, north_m));
+    std::snprintf(line, sizeof(line), "%s  BEARING %03.0f", range,
+                  map_bearing_deg(east_m, north_m));
+    put_label(parent, line, 136, 74, theme::pink(), &font_pixel_6x8);
+}
+
+struct MapMark {
+    const char *name = "";
+    double east_m = 0.0;
+    double north_m = 0.0;
+    bool you = false;
+    bool selected = false;
+    int node_index = -1;
+};
+
+double map_meters_per_pixel_at(double latitude_degrees, int zoom) noexcept
+{
+    return 156543.03392804097 * std::cos(latitude_degrees * 0.017453292519943295) /
+           static_cast<double>(1 << zoom);
+}
+
+double map_meters_per_pixel(double latitude_degrees) noexcept
+{
+    return map_meters_per_pixel_at(latitude_degrees, map_zoom);
+}
+
+std::uint32_t map_hash2(int x, int y) noexcept
+{
+    std::uint32_t h = static_cast<std::uint32_t>(x) * 374761393U +
+                      static_cast<std::uint32_t>(y) * 668265263U + 0x9e3779b9U;
+    h = (h ^ (h >> 13U)) * 1274126177U;
+    return h ^ (h >> 16U);
+}
+
+float map_value_noise(double world_x, double world_y, double cell) noexcept
+{
+    const double gx = world_x / cell;
+    const double gy = world_y / cell;
+    const int x0 = static_cast<int>(std::floor(gx));
+    const int y0 = static_cast<int>(std::floor(gy));
+    const float fx = static_cast<float>(gx - static_cast<double>(x0));
+    const float fy = static_cast<float>(gy - static_cast<double>(y0));
+    const float ux = fx * fx * (3.0f - 2.0f * fx);
+    const float uy = fy * fy * (3.0f - 2.0f * fy);
+    const auto sample = [](int x, int y) {
+        return static_cast<float>(map_hash2(x, y) & 1023U) / 1023.0f;
+    };
+    const float a = sample(x0, y0);
+    const float b = sample(x0 + 1, y0);
+    const float c = sample(x0, y0 + 1);
+    const float d = sample(x0 + 1, y0 + 1);
+    return (a + (b - a) * ux) * (1.0f - uy) + (c + (d - c) * ux) * uy;
+}
+
+double map_grid_distance(double value, double step) noexcept
+{
+    const double nearest = std::round(value / step) * step;
+    return std::abs(value - nearest);
+}
+
+void paint_field_pixels(std::uint16_t *pixels, double origin_lat, double origin_lon,
+                        double meters_per_pixel) noexcept
+{
+    if (pixels == nullptr || meters_per_pixel < 0.05) return;
+    const double lat_rad = origin_lat * 0.017453292519943295;
+    const double origin_east = origin_lon * 111320.0 * std::cos(lat_rad);
+    const double origin_north = origin_lat * 110540.0;
+    const lv_coord_t cx = kSatelliteWidth / 2;
+    const lv_coord_t cy = kSatelliteHeight / 2;
+    for (lv_coord_t y = 0; y < kSatelliteHeight; ++y) {
+        const double north = origin_north + (static_cast<double>(cy - y) * meters_per_pixel);
+        for (lv_coord_t x = 0; x < kSatelliteWidth; ++x) {
+            const double east = origin_east + (static_cast<double>(x - cx) * meters_per_pixel);
+            const float hills = map_value_noise(east, north, 220.0) * 0.55f +
+                                map_value_noise(east, north, 78.0) * 0.30f +
+                                map_value_noise(east, north, 26.0) * 0.15f;
+            const float water = map_value_noise(east + 400.0, north - 180.0, 340.0);
+            const int cell_x = static_cast<int>(std::floor(east / 120.0));
+            const int cell_y = static_cast<int>(std::floor(north / 120.0));
+            const std::uint32_t cell = map_hash2(cell_x, cell_y);
+            const bool ns_road = (cell & 3U) != 0U;
+            const bool ew_road = (cell & 12U) != 0U;
+            const bool park = ((cell >> 4U) % 11U) == 0U && hills > 0.34f && hills < 0.62f;
+            const double road = std::min(ns_road ? map_grid_distance(east, 120.0) : 1.0e9,
+                                         ew_road ? map_grid_distance(north, 120.0) : 1.0e9);
+            const double alley = std::min(map_grid_distance(east, 40.0),
+                                          map_grid_distance(north, 40.0));
+            std::uint8_t red;
+            std::uint8_t green;
+            std::uint8_t blue;
+            if (map_satellite && !map_chart) {
+                if (water < 0.31f) {
+                    red = 18; green = 42; blue = 52;
+                } else if (park) {
+                    red = 46; green = 78; blue = 36;
+                } else if (hills < 0.40f) {
+                    red = 58; green = 82; blue = 38;
+                } else if (hills < 0.62f) {
+                    red = 92; green = 88; blue = 48;
+                } else {
+                    red = 132; green = 112; blue = 72;
+                }
+                if (road < 7.0) {
+                    red = 52; green = 50; blue = 46;
+                } else if (alley < 3.5 && ((cell >> 8U) & 1U) != 0U) {
+                    red = static_cast<std::uint8_t>(red * 3 / 4);
+                    green = static_cast<std::uint8_t>(green * 3 / 4);
+                    blue = static_cast<std::uint8_t>(blue * 3 / 4);
+                }
+            } else {
+                if (water < 0.31f) {
+                    red = 8; green = 16; blue = 30;
+                } else if (park) {
+                    red = 10; green = 28; blue = 20;
+                } else {
+                    const int band = static_cast<int>(hills * 8.0f);
+                    red = static_cast<std::uint8_t>(10 + band);
+                    green = static_cast<std::uint8_t>(16 + band);
+                    blue = static_cast<std::uint8_t>(24 + band * 2);
+                }
+                if (road < 7.0) {
+                    red = 78; green = 88; blue = 104;
+                } else if (alley < 3.5 && ((cell >> 8U) & 1U) != 0U) {
+                    red = 36; green = 44; blue = 56;
+                }
+                const int contour = static_cast<int>(hills * 18.0f);
+                if (std::abs((hills * 18.0f) - static_cast<float>(contour)) < 0.08f &&
+                    road >= 7.0) {
+                    red = 28; green = 52; blue = 62;
+                }
+            }
+            pixels[static_cast<std::size_t>(y) * kSatelliteWidth + static_cast<std::size_t>(x)] =
+                lv_color_to_u16(lv_color_make(red, green, blue));
+        }
+    }
+}
+
+#if !defined(LILYSHARK_DEVICE) || defined(ESP_PLATFORM)
+bool load_map_pixels_from_file(const char *path, std::uint16_t *dest) noexcept
+{
+    if (path == nullptr || path[0] == '\0' || dest == nullptr) return false;
+#if defined(ESP_PLATFORM)
+    if (!sd_mounted) return false;
+    fs::File file = SD.open(path);
+    if (!file) return false;
+    const std::size_t want =
+        static_cast<std::size_t>(kSatelliteWidth * kSatelliteHeight) * sizeof(std::uint16_t);
+    const std::size_t got = file.read(reinterpret_cast<std::uint8_t *>(dest), want);
+    file.close();
+    return got == want;
+#else
+    FILE *file = std::fopen(path, "rb");
+    if (file == nullptr) return false;
+    const std::size_t want =
+        static_cast<std::size_t>(kSatelliteWidth * kSatelliteHeight) * sizeof(std::uint16_t);
+    const std::size_t got = std::fread(dest, 1, want, file);
+    std::fclose(file);
+    return got == want;
+#endif
+}
+
+double map_cell_coord(double degrees) noexcept
+{
+    return std::round(degrees * 1000.0) / 1000.0;
+}
+
+void blit_map_tile(const std::uint16_t *src, std::uint16_t *dest, int offset_x,
+                   int offset_y) noexcept
+{
+    if (src == nullptr || dest == nullptr) return;
+    for (lv_coord_t y = 0; y < kSatelliteHeight; ++y) {
+        const int dy = static_cast<int>(y) + offset_y;
+        if (dy < 0 || dy >= kSatelliteHeight) continue;
+        for (lv_coord_t x = 0; x < kSatelliteWidth; ++x) {
+            const int dx = static_cast<int>(x) + offset_x;
+            if (dx < 0 || dx >= kSatelliteWidth) continue;
+            dest[static_cast<std::size_t>(dy) * kSatelliteWidth + static_cast<std::size_t>(dx)] =
+                src[static_cast<std::size_t>(y) * kSatelliteWidth + static_cast<std::size_t>(x)];
+        }
+    }
+}
+
+// A microSD tile pyramid, so the map works away from the baked location.
+//
+// Tiles baked into flash cover one spot. Drive out of it and the imagery is
+// gone, and putting it back means a rebuild and a reflash. Card tiles are laid
+// out on the Web Mercator pixel grid instead: tile (i, j) at zoom z is exactly
+// the world pixels [i*320, i*320+320) by [j*204, j*204+204), so they tile the
+// plane with no gaps and no overlap. The 0.001-degree cell scheme cannot do
+// that -- a cell is 55 m by 87 m while a z20 tile spans only 37 m, so at deep
+// zoom neighbouring cells fall short of each other and leave holes.
+constexpr double kMapBasePx = 256.0;
+
+double map_world_span_px(int zoom) noexcept
+{
+    return kMapBasePx * static_cast<double>(1UL << static_cast<unsigned>(zoom));
+}
+
+double map_world_px_x(double longitude_degrees, int zoom) noexcept
+{
+    return (longitude_degrees + 180.0) / 360.0 * map_world_span_px(zoom);
+}
+
+double map_world_px_y(double latitude_degrees, int zoom) noexcept
+{
+    const double sine = std::sin(latitude_degrees * 0.017453292519943295);
+    const double clamped = sine > 0.9999 ? 0.9999 : (sine < -0.9999 ? -0.9999 : sine);
+    return (0.5 - std::log((1.0 + clamped) / (1.0 - clamped)) /
+                     (4.0 * 3.14159265358979323846)) *
+           map_world_span_px(zoom);
+}
+
+// Where the card is mounted on device. On the host the same layout lives in
+// the working tree, so the arithmetic can be exercised without a card.
+#if defined(ESP_PLATFORM)
+constexpr const char *kMapCardRoot = "/maps";
+#else
+constexpr const char *kMapCardRoot = "assets/maps/card";
+#endif
+
+double map_lon_at_world_px(double px, int zoom) noexcept
+{
+    return px / map_world_span_px(zoom) * 360.0 - 180.0;
+}
+
+double map_lat_at_world_px(double py, int zoom) noexcept
+{
+    const double n = 3.14159265358979323846 * (1.0 - 2.0 * py / map_world_span_px(zoom));
+    return std::atan(std::sinh(n)) * 57.29577951308232;
+}
+
+/// Which card tiles cover this view, and where the first one lands. Split out
+/// from the blit so the arithmetic is testable with no card present -- getting
+/// an offset sign wrong here is exactly what put the imagery off screen before.
+struct MapCardPlacement {
+    long first_x = 0;
+    long last_x = 0;
+    long first_y = 0;
+    long last_y = 0;
+    int offset_x = 0;
+    int offset_y = 0;
+};
+
+MapCardPlacement map_card_placement(double latitude_degrees, double longitude_degrees,
+                                    int zoom) noexcept
+{
+    const double left_px = map_world_px_x(longitude_degrees, zoom) -
+                           static_cast<double>(kSatelliteWidth) / 2.0;
+    const double top_px = map_world_px_y(latitude_degrees, zoom) -
+                          static_cast<double>(kSatelliteHeight) / 2.0;
+    MapCardPlacement placement{};
+    placement.first_x = static_cast<long>(std::floor(left_px / kSatelliteWidth));
+    placement.last_x = static_cast<long>(
+        std::floor((left_px + kSatelliteWidth - 1.0) / kSatelliteWidth));
+    placement.first_y = static_cast<long>(std::floor(top_px / kSatelliteHeight));
+    placement.last_y = static_cast<long>(
+        std::floor((top_px + kSatelliteHeight - 1.0) / kSatelliteHeight));
+    placement.offset_x = static_cast<int>(
+        std::lround(static_cast<double>(placement.first_x) * kSatelliteWidth - left_px));
+    placement.offset_y = static_cast<int>(
+        std::lround(static_cast<double>(placement.first_y) * kSatelliteHeight - top_px));
+    return placement;
+}
+
+bool load_map_grid_tile(int zoom, long tile_x, long tile_y, std::uint16_t *dest) noexcept
+{
+    const char *kind = map_satellite ? "sat" : "dark";
+    char path[128]{};
+    std::snprintf(path, sizeof(path), "%s/%s/z%d/%ld_%ld.rgb565", kMapCardRoot, kind,
+                  zoom, tile_x, tile_y);
+    return load_map_pixels_from_file(path, dest);
+}
+
+/// Paint whatever the card holds for this view. True if any tile landed;
+/// missing neighbours leave the chart underneath showing, which is what you
+/// want at the edge of the area you prepared rather than a black band.
+bool blit_map_card(std::uint16_t *pixels, std::uint16_t *scratch,
+                   double latitude_degrees, double longitude_degrees, int zoom,
+                   bool *fully_covered = nullptr) noexcept
+{
+    if (fully_covered != nullptr) *fully_covered = false;
+    if (pixels == nullptr || scratch == nullptr) return false;
+    const MapCardPlacement placement =
+        map_card_placement(latitude_degrees, longitude_degrees, zoom);
+    long wanted = 0;
+    long loaded = 0;
+    for (long tile_y = placement.first_y; tile_y <= placement.last_y; ++tile_y) {
+        for (long tile_x = placement.first_x; tile_x <= placement.last_x; ++tile_x) {
+            ++wanted;
+            if (!load_map_grid_tile(zoom, tile_x, tile_y, scratch)) continue;
+            ++loaded;
+            const int offset_x =
+                placement.offset_x +
+                static_cast<int>(tile_x - placement.first_x) * kSatelliteWidth;
+            const int offset_y =
+                placement.offset_y +
+                static_cast<int>(tile_y - placement.first_y) * kSatelliteHeight;
+            blit_map_tile(scratch, pixels, offset_x, offset_y);
+        }
+    }
+    if (fully_covered != nullptr) *fully_covered = loaded == wanted && wanted > 0;
+    return loaded > 0;
+}
+
+bool try_load_map_cell(double cell_lat, double cell_lon, std::uint16_t *dest) noexcept
+{
+    if (dest == nullptr) return false;
+    const char *kind = map_satellite ? "sat" : "dark";
+#if !defined(LILYSHARK_DEVICE)
+    char bundled[256]{};
+    std::snprintf(bundled, sizeof(bundled),
+                  "assets/maps/%s_%.3f_%.3f_z%d.rgb565",
+                  kind, cell_lat, cell_lon, map_zoom);
+    if (map_bundled_tiles_only) return load_map_pixels_from_file(bundled, dest);
+    char cached[256]{};
+    std::snprintf(cached, sizeof(cached),
+                  "/tmp/lilyshark-%s-%.3f_%.3f_z%d.rgb565",
+                  kind, cell_lat, cell_lon, map_zoom);
+    return load_map_pixels_from_file(cached, dest) ||
+           load_map_pixels_from_file(bundled, dest);
+#else
+    // microSD first so a card can always override or extend the imagery.
+    char sd_path[96]{};
+    std::snprintf(sd_path, sizeof(sd_path), "/maps/%s_%.3f_%.3f_z%d.rgb565",
+                  kind, cell_lat, cell_lon, map_zoom);
+    if (load_map_pixels_from_file(sd_path, dest)) return true;
+    // Then the tiles baked into flash, so a device with no card still shows
+    // a real map instead of an empty grid.
+    const std::uint16_t *baked = ::lilyshark::bakedMapTile(kind, cell_lat, cell_lon, map_zoom);
+    if (baked != nullptr) {
+        std::memcpy(dest, baked,
+                    static_cast<std::size_t>(kSatelliteWidth) *
+                        static_cast<std::size_t>(kSatelliteHeight) * sizeof(std::uint16_t));
+        return true;
+    }
+    // Past the deepest imagery, magnify the closest tile rather than dropping
+    // to the bare grid. The picture gains no detail — the source has none —
+    // but the marks keep spreading apart, which is the point of zooming in on
+    // two operators standing together.
+    const int deepest =
+        ::lilyshark::bakedMapTileZoomAtOrBelow(kind, cell_lat, cell_lon, map_zoom);
+    if (deepest > 0 && deepest < map_zoom) {
+        const std::uint16_t *coarse =
+            ::lilyshark::bakedMapTile(kind, cell_lat, cell_lon, deepest);
+        if (coarse != nullptr) {
+            const int factor = 1 << (map_zoom - deepest);
+            for (lv_coord_t y = 0; y < kSatelliteHeight; ++y) {
+                // Sample about the tile centre so magnifying does not drift.
+                const int sy = kSatelliteHeight / 2 +
+                               ((static_cast<int>(y) - kSatelliteHeight / 2) / factor);
+                for (lv_coord_t x = 0; x < kSatelliteWidth; ++x) {
+                    const int sx = kSatelliteWidth / 2 +
+                                   ((static_cast<int>(x) - kSatelliteWidth / 2) / factor);
+                    dest[static_cast<std::size_t>(y) * kSatelliteWidth +
+                         static_cast<std::size_t>(x)] =
+                        coarse[static_cast<std::size_t>(sy) * kSatelliteWidth +
+                               static_cast<std::size_t>(sx)];
+                }
+            }
+            return true;
+        }
+    }
+    return false;
+#endif
+}
+
+bool fetch_map_cell(double cell_lat, double cell_lon, std::uint16_t *dest) noexcept
+{
+#if !defined(LILYSHARK_DEVICE)
+    if (map_bundled_tiles_only) return false;
+    const char *skip = std::getenv("LILYSHARK_SATELLITE_FETCH");
+    if (skip != nullptr && std::strcmp(skip, "0") == 0) return false;
+    const char *kind = map_satellite ? "sat" : "dark";
+    char cached[256]{};
+    std::snprintf(cached, sizeof(cached),
+                  "/tmp/lilyshark-%s-%.3f_%.3f_z%d.rgb565",
+                  kind, cell_lat, cell_lon, map_zoom);
+    char command[768]{};
+    std::snprintf(command, sizeof(command),
+                  "python3 ../scripts/maps/fetch_satellite_map.py --lat %.6f --lon %.6f "
+                  "--zoom %d --style %s --width %d --height %d --out %s >/dev/null 2>&1",
+                  cell_lat, cell_lon, map_zoom,
+                  map_satellite ? "satellite" : "dark",
+                  kSatelliteWidth, kSatelliteHeight, cached);
+    return std::system(command) == 0 && load_map_pixels_from_file(cached, dest);
+#else
+    (void)cell_lat;
+    (void)cell_lon;
+    (void)dest;
+    return false;
+#endif
+}
+
+#if defined(LILYSHARK_DEVICE)
+/// Cover the view with baked imagery even when the view has walked away from
+/// the tile it was baked for.
+///
+/// A tile is a fixed 320x204 window on the ground, so the deeper the zoom the
+/// less ground it spans: at z20 it is 37 m across. Standing 46 m from where
+/// the tiles were baked put every fine tile entirely off screen and the map
+/// fell back to a bare chart. This walks out to coarser zooms until it finds a
+/// tile wide enough to contain the view, then magnifies it into place. Coarser
+/// means blurrier, never blank.
+bool blit_baked_coverage(std::uint16_t *pixels, double view_lat, double view_lon,
+                         double mpp, int *used_zoom = nullptr) noexcept
+{
+    if (pixels == nullptr || !::lilyshark::hasBakedMapTiles()) return false;
+    const char *kind = map_chart ? "cht" : (map_satellite ? "sat" : "dark");
+    if (map_chart) return false;
+
+    const double baked_lat = ::lilyshark::bakedMapTileLat();
+    const double baked_lon = ::lilyshark::bakedMapTileLon();
+    const double lat_rad = view_lat * 0.017453292519943295;
+    // Offset of the tile centre from the view centre, in metres.
+    const double de = (baked_lon - view_lon) * 111320.0 * std::cos(lat_rad);
+    const double dn = (baked_lat - view_lat) * 110540.0;
+
+    const double view_half_w = mpp * kSatelliteWidth * 0.5;
+    const double view_half_h = mpp * kSatelliteHeight * 0.5;
+
+    for (int zoom = map_zoom; zoom >= kMapZoomMin; --zoom) {
+        const std::uint16_t *tile =
+            ::lilyshark::bakedMapTile(kind, baked_lat, baked_lon, zoom);
+        if (tile == nullptr) continue;
+        const double tile_mpp = map_meters_per_pixel_at(view_lat, zoom);
+        const double tile_half_w = tile_mpp * kSatelliteWidth * 0.5;
+        const double tile_half_h = tile_mpp * kSatelliteHeight * 0.5;
+        // Require the tile to contain the whole view, not merely overlap it,
+        // so the screen never ends up half imagery and half nothing.
+        if (std::fabs(de) + view_half_w > tile_half_w) continue;
+        if (std::fabs(dn) + view_half_h > tile_half_h) continue;
+
+        // The source column for a screen column does not depend on the row.
+        // Computed per pixel this was 65 280 double divisions and lrounds a
+        // frame, on a chip with no hardware double; per axis it is 524.
+        std::array<int, static_cast<std::size_t>(kSatelliteWidth)> source_x{};
+        for (lv_coord_t x = 0; x < kSatelliteWidth; ++x) {
+            const double east_m =
+                (static_cast<double>(x) - static_cast<double>(kSatelliteWidth) * 0.5) * mpp;
+            source_x[static_cast<std::size_t>(x)] = static_cast<int>(std::lround(
+                static_cast<double>(kSatelliteWidth) * 0.5 + (east_m - de) / tile_mpp));
+        }
+        for (lv_coord_t y = 0; y < kSatelliteHeight; ++y) {
+            const double north_m = (static_cast<double>(kSatelliteHeight) * 0.5 -
+                                    static_cast<double>(y)) * mpp;
+            const int sy = static_cast<int>(std::lround(
+                static_cast<double>(kSatelliteHeight) * 0.5 - (north_m - dn) / tile_mpp));
+            if (sy < 0 || sy >= kSatelliteHeight) continue;
+            const std::uint16_t *source_row =
+                tile + static_cast<std::size_t>(sy) * kSatelliteWidth;
+            std::uint16_t *dest_row = pixels + static_cast<std::size_t>(y) * kSatelliteWidth;
+            for (lv_coord_t x = 0; x < kSatelliteWidth; ++x) {
+                const int sx = source_x[static_cast<std::size_t>(x)];
+                if (sx < 0 || sx >= kSatelliteWidth) continue;
+                dest_row[static_cast<std::size_t>(x)] =
+                    source_row[static_cast<std::size_t>(sx)];
+            }
+        }
+        if (used_zoom != nullptr) *used_zoom = zoom;
+        return true;
+    }
+    return false;
+}
+#endif
+
+bool ensure_field_map(double latitude_degrees, double longitude_degrees) noexcept
+{
+    std::uint16_t *pixels = satellite_pixel_ptr();
+    if (pixels == nullptr) return false;
+    const char *kind = map_chart ? "cht" : (map_satellite ? "sat" : "dark");
+    const double mpp = map_meters_per_pixel(latitude_degrees);
+    const double lat_rad = latitude_degrees * 0.017453292519943295;
+    const double m_per_lon = 111320.0 * std::cos(lat_rad);
+    const int qe = static_cast<int>(std::lround((longitude_degrees * m_per_lon) / mpp));
+    const int qn = static_cast<int>(std::lround((latitude_degrees * 110540.0) / mpp));
+    char key[56]{};
+    std::snprintf(key, sizeof(key), "%d_%d_z%d_%s", qe, qn, map_zoom, kind);
+    if (satellite_ready && std::strcmp(key, satellite_cache_key) == 0) {
+        return map_using_imagery;
+    }
+
+    map_using_imagery = false;
+    map_imagery_edge = false;
+    if (map_chart) {
+        paint_field_pixels(pixels, latitude_degrees, longitude_degrees, mpp);
+        std::snprintf(satellite_cache_key, sizeof(satellite_cache_key), "%s", key);
+        satellite_ready = true;
+        return false;
+    }
+
+    const double cell_lat = map_cell_coord(latitude_degrees);
+    const double cell_lon = map_cell_coord(longitude_degrees);
+    std::uint16_t *scratch = satellite_scratch_ptr();
+    if (scratch == nullptr) {
+        paint_field_pixels(pixels, latitude_degrees, longitude_degrees, mpp);
+        if (try_load_map_cell(cell_lat, cell_lon, pixels) ||
+            fetch_map_cell(cell_lat, cell_lon, pixels)) {
+            map_using_imagery = true;
+        }
+        std::snprintf(satellite_cache_key, sizeof(satellite_cache_key), "%s", key);
+        satellite_ready = true;
+        return map_using_imagery;
+    }
+
+    // Imagery that covers the whole frame is tried before anything is drawn.
+    // The field chart underneath is a 320x204 pass of layered value noise in
+    // double precision, and the ESP32-S3 has no hardware for doubles -- around
+    // a quarter of a million emulated float operations. Painting it beneath
+    // imagery that hides every pixel of it was the most expensive thing a
+    // redraw did, and a redraw happens on every tap, zoom step and pan. That
+    // is the whole of the "the map is laggy when I press the buttons".
+    //
+    // The card outranks flash: it is the only imagery that follows you off the
+    // baked spot.
+    bool card_covered_everything = false;
+    if (blit_map_card(pixels, scratch, latitude_degrees, longitude_degrees, map_zoom,
+                      &card_covered_everything) &&
+        card_covered_everything) {
+        map_using_imagery = true;
+        std::snprintf(satellite_cache_key, sizeof(satellite_cache_key), "%s", key);
+        satellite_ready = true;
+        return true;
+    }
+#if defined(LILYSHARK_DEVICE)
+    {
+        int covered_zoom = 0;
+        if (blit_baked_coverage(pixels, latitude_degrees, longitude_degrees, mpp,
+                                &covered_zoom)) {
+            map_using_imagery = true;
+            // Only an edge if it had to reach for a coarser tile to fill the view.
+            map_imagery_edge = covered_zoom != map_zoom;
+            std::snprintf(satellite_cache_key, sizeof(satellite_cache_key), "%s", key);
+            satellite_ready = true;
+            return true;
+        }
+    }
+#endif
+
+    // Nothing covers the whole frame, so the chart earns its cost here.
+    paint_field_pixels(pixels, latitude_degrees, longitude_degrees, mpp);
+    if (blit_map_card(pixels, scratch, latitude_degrees, longitude_degrees, map_zoom,
+                      nullptr)) {
+        map_using_imagery = true;
+        map_imagery_edge = true;
+    }
+
+    if (!try_load_map_cell(cell_lat, cell_lon, scratch)) {
+        (void)fetch_map_cell(cell_lat, cell_lon, scratch);
+    }
+
+    const auto blit_cell = [&](double tlat, double tlon) noexcept {
+        // Where it lands first, and only then whether to pay for it. Loading a
+        // cell can magnify a whole 320x204 tile, and at deep zoom every one of
+        // the eight neighbours is off screen -- cells sit 55 m to 87 m apart
+        // while the screen spans 37 m. Deciding after the fact meant eight
+        // full-frame magnifies and eight full-frame blits per redraw, all of
+        // it painting nothing, on every single tap.
+        const int offset_x = static_cast<int>(std::lround(
+            ((tlon - longitude_degrees) * m_per_lon) / mpp));
+        const int offset_y = static_cast<int>(std::lround(
+            ((latitude_degrees - tlat) * 110540.0) / mpp));
+        if (offset_x <= -kSatelliteWidth || offset_x >= kSatelliteWidth) return;
+        if (offset_y <= -kSatelliteHeight || offset_y >= kSatelliteHeight) return;
+        if (!try_load_map_cell(tlat, tlon, scratch)) return;
+        blit_map_tile(scratch, pixels, offset_x, offset_y);
+        map_using_imagery = true;
+        if (offset_x != 0 || offset_y != 0) map_imagery_edge = true;
+    };
+    for (int dlat = -1; dlat <= 1; ++dlat) {
+        for (int dlon = -1; dlon <= 1; ++dlon) {
+            if (dlat == 0 && dlon == 0) continue;
+            blit_cell(cell_lat + static_cast<double>(dlat) * 0.001,
+                      cell_lon + static_cast<double>(dlon) * 0.001);
+        }
+    }
+#if defined(LILYSHARK_DEVICE)
+    // Cells are 0.001 deg (~55 m at this latitude) but a tile covers well over
+    // a kilometre, so imagery baked for one cell still fills the screen from
+    // several cells away. Try it wherever the view is: blit_cell georeferences
+    // it by its own centre, and blit_map_tile clips it if it lands off screen.
+    blit_cell(::lilyshark::bakedMapTileLat(), ::lilyshark::bakedMapTileLon());
+#endif
+    blit_cell(cell_lat, cell_lon);
+
+    std::snprintf(satellite_cache_key, sizeof(satellite_cache_key), "%s", key);
+    satellite_ready = true;
+    return map_using_imagery;
+}
+
+#if !defined(LILYSHARK_DEVICE)
+bool ensure_satellite_map(double latitude_degrees, double longitude_degrees) noexcept
+{
+    return ensure_field_map(latitude_degrees, longitude_degrees);
+}
+
+double satellite_meters_per_pixel(double latitude_degrees) noexcept
+{
+    return map_meters_per_pixel(latitude_degrees);
+}
+#endif
+#endif
+
+void draw_field_chart(lv_obj_t *parent, lv_coord_t top, lv_coord_t bottom,
+                      double origin_lat, double origin_lon,
+                      double meters_per_pixel) noexcept
+{
+    const lv_coord_t width = 320;
+    const lv_coord_t height = bottom - top;
+    const lv_coord_t cx = 160;
+    const lv_coord_t cy = top + height / 2;
+    theme::rect(parent, 0, top, width, height,
+                (map_satellite && !map_chart) ? lv_color_hex(0x2A3A18) : lv_color_hex(0x0A1018));
+    const double lat_rad = origin_lat * 0.017453292519943295;
+    const double origin_east = origin_lon * 111320.0 * std::cos(lat_rad);
+    const double origin_north = origin_lat * 110540.0;
+    const double cell = 120.0;
+    const double left = origin_east - static_cast<double>(cx) * meters_per_pixel;
+    const double right = origin_east + static_cast<double>(cx) * meters_per_pixel;
+    const double north = origin_north + static_cast<double>(cy - top) * meters_per_pixel;
+    const double south = origin_north - static_cast<double>(bottom - cy) * meters_per_pixel;
+    if (meters_per_pixel > 0.1) {
+        const int x0 = static_cast<int>(std::floor(left / cell));
+        const int x1 = static_cast<int>(std::ceil(right / cell));
+        const int y0 = static_cast<int>(std::floor(south / cell));
+        const int y1 = static_cast<int>(std::ceil(north / cell));
+        for (int gy = y0; gy <= y1; ++gy) {
+            for (int gx = x0; gx <= x1; ++gx) {
+                const std::uint32_t cell_hash = map_hash2(gx, gy);
+                const lv_coord_t px = cx + static_cast<lv_coord_t>(
+                    ((static_cast<double>(gx) * cell - origin_east) / meters_per_pixel));
+                const lv_coord_t py = cy - static_cast<lv_coord_t>(
+                    ((static_cast<double>(gy) * cell - origin_north) / meters_per_pixel));
+                const lv_coord_t block = static_cast<lv_coord_t>(cell / meters_per_pixel);
+                if (block < 6 || px > width || py > bottom || px + block < 0 || py + block < top) {
+                    continue;
+                }
+                const bool park = ((cell_hash >> 4U) % 11U) == 0U;
+                const bool water = ((cell_hash >> 8U) % 17U) == 0U;
+                if (water) {
+                    theme::rect(parent, px, py, block, block,
+                                (map_satellite && !map_chart) ? lv_color_hex(0x163038)
+                                                              : lv_color_hex(0x0C1828));
+                } else if (park) {
+                    theme::rect(parent, px + 2, py + 2,
+                                block > 6 ? block - 4 : block,
+                                block > 6 ? block - 4 : block,
+                                (map_satellite && !map_chart) ? lv_color_hex(0x2E4E24)
+                                                              : lv_color_hex(0x0C1C16));
+                }
+            }
+        }
+        const lv_color_t road = (map_satellite && !map_chart) ? lv_color_hex(0x3A3834)
+                                                             : lv_color_hex(0x4E5868);
+        for (int gx = x0; gx <= x1; ++gx) {
+            const lv_coord_t px = cx + static_cast<lv_coord_t>(
+                ((static_cast<double>(gx) * cell - origin_east) / meters_per_pixel));
+            if (px < 0 || px >= width) continue;
+            theme::rect(parent, px, top, 1, height, road);
+        }
+        for (int gy = y0; gy <= y1; ++gy) {
+            const lv_coord_t py = cy - static_cast<lv_coord_t>(
+                ((static_cast<double>(gy) * cell - origin_north) / meters_per_pixel));
+            if (py < top || py >= bottom) continue;
+            theme::rect(parent, 0, py, width, 1, road);
+        }
+    }
+    const double ring_m[] = {100.0, 200.0, 500.0, 1000.0, 2000.0};
+    for (double meters : ring_m) {
+        if (meters_per_pixel < 0.1) break;
+        const lv_coord_t radius = static_cast<lv_coord_t>(meters / meters_per_pixel);
+        if (radius < 16 || radius > 130) continue;
+        draw_map_ring(parent, cx, cy, radius, (map_satellite && !map_chart)
+                                                 ? lv_color_hex(0x6A6040)
+                                                 : lv_color_hex(0x2A4050));
+        char label[12]{};
+        if (meters >= 1000.0) std::snprintf(label, sizeof(label), "%.0fkm", meters / 1000.0);
+        else std::snprintf(label, sizeof(label), "%.0fm", meters);
+        put_label(parent, label, cx + 4, cy - radius - 1, theme::text(), &font_pixel_6x8);
+    }
+}
+
+/// The layer currently on screen. The chip is labelled with this and tapping
+/// it moves to the next, so one control replaces three and none of them is a
+/// word you have to decode.
+const char *current_map_layer_name() noexcept
+{
+    return map_chart ? "GRID" : (map_satellite ? "SAT" : "ROADS");
+}
+
+/// Text that reads over imagery without a black bar behind it. The map is the
+/// whole point of the map screen, and the full-width plates these replace were
+/// taking a seventh of the picture between them.
+void put_map_label(lv_obj_t *parent, const char *text, lv_coord_t x, lv_coord_t y,
+                   lv_coord_t width, lv_color_t color, const lv_font_t *font) noexcept
+{
+    if (text == nullptr || text[0] == '\0') return;
+    const lv_color_t shadow = lv_color_hex(0x000000);
+    put_clipped_label(parent, text, x - 1, y, width, shadow, font);
+    put_clipped_label(parent, text, x + 1, y, width, shadow, font);
+    put_clipped_label(parent, text, x, y - 1, width, shadow, font);
+    put_clipped_label(parent, text, x, y + 1, width, shadow, font);
+    put_clipped_label(parent, text, x, y, width, color, font);
+}
+
+/// Where the line from the view centre toward an off-screen mark crosses the
+/// edge of the map area. Pure, so the clamp arithmetic is testable -- edge
+/// markers that drift off the visible area are worse than none.
+struct MapEdgePoint {
+    lv_coord_t x = 0;
+    lv_coord_t y = 0;
+};
+
+MapEdgePoint map_edge_point(double dx, double dy, lv_coord_t cx, lv_coord_t cy,
+                            lv_coord_t left, lv_coord_t right, lv_coord_t top_edge,
+                            lv_coord_t bottom_edge) noexcept
+{
+    MapEdgePoint out{cx, cy};
+    if (dx == 0.0 && dy == 0.0) return out;
+    // Scale the direction until it touches the first edge in its own quadrant.
+    // Measured from the view centre to that edge, not by half the rect: the
+    // centre is not the rect's centre (the HUD eats more of the top than the
+    // bottom), and a half-extent scale left the marker floating short of the
+    // bezel on the nearer side.
+    const double avail_x = dx > 0.0 ? static_cast<double>(right - cx)
+                                    : static_cast<double>(cx - left);
+    const double avail_y = dy > 0.0 ? static_cast<double>(bottom_edge - cy)
+                                    : static_cast<double>(cy - top_edge);
+    const double sx = dx != 0.0 ? avail_x / (dx < 0.0 ? -dx : dx) : 1.0e12;
+    const double sy = dy != 0.0 ? avail_y / (dy < 0.0 ? -dy : dy) : 1.0e12;
+    const double scale = sx < sy ? sx : sy;
+    out.x = static_cast<lv_coord_t>(cx + static_cast<lv_coord_t>(dx * scale));
+    out.y = static_cast<lv_coord_t>(cy + static_cast<lv_coord_t>(dy * scale));
+    if (out.x < left) out.x = left;
+    if (out.x > right) out.x = right;
+    if (out.y < top_edge) out.y = top_edge;
+    if (out.y > bottom_edge) out.y = bottom_edge;
+    return out;
+}
+
+void plot_field_map(lv_obj_t *parent, const MapMark *marks, std::size_t mark_count,
+                    const char *fix_line, const char *detail_line,
+                    double meters_per_pixel = 0.0,
+                    double origin_lat = 0.0, double origin_lon = 0.0,
+                    double you_accuracy_m = 0.0, bool muted = false) noexcept
+{
+    constexpr lv_coord_t top = 22;
+    constexpr lv_coord_t bottom = 226;
+    constexpr lv_coord_t width = 320;
+    constexpr lv_coord_t height = bottom - top;
+    const lv_coord_t cx = 160;
+    const lv_coord_t cy = top + height / 2;
+    const bool georef = meters_per_pixel > 0.1;
+    map_last_origin_lat = origin_lat;
+    map_last_origin_lon = origin_lon;
+    map_last_origin_valid = georef && !muted;
+    bool drew_tiles = false;
+    if (muted) {
+        map_using_imagery = false;
+        theme::rect(parent, 0, top, width, height, lv_color_hex(0x0A1018));
+        lv_coord_t step = georef ? static_cast<lv_coord_t>(200.0 / meters_per_pixel)
+                                 : static_cast<lv_coord_t>(40);
+        if (step < 18) step = 18;
+        if (step > 72) step = 72;
+        add_grid(parent, 0, top, width, height, step, step);
+    } else {
+#if !defined(LILYSHARK_DEVICE) || defined(ESP_PLATFORM)
+        std::uint16_t *pixels = satellite_pixel_ptr();
+        if (georef && satellite_ready && pixels != nullptr) {
+            lv_obj_t *canvas = lv_canvas_create(parent);
+            theme::reset(canvas);
+            lv_canvas_set_buffer(canvas, pixels, kSatelliteWidth, kSatelliteHeight,
+                                 LV_COLOR_FORMAT_RGB565);
+            lv_obj_set_pos(canvas, 0, top);
+            drew_tiles = true;
+        }
+#endif
+        if (!drew_tiles) {
+            draw_field_chart(parent, top, bottom, origin_lat, origin_lon, meters_per_pixel);
+        }
+    }
+
+    // The N/S/E/W boxes and the black bands they sat in are gone. At the zooms
+    // this map is actually used at -- one house fills the screen at z20 -- a
+    // cardinal tick tells an operator nothing they did not already know, and
+    // between them the chrome was eating a seventh of the picture.
+    if (map_panned) {
+        // Worth drawing only once the view has left the operator: it marks
+        // where the screen is centred, not where anybody is standing.
+        theme::rect(parent, cx - 8, cy, 17, 1, theme::pink());
+        theme::rect(parent, cx, cy - 8, 1, 17, theme::pink());
+    }
+
+    double bar_m = 200.0;
+    if (georef && meters_per_pixel > 0.0) {
+        // A 1-2-5 series taken from the scale actually on screen, so the bar
+        // is truthful at every zoom. The fixed candidate list this replaces
+        // bottomed out at 50 m: past about z16 nothing fitted the pixel
+        // window and it fell through to a hardcoded "200 M" printed over a
+        // bar that really measured 34 m at z18 and 8 m at z20.
+        const double target = 56.0 * meters_per_pixel;
+        const double decade = std::pow(10.0, std::floor(std::log10(target)));
+        const double normalised = target / decade;
+        const double step = normalised < 1.5 ? 1.0
+                          : normalised < 3.5 ? 2.0
+                          : normalised < 7.5 ? 5.0
+                                             : 10.0;
+        bar_m = step * decade;
+        if (bar_m < 1.0) bar_m = 1.0;
+    } else {
+        bar_m = 4800.0 / static_cast<double>(1 << (map_zoom - kMapZoomMin));
+        if (bar_m < 200.0) bar_m = 200.0;
+    }
+    lv_coord_t bar_px = georef ? static_cast<lv_coord_t>(bar_m / meters_per_pixel)
+                               : static_cast<lv_coord_t>(56);
+    // The 1-2-5 choice lands between about 38 and 75 px by construction, so
+    // these bounds are a guard against a degenerate scale, not a clamp that
+    // routinely fires and puts the label out of step with the bar again.
+    if (bar_px < 18) bar_px = 18;
+    if (bar_px > 96) bar_px = 96;
+    char scale[16]{};
+    format_map_range(scale, sizeof(scale), bar_m);
+    const lv_coord_t scale_w = static_cast<lv_coord_t>(std::strlen(scale) * 6);
+    theme::rect(parent, 7, bottom - 13, bar_px + 2, 4, lv_color_hex(0x000000));
+    theme::rect(parent, 8, bottom - 12, bar_px, 2, theme::text());
+    put_map_label(parent, scale, 14 + bar_px, bottom - 18, 80, theme::text(),
+                  &font_mono_semibold_12);
+
+    if (fix_line != nullptr && fix_line[0] != '\0') {
+        put_map_label(parent, fix_line, 8, bottom - 32, 240, theme::lime(),
+                      &font_mono_semibold_12);
+    }
+    char hud[24]{};
+    if (detail_line != nullptr && detail_line[0] != '\0') {
+        std::snprintf(hud, sizeof(hud), "Z%d %s%s", map_zoom, detail_line,
+                      map_using_imagery ? (map_imagery_edge ? "  BLURRY" : "")
+                                        : "  NO IMAGERY");
+    } else {
+        std::snprintf(hud, sizeof(hud), "Z%d%s", map_zoom,
+                      map_using_imagery ? (map_imagery_edge ? "  BLURRY" : "")
+                                        : "  NO IMAGERY");
+    }
+    if (hud[0] != '\0') {
+        // Top-left on its own. The position sits in the bottom stack, so the
+        // two can each be as long as they need to be.
+        put_map_label(parent, hud, 8, top + 4, 200, theme::text(),
+                      &font_mono_semibold_12);
+    }
+
+    const MapMark *you_mark = nullptr;
+    const MapMark *sel_mark = nullptr;
+    if (marks != nullptr) {
+        for (std::size_t index = 0; index < mark_count; ++index) {
+            if (marks[index].you) you_mark = &marks[index];
+            else if (marks[index].selected) sel_mark = &marks[index];
+        }
+    }
+    char bearing_line[36]{};
+    if (you_mark != nullptr && sel_mark != nullptr) {
+        const double de = sel_mark->east_m - you_mark->east_m;
+        const double dn = sel_mark->north_m - you_mark->north_m;
+        char range[12]{};
+        format_map_range(range, sizeof(range), std::hypot(de, dn));
+        const char *name = sel_mark->name[0] != '\0' ? sel_mark->name : "NODE";
+        std::snprintf(bearing_line, sizeof(bearing_line), "%s  %s  %03.0f",
+                      name, range, map_bearing_deg(de, dn));
+    } else if (you_accuracy_m > 0.5) {
+        char acc[12]{};
+        format_map_range(acc, sizeof(acc), you_accuracy_m);
+        std::snprintf(bearing_line, sizeof(bearing_line), "YOU  +/-%s", acc);
+    }
+    if (bearing_line[0] != '\0' && !map_popup.open) {
+        put_map_label(parent, bearing_line, 8, bottom - 46, 256, theme::pink(),
+                      &font_mono_semibold_12);
+    }
+
+    if (muted) {
+        put_centered_label(parent, "NO FIX", 108, theme::amber(), &font_pixel_18x24);
+    }
+
+    const auto project = [georef, cx, cy, meters_per_pixel](const MapMark &mark,
+                                                            lv_coord_t &x,
+                                                            lv_coord_t &y) {
+        x = cx;
+        y = cy;
+        if (georef) {
+            x = cx + static_cast<lv_coord_t>(mark.east_m / meters_per_pixel);
+            y = cy - static_cast<lv_coord_t>(mark.north_m / meters_per_pixel);
+        }
+    };
+    lv_coord_t you_x = cx;
+    lv_coord_t you_y = cy;
+    if (you_mark != nullptr) {
+        project(*you_mark, you_x, you_y);
+        if (georef && you_accuracy_m > 0.5) {
+            lv_coord_t radius =
+                static_cast<lv_coord_t>(you_accuracy_m / meters_per_pixel);
+            if (radius < 12) radius = 12;
+            if (radius <= 90) {
+                const lv_coord_t outer = radius * 2;
+                if (outer <= 90) {
+                    draw_map_ring(parent, you_x, you_y, outer, lv_color_hex(0x000000), 2);
+                    draw_map_ring(parent, you_x, you_y, outer, theme::text_muted(), 1);
+                }
+                draw_map_ring(parent, you_x, you_y, radius, lv_color_hex(0x000000), 3);
+                draw_map_ring(parent, you_x, you_y, radius, theme::pink(), 2);
+            }
+        }
+    }
+    // Only while a node card is actually open. A line permanently slicing the
+    // map corner to corner towards something off screen is noise.
+    if (map_popup.open && you_mark != nullptr && sel_mark != nullptr && georef) {
+        lv_coord_t sel_x = cx;
+        lv_coord_t sel_y = cy;
+        project(*sel_mark, sel_x, sel_y);
+        const bool you_in = you_x >= 4 && you_x <= 272 && you_y >= top + 28 &&
+                            you_y <= bottom - 20;
+        const bool sel_in = sel_x >= 4 && sel_x <= 272 && sel_y >= top + 28 &&
+                            sel_y <= bottom - 20;
+        if (you_in || sel_in) {
+            lv_coord_t x0 = you_x;
+            lv_coord_t y0 = you_y;
+            lv_coord_t x1 = sel_x;
+            lv_coord_t y1 = sel_y;
+            if (x0 < 4) x0 = 4;
+            if (x0 > 272) x0 = 272;
+            if (x1 < 4) x1 = 4;
+            if (x1 > 272) x1 = 272;
+            if (y0 < top + 28) y0 = top + 28;
+            if (y0 > bottom - 20) y0 = bottom - 20;
+            if (y1 < top + 28) y1 = top + 28;
+            if (y1 > bottom - 20) y1 = bottom - 20;
+            draw_map_segment(parent, x0, y0, x1, y1, theme::pink());
+            if (!sel_in) {
+                draw_map_chevron(parent, x1, y1,
+                                 sel_mark->east_m - you_mark->east_m,
+                                 sel_mark->north_m - you_mark->north_m);
+            }
+        }
+    }
+
+    map_hit_count = 0;
+    // Edge markers are capped: four arrows say "the mesh continues out there";
+    // nine say nothing louder.
+    constexpr std::size_t kMapEdgeMarkLimit = 4;
+    std::size_t edge_marks = 0;
+    struct LabelBox {
+        lv_coord_t x = 0;
+        lv_coord_t y = 0;
+        lv_coord_t w = 0;
+    };
+    std::array<LabelBox, 9> labels{};
+    std::size_t label_count = 0;
+    for (std::size_t index = 0; index < mark_count; ++index) {
+        const MapMark &mark = marks[index];
+        lv_coord_t x = cx;
+        lv_coord_t y = cy;
+        project(mark, x, y);
+        if (georef && (x < 4 || x > 272 || y < top + 28 || y > bottom - 20)) {
+            // A heard node beyond the view still exists. Point at it from the
+            // edge with its name and range, instead of silently pretending
+            // the mesh ends at the bezel -- at 100 km between operators, the
+            // edge marker IS the map.
+            if (!mark.you && edge_marks < kMapEdgeMarkLimit) {
+                const MapEdgePoint edge = map_edge_point(
+                    static_cast<double>(x - cx), static_cast<double>(y - cy), cx, cy,
+                    10, 264, top + 34, bottom - 26);
+                char edge_tag[24]{};
+                char edge_range[12]{};
+                format_map_range(edge_range, sizeof(edge_range),
+                                 std::hypot(mark.east_m, mark.north_m));
+                std::snprintf(edge_tag, sizeof(edge_tag), "%s %s",
+                              mark.name != nullptr && mark.name[0] != '\0' ? mark.name
+                                                                            : "NODE",
+                              edge_range);
+                lv_coord_t tag_x = edge.x + 8;
+                const lv_coord_t tag_w =
+                    static_cast<lv_coord_t>(std::strlen(edge_tag) * 6);
+                if (tag_x + tag_w > 262) tag_x = edge.x - tag_w - 8;
+                lv_coord_t tag_y = edge.y - 4;
+                if (tag_y < top + 30) tag_y = top + 30;
+                if (tag_y > bottom - 18) tag_y = bottom - 18;
+                // Several neighbours usually sit the same general direction,
+                // and their edge tags all land on the same stretch of bezel.
+                // They share the label collision list with the on-screen tags:
+                // a tag that would overprint is dropped, chevron and all --
+                // one clean arrow beats three unreadable ones.
+                bool edge_collide = false;
+                for (std::size_t prior = 0; prior < label_count; ++prior) {
+                    const LabelBox &box = labels[prior];
+                    const lv_coord_t ddx =
+                        tag_x > box.x ? tag_x - box.x : box.x - tag_x;
+                    const lv_coord_t ddy =
+                        tag_y > box.y ? tag_y - box.y : box.y - tag_y;
+                    if (ddx < tag_w + 4 && ddy < 10) { edge_collide = true; break; }
+                }
+                if (!edge_collide) {
+                    ++edge_marks;
+                    draw_map_chevron(parent, edge.x, edge.y, mark.east_m, -mark.north_m);
+                    put_map_label(parent, edge_tag, tag_x, tag_y, tag_w + 8,
+                                  mark.selected ? theme::pink() : theme::lime(),
+                                  &font_pixel_6x8);
+                    if (label_count < labels.size()) {
+                        labels[label_count++] = {tag_x, tag_y, tag_w};
+                    }
+                }
+            }
+            continue;
+        }
+        if (map_hit_count < map_hits.size()) {
+            map_hits[map_hit_count++] = {x, y, mark.node_index};
+        }
+        const char *tag = mark.you ? "YOU" : mark.name;
+        const lv_coord_t tag_w = static_cast<lv_coord_t>(std::strlen(tag) * 6);
+        lv_coord_t tag_x = x + 7;
+        lv_coord_t tag_y = ((index % 2U) == 0U) ? y - 5 : y + 5;
+        if (tag_x + tag_w > 270) tag_x = x - tag_w - 7;
+        if (tag_y < top + 30) tag_y = y + 5;
+        if (tag_y > bottom - 16) tag_y = y - 13;
+        bool collide = false;
+        for (std::size_t prior = 0; prior < label_count; ++prior) {
+            const LabelBox &box = labels[prior];
+            const lv_coord_t dx = tag_x > box.x ? tag_x - box.x : box.x - tag_x;
+            const lv_coord_t dy = tag_y > box.y ? tag_y - box.y : box.y - tag_y;
+            if (dx < tag_w + 4 && dy < 10) {
+                collide = true;
+                break;
+            }
+        }
+        if (mark.you) {
+            // A crosshair, not a block. At z20 a 9 px filled square covers
+            // about a metre of ground -- precisely the ground the operator
+            // opened the map to look at.
+            theme::rect(parent, x - 7, y - 1, 15, 3, lv_color_hex(0x000000));
+            theme::rect(parent, x - 1, y - 7, 3, 15, lv_color_hex(0x000000));
+            theme::rect(parent, x - 6, y, 13, 1, theme::pink());
+            theme::rect(parent, x, y - 6, 1, 13, theme::pink());
+            theme::rect(parent, x - 1, y - 1, 3, 3, theme::pink());
+        } else {
+            const lv_color_t color = mark.selected ? theme::pink() : theme::lime();
+            theme::rect(parent, x - 3, y - 3, 7, 7, lv_color_hex(0x000000));
+            theme::rect(parent, x - 2, y - 2, 5, 5, color);
+        }
+        if (!collide) {
+            // The crosshair used to stand unlabelled on the theory that it
+            // was self-evidently you. It read as map furniture instead, and
+            // the operator asked why their own node never shows. Everyone on
+            // the map gets a name, the operator included.
+            put_map_label(parent, tag, tag_x, tag_y, tag_w + 8,
+                          mark.you || mark.selected ? theme::pink() : theme::lime(),
+                          &font_pixel_6x8);
+            if (label_count < labels.size()) {
+                labels[label_count++] = {tag_x, tag_y, tag_w};
+            }
+        }
+    }
+
+    // The map controls carry NO outline.
+    //
+    // They used to be drawn like every other chip in the shell -- a fill and
+    // then draw_outline_rect, which is four separate rule_lines. Over a
+    // satellite photo that read as four white boxes stuck on the imagery, and
+    // it cost six LVGL objects per chip where four will do. The map redraws
+    // these on every refresh, so the two are the same complaint: the white
+    // box is the ugly part AND four of the six objects.
+    //
+    // A solid chip on a photograph does not need a border to be found; it
+    // needs to not be the same colour as the photograph. So the fill is a
+    // near-black that stays distinct from dark imagery rather than
+    // disappearing into it the way pure black did, and a one-pixel black edge
+    // on the right and bottom lifts it off the map the way a shadow does --
+    // two lines instead of four, and nothing white anywhere.
+    const auto chip = [parent](lv_coord_t x, lv_coord_t y, const char *label, bool selected,
+                               bool enabled = true) {
+        const lv_color_t ink = !enabled ? theme::text_muted() :
+                               (selected ? theme::pink() : theme::text());
+        theme::rect(parent, x, y, kMapCtrlW, kMapCtrlH,
+                    selected && enabled ? lv_color_hex(0x180810) : lv_color_hex(0x0A0A0E));
+        const lv_color_t edge = lv_color_hex(0x000000);
+        theme::rule_line(parent, x + kMapCtrlW - 1, y, 1, kMapCtrlH, edge);
+        theme::rule_line(parent, x, y + kMapCtrlH - 1, kMapCtrlW, 1, edge);
+        const lv_coord_t text_w = static_cast<lv_coord_t>(std::strlen(label) * 6);
+        put_label(parent, label, x + (kMapCtrlW - text_w) / 2, y + 7, ink, &font_pixel_6x8);
+    };
+    chip(kMapCtrlX, kMapPlusY, "+", false, map_zoom < kMapZoomMax);
+    chip(kMapCtrlX, kMapMinusY, "-", false, map_zoom > kMapZoomMin);
+    chip(kMapCtrlX, kMapSatY, current_map_layer_name(), false);
+    // Only offered when it would do something.
+    if (map_panned) chip(kMapCtrlX, kMapMapY, "HERE", false);
+
+    // The card is drawn after every mark and label, so it is opaque: the
+    // YOU marker and the peer dots used to punch through it.
+    if (map_popup.open) {
+        theme::rect(parent, kPopX, kPopY, kPopW, kPopH, lv_color_hex(0x05080C));
+        draw_outline_rect(parent, kPopX, kPopY, kPopW, kPopH, theme::pink());
+
+        put_clipped_label(parent, map_popup.name[0] != '\0' ? map_popup.name : "NODE",
+                          kPopX + 10, kPopY + 8, kPopCloseX - kPopX - 18, theme::pink(),
+                          &font_condensed_bold_16);
+        // Close is a real target, not a decoration: 22x18 with the glyph
+        // centred. The box around it is gone -- the tap area is decided by
+        // the hit test below, not by whether a rectangle is drawn, so the
+        // outline bought nothing except another pale box on the map. The
+        // glyph is brighter now to carry the affordance on its own.
+        put_label(parent, "X", kPopCloseX + 8, kPopCloseY + 5, theme::text(),
+                  &font_pixel_6x8);
+
+        char id_line[24]{};
+        std::snprintf(id_line, sizeof(id_line), "!%08lx",
+                      static_cast<unsigned long>(map_popup.id));
+        put_label(parent, id_line, kPopX + 10, kPopY + 30, theme::text_muted(),
+                  &font_pixel_6x8);
+
+        char range_line[40]{};
+        if (map_popup.has_position) {
+            char range[12]{};
+            format_map_range(range, sizeof(range), map_popup.range_m);
+            // "BRG" is chart shorthand. The card has the width for the word.
+            std::snprintf(range_line, sizeof(range_line), "%s AWAY  BEARING %03.0f%s",
+                          range, map_popup.bearing_deg,
+                          map_popup.via_net ? "  VIA NET" : "");
+        } else {
+            std::snprintf(range_line, sizeof(range_line), "NO POSITION REPORTED");
+        }
+        put_clipped_label(parent, range_line, kPopX + 10, kPopY + 44, kPopW - 20,
+                          theme::lime(), &font_mono_semibold_12);
+
+        if (map_popup.has_position) {
+            char coord_line[44]{};
+            std::snprintf(coord_line, sizeof(coord_line), "%.5f %c  %.5f %c",
+                          map_popup.lat < 0.0 ? -map_popup.lat : map_popup.lat,
+                          map_popup.lat < 0.0 ? 'S' : 'N',
+                          map_popup.lon < 0.0 ? -map_popup.lon : map_popup.lon,
+                          map_popup.lon < 0.0 ? 'W' : 'E');
+            put_clipped_label(parent, coord_line, kPopX + 10, kPopY + 62, kPopW - 20,
+                              theme::text(), &font_pixel_6x8);
+        }
+
+        draw_outline_rect(parent, kPopMsgX, kPopBtnY, kPopMsgW, kPopBtnH, theme::pink());
+        put_label(parent, "MESSAGE", kPopMsgX + 24, kPopBtnY + 7, theme::pink(),
+                  &font_pixel_6x8);
+        draw_outline_rect(parent, kPopTelX, kPopBtnY, kPopTelW, kPopBtnH, theme::cyan());
+        put_label(parent, "TELEMETRY", kPopTelX + 26, kPopBtnY + 7, theme::cyan(),
+                  &font_pixel_6x8);
+    }
+}
+
+/// How long since a node was heard, as a colour. Whether a neighbour is still
+/// in range is the question the nodes list exists to answer, and an age in
+/// muted grey only answers it if you stop and read the number.
+lv_color_t node_age_color_seconds(std::uint64_t age_seconds) noexcept
+{
+    if (age_seconds < 300ULL) return theme::lime();
+    if (age_seconds < 1800ULL) return theme::amber();
+    return theme::fault();
+}
+
+#if defined(LILYSHARK_DEVICE)
+void format_node(char *output, std::size_t capacity, const DecodedPacket &packet,
+                 DecodedField field) noexcept
+{
+    if(!packet.hasField(field)) {
+        std::snprintf(output, capacity, "--");
+        return;
+    }
+    const std::uint32_t value = field == FieldSource ? packet.source : packet.destination;
+    if(value == 0xffffffffU) std::snprintf(output, capacity, "ALL");
+    else std::snprintf(output, capacity, "%08lX", static_cast<unsigned long>(value));
+}
+
+void format_radio_field_node(char *output, std::size_t capacity, const DecodedPacket &packet,
+                             DecodedField field) noexcept
+{
+    if(!packet.hasField(field)) {
+        std::snprintf(output, capacity, "RF");
+        return;
+    }
+    format_node(output, capacity, packet, field);
+}
+
+void format_capture_time(char *output, std::size_t capacity, std::uint64_t timestamp_us) noexcept
+{
+    const std::uint64_t seconds = timestamp_us / 1000000ULL;
+    const std::uint64_t tenths = (timestamp_us / 100000ULL) % 10ULL;
+    std::snprintf(output, capacity, "%02llu:%02llu.%llu",
+                  static_cast<unsigned long long>((seconds / 60ULL) % 100ULL),
+                  static_cast<unsigned long long>(seconds % 60ULL),
+                  static_cast<unsigned long long>(tenths));
+}
+
+struct LiveNodeSummary {
+    ProtocolId protocol = ProtocolId::Unknown;
+    std::uint32_t id = 0;
+    std::uint64_t last_seen_us = 0;
+    std::int32_t snr_sum_x10 = 0;
+    std::int16_t latest_snr_x10 = 0;
+    std::int16_t latest_rssi_x10 = 0;
+    std::uint16_t frames = 0;
+    std::uint16_t crc_errors = 0;
+    std::uint8_t hops = 0;
+    bool has_position = false;
+    double latitude_degrees = 0.0;
+    double longitude_degrees = 0.0;
+    /// How this node reached us. A node we have heard on our own radio is a
+    /// neighbour; one that has only ever arrived through the internet bridge
+    /// is somebody else's neighbour, and saying so is the difference between
+    /// an instrument and a rumour.
+    bool heard_on_radio = false;
+    bool heard_via_net = false;
+    // What the peer reported about itself on port 67. Absent until it sends
+    // telemetry; a node that never does keeps showing "--" rather than zero.
+    bool has_battery_level = false;
+    std::uint8_t battery_level = 0;
+    bool has_voltage = false;
+    float voltage = 0.0F;
+    bool has_channel_utilization = false;
+    float channel_utilization = 0.0F;
+    bool has_temperature = false;
+    float temperature_c = 0.0F;
+    char label[9]{};
+};
+
+/// A frame is evidence of a *peer* only if we did not send it. The device
+/// beacons its own position and NodeInfo, and those frames are ingested like
+/// any other, so without this every device lists itself as a node and draws a
+/// second dot on top of YOU.
+bool frameIsFromAnotherNode(const FrameRecord &record) noexcept
+{
+    if(record.raw.rf.direction == FrameDirection::Transmit) return false;
+    if(record.decoded.source == localMeshtasticNodeNum()) return false;
+    return true;
+}
+
+std::size_t collect_live_nodes(std::array<LiveNodeSummary, 8> &summaries) noexcept
+{
+    std::size_t count = 0;
+    const auto &store = capture_runtime.frames();
+
+    // Preserve the newest-node policy while allowing the selected identities
+    // to be replayed chronologically below. CRC-invalid records never create
+    // an identity.
+    for(std::size_t offset = 0; offset < store.size(); ++offset) {
+        const FrameRecord *record = store.newest(offset);
+        if(record == nullptr || !contributesToNodeSummary(*record)) continue;
+        if(!frameIsFromAnotherNode(*record)) continue;
+
+        std::size_t index = 0;
+        for(; index < count; ++index) {
+            if(summaries[index].protocol == record->decoded.protocol &&
+               summaries[index].id == record->decoded.source) break;
+        }
+        if(index == count) {
+            if(count == summaries.size()) continue;
+            summaries[index].protocol = record->decoded.protocol;
+            summaries[index].id = record->decoded.source;
+            ++count;
+        }
+    }
+
+    for(std::size_t offset = 0; offset < store.size(); ++offset) {
+        const FrameRecord *record = store.at(offset);
+        if(record == nullptr) continue;
+
+        std::size_t index = 0;
+        for(; index < count; ++index) {
+            if(summaries[index].protocol == record->decoded.protocol &&
+               summaries[index].id == record->decoded.source) break;
+        }
+        if(index == count) continue;
+
+        LiveNodeSummary &summary = summaries[index];
+        if(contributesToNodeSummary(*record) && frameIsFromAnotherNode(*record)) {
+            summary.last_seen_us = record->raw.rf.timestamp_us;
+            if (record->raw.rf.origin == FrameOrigin::Net) {
+                summary.heard_via_net = true;
+            } else {
+                summary.heard_on_radio = true;
+            }
+            // A net-relayed frame carries no local measurement; writing its
+            // zeros here would turn a neighbour's real signal history into
+            // "+0.0" the moment one bridged frame arrived.
+            if (record->raw.rf.hasField(RfFieldSnr)) {
+                summary.latest_snr_x10 = record->raw.rf.snr_db_x10;
+                summary.snr_sum_x10 += record->raw.rf.snr_db_x10;
+            }
+            if (record->raw.rf.hasField(RfFieldRssi)) {
+                summary.latest_rssi_x10 = record->raw.rf.rssi_dbm_x10;
+            }
+            if (record->decoded.hasField(FieldHopStart) &&
+                record->decoded.hop_start >= record->decoded.hop_limit) {
+                const unsigned hops = record->decoded.hop_start - record->decoded.hop_limit;
+                summary.hops = static_cast<std::uint8_t>(hops > 3U ? 3U : hops);
+            }
+            if(summary.frames != UINT16_MAX) ++summary.frames;
+            {
+                // A neighbour on a channel the operator holds the key for is
+                // still a neighbour: its name, battery and position come from
+                // the same read, whichever key opened the frame.
+                MeshtasticPayload payload{};
+                MeshtasticKeyState node_key{};
+                if (read_frame_payload(*record, payload, node_key)) {
+                    if (payload.has_battery_level) {
+                        summary.battery_level = payload.battery_level;
+                        summary.has_battery_level = true;
+                    }
+                    if (payload.has_voltage) {
+                        summary.voltage = payload.voltage;
+                        summary.has_voltage = true;
+                    }
+                    if (payload.has_channel_utilization) {
+                        summary.channel_utilization = payload.channel_utilization;
+                        summary.has_channel_utilization = true;
+                    }
+                    if (payload.has_temperature) {
+                        summary.temperature_c = payload.temperature_c;
+                        summary.has_temperature = true;
+                    }
+                    if (payload.has_position) {
+                        summary.has_position = true;
+                        summary.latitude_degrees = payload.latitude_degrees;
+                        summary.longitude_degrees = payload.longitude_degrees;
+                    }
+                    if (payload.has_names && payload.short_name[0] != '\0') {
+                        std::snprintf(summary.label, sizeof(summary.label), "%.8s",
+                                      payload.short_name);
+                    }
+                }
+            }
+            if (summary.label[0] == '\0') {
+                std::snprintf(summary.label, sizeof(summary.label), "%08lX",
+                              static_cast<unsigned long>(summary.id));
+            }
+        } else if(contributesToExistingNodeCrcErrors(*record, summary.frames != 0U,
+                                                     summary.protocol, summary.id)) {
+            summary.crc_errors = incrementedNodeCrcErrorCount(summary.crc_errors);
+        }
+    }
+    // The internet's rumours fill whatever slots the radio's own hearings
+    // left free -- never the other way around, and a node the radio heard is
+    // never duplicated by its rumour.
+    for (const NetRumourNode &rumour : net_rumour_nodes) {
+        if (rumour.id == 0U) continue;
+        if (count >= summaries.size()) break;
+        bool known = false;
+        for (std::size_t index = 0; index < count; ++index) {
+            if (summaries[index].id == rumour.id) { known = true; break; }
+        }
+        if (known) continue;
+        LiveNodeSummary &summary = summaries[count++];
+        summary = LiveNodeSummary{};
+        summary.protocol = ProtocolId::Meshtastic;
+        summary.id = rumour.id;
+        summary.heard_via_net = true;
+        summary.has_position = true;
+        summary.latitude_degrees = rumour.latitude_degrees;
+        summary.longitude_degrees = rumour.longitude_degrees;
+        summary.last_seen_us = static_cast<std::uint64_t>(rumour.heard_ms) * 1000ULL;
+        std::snprintf(summary.label, sizeof(summary.label), "%.8s", rumour.label);
+    }
+    return count;
+}
+
+const FrameRecord *find_live_frame(std::uint64_t sequence,
+                                   std::size_t *offset_from_newest = nullptr) noexcept
+{
+    const auto &store = capture_runtime.frames();
+    for(std::size_t offset = 0; offset < store.size(); ++offset) {
+        const FrameRecord *record = store.newest(offset);
+        if(record != nullptr && record->sequence == sequence) {
+            if(offset_from_newest != nullptr) *offset_from_newest = offset;
+            return record;
+        }
+    }
+    return nullptr;
+}
+
+std::size_t resolve_traffic_selection() noexcept
+{
+    const auto &store = capture_runtime.frames();
+    const TrafficFilterSnapshot filtered = trafficFilterSnapshot(store, traffic_filter);
+    if(filtered.matching_frames == 0U) {
+        traffic_selected_sequence = 0;
+        return 0;
+    }
+
+    if(traffic_selected_sequence != 0U) {
+        for(std::size_t offset = 0U; offset < filtered.matching_frames; ++offset) {
+            const FrameRecord *candidate = newestMatchingFrame(store, traffic_filter, offset);
+            if(candidate != nullptr && candidate->sequence == traffic_selected_sequence) {
+                return offset;
+            }
+        }
+    }
+
+    const std::size_t selected_offset = traffic_selected_sequence == 0U
+        ? 0U : filtered.matching_frames - 1U;
+    const FrameRecord *fallback = newestMatchingFrame(store, traffic_filter, selected_offset);
+    traffic_selected_sequence = fallback == nullptr ? 0 : fallback->sequence;
+    return selected_offset;
+}
+
+bool move_traffic_selection(int direction) noexcept
+{
+    const auto &store = capture_runtime.frames();
+    const TrafficFilterSnapshot filtered = trafficFilterSnapshot(store, traffic_filter);
+    if(filtered.matching_frames == 0U) return false;
+
+    std::size_t selected_offset = resolve_traffic_selection();
+    if(direction > 0) {
+        selected_offset = (selected_offset + 1U) % filtered.matching_frames;
+    } else if(direction < 0) {
+        selected_offset = selected_offset == 0U ? filtered.matching_frames - 1U
+                                                 : selected_offset - 1U;
+    } else {
+        return false;
+    }
+    const FrameRecord *selected = newestMatchingFrame(store, traffic_filter, selected_offset);
+    if(selected == nullptr) return false;
+    traffic_selected_sequence = selected->sequence;
+    return true;
+}
+
+bool live_node_matches(const LiveNodeSummary &node, ProtocolId protocol,
+                       std::uint32_t id) noexcept
+{
+    return node.protocol == protocol && node.id == id;
+}
+
+std::size_t resolve_node_selection(const std::array<LiveNodeSummary, 8> &live_nodes,
+                                   std::size_t count) noexcept
+{
+    if(count == 0) {
+        node_selection_valid = false;
+        return 0;
+    }
+    if(node_selection_valid) {
+        for(std::size_t index = 0; index < count; ++index) {
+            if(live_node_matches(live_nodes[index], node_selected_protocol, node_selected_id)) {
+                return index;
+            }
+        }
+    }
+    node_selected_protocol = live_nodes[0].protocol;
+    node_selected_id = live_nodes[0].id;
+    node_selection_valid = true;
+    return 0;
+}
+
+bool move_node_selection(int direction) noexcept
+{
+    std::array<LiveNodeSummary, 8> live_nodes{};
+    const std::size_t count = collect_live_nodes(live_nodes);
+    if(count == 0) return false;
+
+    std::size_t selected_index = resolve_node_selection(live_nodes, count);
+    if(direction > 0) {
+        selected_index = (selected_index + 1) % count;
+    } else if(direction < 0) {
+        selected_index = selected_index == 0 ? count - 1 : selected_index - 1;
+    } else {
+        return false;
+    }
+    node_selected_protocol = live_nodes[selected_index].protocol;
+    node_selected_id = live_nodes[selected_index].id;
+    node_selection_valid = true;
+    if (selected_index < nodes_scroll_offset) nodes_scroll_offset = selected_index;
+    if (selected_index >= nodes_scroll_offset + kNodesVisible) {
+        nodes_scroll_offset = selected_index + 1U - kNodesVisible;
+    }
+    return true;
+}
+
+bool select_current_frame_for_detail() noexcept
+{
+    const auto &store = capture_runtime.frames();
+    if(store.empty()) return false;
+    const FrameRecord *record = newestMatchingFrame(
+        store, traffic_filter, resolve_traffic_selection());
+    if(record == nullptr) return false;
+    packet_detail_sequence = record->sequence;
+    packet_detail_byte_offset = 0U;
+    return true;
+}
+
+bool select_current_node_for_detail() noexcept
+{
+    std::array<LiveNodeSummary, 8> live_nodes{};
+    const std::size_t count = collect_live_nodes(live_nodes);
+    if(count == 0) return false;
+    const LiveNodeSummary &node = live_nodes[resolve_node_selection(live_nodes, count)];
+    node_detail_protocol = node.protocol;
+    node_detail_id = node.id;
+    node_detail_selection_valid = true;
+    return true;
+}
+
+lv_color_t node_age_color(std::uint64_t timestamp_us) noexcept
+{
+    const std::uint64_t now_us = static_cast<std::uint64_t>(esp_timer_get_time());
+    return node_age_color_seconds(
+        now_us > timestamp_us ? (now_us - timestamp_us) / 1000000ULL : 0);
+}
+
+void format_age(char *output, std::size_t capacity, std::uint64_t timestamp_us) noexcept
+{
+    const std::uint64_t now_us = static_cast<std::uint64_t>(esp_timer_get_time());
+    const std::uint64_t age_seconds = now_us > timestamp_us ? (now_us - timestamp_us) / 1000000ULL : 0;
+    if(age_seconds < 60) {
+        std::snprintf(output, capacity, "%lluS", static_cast<unsigned long long>(age_seconds));
+    } else if(age_seconds < 3600) {
+        std::snprintf(output, capacity, "%lluM", static_cast<unsigned long long>(age_seconds / 60ULL));
+    } else {
+        std::snprintf(output, capacity, "%lluH", static_cast<unsigned long long>(age_seconds / 3600ULL));
+    }
+}
+
+void draw_live_node_history(lv_obj_t *parent, const LiveNodeSummary &node, lv_coord_t x,
+                            lv_coord_t y, lv_coord_t width, lv_coord_t height,
+                            bool use_rssi = false,
+                            lv_color_t color = theme::lime()) noexcept
+{
+    int values[64]{};
+    std::size_t sample_count = 0;
+    const auto &store = capture_runtime.frames();
+    for(std::size_t index = 0; index < store.size() && sample_count < 64U; ++index) {
+        const FrameRecord *record = store.at(index);
+        if(record != nullptr && record->decoded.hasField(FieldSource) &&
+           record->decoded.protocol == node.protocol && record->decoded.source == node.id) {
+            values[sample_count++] = use_rssi ? record->raw.rf.rssi_dbm_x10
+                                              : record->raw.rf.snr_db_x10;
+        }
+    }
+    if(sample_count == 0) return;
+    const int low = use_rssi ? -1250 : -250;
+    const int high = use_rssi ? -800 : 50;
+    if (width >= 160) {
+        draw_field_plot(parent, use_rssi ? 1 : 0, x, y, width, height, values, sample_count,
+                        low, high, color, theme::text(), !use_rssi);
+        return;
+    }
+    theme::rect(parent, x, y, width, height, lv_color_hex(0x040C0B));
+    if (trace_buffer_index < trace_buffers.size()) {
+        auto &points = trace_buffers[trace_buffer_index++];
+        for (std::size_t index = 0; index < sample_count; ++index) {
+            const int bar = plot_scale(values[index], low, high, height);
+            points[index].x = sample_count == 1U ? 0 : static_cast<lv_coord_t>(
+                (index * static_cast<std::size_t>(width - 1)) / (sample_count - 1U));
+            points[index].y = static_cast<lv_coord_t>(height - 1 - bar);
+        }
+        lv_obj_t *line = lv_line_create(parent);
+        theme::reset(line);
+        lv_line_set_points(line, points.data(), static_cast<std::uint32_t>(sample_count));
+        lv_obj_set_pos(line, x, y);
+        lv_obj_set_size(line, width, height);
+        lv_obj_set_style_line_color(line, color, 0);
+        lv_obj_set_style_line_width(line, 2, 0);
+    }
+}
+
+#endif
+
+const char *spectrum_scan_mode_label() noexcept
+{
+    return spectrum_scan_mode == SpectrumScanMode::FastNarrow ? "FAST NARROW" : "DEEP BAND";
+}
+
+bool apply_spectrum_scan_mode(SpectrumScanMode next) noexcept
+{
+#if defined(LILYSHARK_DEVICE)
+    if (radio_service.spectrumStatus().active()) return false;
+#else
+    if (simulator_spectrum_scanning) return false;
+#endif
+    if (next == spectrum_scan_mode) return false;
+    spectrum_scan_mode = next;
+#if defined(LILYSHARK_DEVICE)
+    radio_service.clearSpectrumResult();
+#else
+    simulator_spectrum_partial_points = 0U;
+    simulator_spectrum_cancelled = false;
+    simulator_spectrum_started_ms = simulator_live_telemetry.elapsedMilliseconds();
+#endif
+    return true;
+}
+
+bool apply_map_layer(bool satellite, bool chart) noexcept
+{
+    if (chart) {
+        if (map_chart) return false;
+        map_chart = true;
+        return true;
+    }
+    if (map_satellite == satellite && !map_chart) return false;
+    map_satellite = satellite;
+    map_chart = false;
+    return true;
+}
+
+/// SAT -> ROADS -> GRID -> SAT. The chip shows where you are in that cycle.
+bool cycle_map_layer() noexcept
+{
+    if (map_chart) return apply_map_layer(true, false);
+    if (map_satellite) return apply_map_layer(false, false);
+    return apply_map_layer(false, true);
+}
+
+bool apply_timeline_filter(std::size_t next) noexcept
+{
+    next %= 5U;
+    if (next == timeline_filter_selection) return false;
+    timeline_filter_selection = next;
+    return true;
+}
+
+void draw_axis_chip(lv_obj_t *parent, lv_coord_t x, lv_coord_t y, const char *text,
+                    lv_color_t ink) noexcept
+{
+    const lv_coord_t w = static_cast<lv_coord_t>(std::strlen(text) * 6 + 4);
+    theme::rect(parent, x, y, w, 10, lv_color_hex(0x000000));
+    put_label(parent, text, x + 2, y + 1, ink, &font_pixel_6x8);
+}
+
+void draw_airtime_axis_chips(lv_obj_t *parent, std::uint32_t maximum_airtime_us) noexcept
+{
+    draw_axis_chip(parent, 10, 65, "0%", theme::text_muted());
+    draw_axis_chip(parent, 148, 65, "50%", theme::text());
+    draw_axis_chip(parent, 282, 65, "100%", theme::text());
+    char scale[12]{};
+    if (maximum_airtime_us >= 1000U) {
+        std::snprintf(scale, sizeof(scale), "%luMS",
+                      static_cast<unsigned long>((maximum_airtime_us + 500U) / 1000U));
+    } else {
+        std::snprintf(scale, sizeof(scale), "%luUS",
+                      static_cast<unsigned long>(maximum_airtime_us));
+    }
+    draw_axis_chip(parent, 10, 117, scale, theme::lime());
+    draw_axis_chip(parent, 10, 155, "0", theme::text());
+    draw_axis_chip(parent, 44, 155, "OLD", theme::text_muted());
+    draw_axis_chip(parent, 288, 155, "NEW", theme::pink());
+}
+
+void draw_home_rx_axis_chips(lv_obj_t *parent) noexcept
+{
+    draw_axis_chip(parent, 284, 97, "-70", theme::text());
+    draw_axis_chip(parent, 278, 123, "-130", theme::text_muted());
+    draw_axis_chip(parent, 30, 123, "OLD", theme::text_muted());
+    draw_axis_chip(parent, 56, 123, "NEW", theme::pink());
+}
+
+void draw_node_detail_axis_chips(lv_obj_t *parent) noexcept
+{
+    draw_axis_chip(parent, 294, 99, "+5", theme::lime());
+    draw_axis_chip(parent, 288, 133, "-25", theme::text());
+    draw_axis_chip(parent, 288, 157, "-80", theme::cyan());
+    draw_axis_chip(parent, 282, 189, "-125", theme::text_muted());
+}
+
+/// The strongest thing ever seen at each frequency of one band, kept across
+/// sweeps.
+///
+/// A single sweep is a snapshot a few hundred milliseconds wide. A neighbour
+/// who keys up between two of them leaves no mark on either, so the screen can
+/// show a clean band all evening while the channel is in fact contested.
+/// Holding the maximum per frequency is the one thing a spectrum display does
+/// that a still picture cannot, and this deck was not doing it.
+struct SpectrumPeakHold {
+    // Bin indices, in which a LOWER index is a STRONGER signal. The sentinel
+    // is one past the last real bin: "nothing has been heard here yet", which
+    // is a different fact from bin 32, a real reading of -139 dBm or below.
+    static constexpr std::uint8_t kUnheard = static_cast<std::uint8_t>(kSpectrumPowerBinCount);
+
+    std::uint32_t start_frequency_hz = 0;
+    std::uint32_t end_frequency_hz = 0;
+    std::uint16_t point_count = 0;
+    // Indexed by sweep point, so a held mark stays over the frequency it was
+    // measured at without a second frequency convention to drift out of step
+    // with the one the sweep result already carries.
+    std::array<std::uint8_t, kMaxSpectrumSweepPoints> strongest_bin{};
+
+    SpectrumPeakHold() noexcept { strongest_bin.fill(kUnheard); }
+};
+
+/// The live peak-hold trace. One band at a time: retuning restarts it, because
+/// marks from the old plan would sit at frequencies nobody scanned.
+SpectrumPeakHold spectrum_peak_hold{};
+
+/// One power bin is 4 dB wide. A frequency counts as carrying signal only when
+/// something at it landed at least this far above a noise floor -- either its
+/// own modal bin or the band's. Testing against the point's own floor alone
+/// misses a carrier steady enough to fill its whole histogram; testing against
+/// the band floor alone misses a weak signal where the floor is uneven.
+constexpr std::uint8_t kSpectrumSignalMarginBins = 2;
+
+/// Tenths of a dBm to whole dBm. These readings are negative and C++ division
+/// truncates toward zero, which would report every fractional floor a decibel
+/// hotter than it measured.
+int spectrum_whole_dbm(std::int16_t dbm_x10) noexcept
+{
+    return static_cast<int>((dbm_x10 - (dbm_x10 < 0 ? 5 : -5)) / 10);
+}
+
+/// Traces over the density heatmap: the strongest return at each frequency,
+/// the noise floor under it, and the peak hold above it.
+///
+/// The sweep already carries a full 33-bin power histogram per frequency, and
+/// the heatmap renders all of it -- but density alone does not answer the two
+/// questions an operator actually has, which are "how strong is the strongest
+/// thing here" and "how far above the floor is it". summarizeSpectrumBins
+/// computes both per point and the display was throwing them away.
+struct SpectrumTraceStats {
+    // At least one scanned frequency reported samples. False with points
+    // collected means the scanner ran and returned empty histograms, which is
+    // a fault report, not a quiet band.
+    bool measured = false;
+    // At least one of those frequencies rose above the noise floor. False is
+    // the honest "swept, heard nothing" -- not the same as never swept.
+    bool heard_signal = false;
+    std::uint16_t measured_points = 0;
+    std::int16_t peak_dbm_x10 = 0;
+    std::uint32_t peak_hz = 0;
+    std::int16_t floor_dbm_x10 = 0;
+    std::uint32_t occupied_permille = 0;
+    // The loudest level the hold has ever carried on this band. Where it was
+    // heard is the amber trace's own position on the chart, which is why no
+    // frequency is carried here.
+    bool hold_valid = false;
+    std::int16_t hold_dbm_x10 = 0;
+};
+
+SpectrumTraceStats draw_spectrum_traces(lv_obj_t *canvas, const SpectrumSweepResult &result,
+                                        std::uint16_t planned_point_count, lv_coord_t width,
+                                        lv_coord_t height, SpectrumPeakHold &hold) noexcept
+{
+    SpectrumTraceStats stats{};
+    if (canvas == nullptr || result.point_count == 0U || planned_point_count == 0U) return stats;
+    const std::size_t measured_points = result.point_count < planned_point_count
+        ? result.point_count : planned_point_count;
+
+    // Pass one: the band's own noise floor, from the frequencies actually
+    // scanned. Accumulating this over pixel columns instead would weight the
+    // points that happen to be drawn twice as wide.
+    std::int32_t floor_sum_x10 = 0;
+    std::int32_t floor_bin_sum = 0;
+    std::uint32_t floor_terms = 0;
+    std::uint64_t above_floor = 0;
+    std::uint64_t total = 0;
+    for (std::size_t point = 0; point < measured_points; ++point) {
+        const SpectrumBinSummary summary = summarizeSpectrumBins(result.points[point].counts);
+        if (!summary.has_samples) continue;
+        total += summary.total_samples;
+        // Stronger than the measured floor, not merely out of the catch-all
+        // bin. Bin 0 is -11 dBm and bin 32 is the -139 floor, so a stronger
+        // signal is a *lower* index than the modal one. Counting anything
+        // outside bin 32 called a band with any noise floor at all 100% busy.
+        for (std::size_t bin = 0; bin < summary.modal_bin; ++bin) {
+            above_floor += result.points[point].counts[bin];
+        }
+        floor_sum_x10 += spectrumBinDbmX10(summary.modal_bin);
+        floor_bin_sum += summary.modal_bin;
+        ++floor_terms;
+    }
+    if (floor_terms == 0U) return stats;
+    stats.measured = true;
+    stats.measured_points = static_cast<std::uint16_t>(floor_terms);
+    stats.floor_dbm_x10 = static_cast<std::int16_t>(floor_sum_x10 /
+                                                    static_cast<std::int32_t>(floor_terms));
+    stats.occupied_permille = total == 0U ? 0U :
+        static_cast<std::uint32_t>((above_floor * 1000ULL) / total);
+    const std::int32_t band_floor_bin = floor_bin_sum / static_cast<std::int32_t>(floor_terms);
+
+    // A retune is not more of the same measurement.
+    const std::uint16_t hold_points = planned_point_count > kMaxSpectrumSweepPoints
+        ? static_cast<std::uint16_t>(kMaxSpectrumSweepPoints) : planned_point_count;
+    if (hold.start_frequency_hz != result.request.start_frequency_hz ||
+        hold.end_frequency_hz != result.request.end_frequency_hz ||
+        hold.point_count != hold_points) {
+        hold = SpectrumPeakHold{};
+        hold.start_frequency_hz = result.request.start_frequency_hz;
+        hold.end_frequency_hz = result.request.end_frequency_hz;
+        hold.point_count = hold_points;
+    }
+
+    // Pass two: which frequencies carry signal, what the loudest of them is,
+    // and what the hold has ever seen. Folding the same finished sweep in
+    // again is harmless because a maximum is idempotent, which matters because
+    // the screen redraws far more often than the radio finishes a pass.
+    std::int16_t best_dbm_x10 = 0;
+    for (std::size_t point = 0; point < measured_points; ++point) {
+        const SpectrumBinSummary summary = summarizeSpectrumBins(result.points[point].counts);
+        if (!summary.has_above_floor_samples) continue;
+        const std::int32_t strongest = summary.strongest_nonzero_bin;
+        if (strongest + kSpectrumSignalMarginBins > summary.modal_bin &&
+            strongest + kSpectrumSignalMarginBins > band_floor_bin) {
+            continue;
+        }
+        const std::int16_t dbm_x10 = spectrumBinDbmX10(summary.strongest_nonzero_bin);
+        if (!stats.heard_signal || dbm_x10 > best_dbm_x10) {
+            best_dbm_x10 = dbm_x10;
+            stats.peak_hz = result.points[point].frequency_hz;
+        }
+        stats.heard_signal = true;
+        if (summary.strongest_nonzero_bin < hold.strongest_bin[point]) {
+            hold.strongest_bin[point] = summary.strongest_nonzero_bin;
+        }
+    }
+    stats.peak_dbm_x10 = stats.heard_signal ? best_dbm_x10 : stats.floor_dbm_x10;
+    for (std::size_t point = 0; point < hold.point_count; ++point) {
+        if (hold.strongest_bin[point] >= SpectrumPeakHold::kUnheard) continue;
+        const std::int16_t dbm_x10 = spectrumBinDbmX10(hold.strongest_bin[point]);
+        if (!stats.hold_valid || dbm_x10 > stats.hold_dbm_x10) {
+            stats.hold_dbm_x10 = dbm_x10;
+            stats.hold_valid = true;
+        }
+    }
+
+    // A bin index maps to a row the same way the heatmap maps it, so the
+    // trace lands on the band it describes rather than beside it.
+    const auto row_for_bin = [height](std::size_t bin) noexcept {
+        lv_coord_t row = static_cast<lv_coord_t>(bin * static_cast<std::size_t>(height) /
+                                                 kSpectrumPowerBinCount);
+        if (row < 0) row = 0;
+        if (row >= height) row = static_cast<lv_coord_t>(height - 1);
+        return row;
+    };
+    // Joined to the previous column, so a trace crossing several rows in one
+    // step reads as a line rather than a dotted stack.
+    const auto vertical = [canvas, height](lv_coord_t column, lv_coord_t from,
+                                           lv_coord_t to, lv_color_t ink) noexcept {
+        lv_coord_t lo = from < to ? from : to;
+        lv_coord_t hi = from < to ? to : from;
+        if (lo < 0) lo = 0;
+        if (hi >= height) hi = static_cast<lv_coord_t>(height - 1);
+        for (lv_coord_t row = lo; row <= hi; ++row) {
+            lv_canvas_set_px(canvas, column, row, ink, LV_OPA_COVER);
+        }
+    };
+
+    // Pass three: the drawing. The hold is drawn only where it stands above
+    // what is arriving right now. Drawn everywhere it would either bury the
+    // live trace under history or, where the two agree, be buried by it --
+    // either way showing nothing. A floating amber mark over the white trace
+    // is the whole message: something louder than this was here.
+    lv_coord_t previous_hold_y = -1;
+    lv_coord_t previous_peak_y = -1;
+    lv_coord_t previous_floor_y = -1;
+    for (lv_coord_t px = 0; px < width; ++px) {
+        const std::size_t point = static_cast<std::size_t>(px) * planned_point_count /
+                                  static_cast<std::size_t>(width);
+        if (point >= measured_points) continue;
+        const SpectrumBinSummary summary = summarizeSpectrumBins(result.points[point].counts);
+        if (!summary.has_samples) {
+            previous_peak_y = -1;
+            previous_floor_y = -1;
+            previous_hold_y = -1;
+            continue;
+        }
+        const lv_coord_t peak_y = row_for_bin(summary.strongest_nonzero_bin);
+        const lv_coord_t floor_y = row_for_bin(summary.modal_bin);
+        if (summary.has_above_floor_samples) {
+            vertical(px, previous_peak_y < 0 ? peak_y : previous_peak_y, peak_y, theme::text());
+            previous_peak_y = peak_y;
+        } else {
+            previous_peak_y = -1;
+        }
+        vertical(px, previous_floor_y < 0 ? floor_y : previous_floor_y, floor_y, theme::cyan());
+        previous_floor_y = floor_y;
+
+        const std::uint8_t held = point < hold.point_count ? hold.strongest_bin[point]
+                                                           : SpectrumPeakHold::kUnheard;
+        if (held < summary.strongest_nonzero_bin) {
+            const lv_coord_t hold_y = row_for_bin(held);
+            vertical(px, previous_hold_y < 0 ? hold_y : previous_hold_y, hold_y, theme::amber());
+            previous_hold_y = hold_y;
+        } else {
+            previous_hold_y = -1;
+        }
+    }
+    return stats;
+}
+
+/// Every frequency column the sweep has not reached, marked as unmeasured.
+///
+/// The heatmap's own empty colour is what a scanned frequency with no returns
+/// looks like, so leaving the unscanned part of the band in it drew a
+/// measurement of silence over ground nobody had listened to. A diagonal hatch
+/// in the grid ink cannot be mistaken for a reading.
+void hatch_unswept_spectrum(lv_obj_t *canvas, lv_coord_t from_column, lv_coord_t end_column,
+                            lv_coord_t height) noexcept
+{
+    if (canvas == nullptr) return;
+    for (lv_coord_t px = from_column < 0 ? 0 : from_column; px < end_column; ++px) {
+        for (lv_coord_t py = (px % 8); py < height; py += 8) {
+            lv_canvas_set_px(canvas, px, py, theme::grid(), LV_OPA_COVER);
+        }
+    }
+}
+
+/// What is loudest and where, in a sentence, with no arithmetic left for the
+/// operator. Shared by the deck and the desktop preview so the two cannot
+/// describe the same band differently.
+void draw_spectrum_loudest_line(lv_obj_t *parent, const SpectrumTraceStats &traces,
+                                lv_coord_t y, bool partial) noexcept
+{
+    char line[72]{};
+    if (!traces.measured) {
+        put_label(parent, "SWEPT, BUT THE SCANNER RETURNED NO SAMPLES", 16, y,
+                  theme::fault(), &font_pixel_6x8);
+        return;
+    }
+    if (!traces.heard_signal) {
+        std::snprintf(line, sizeof(line), "SWEPT %u BINS - NOTHING ABOVE THE %d DBM FLOOR",
+                      static_cast<unsigned>(traces.measured_points),
+                      spectrum_whole_dbm(traces.floor_dbm_x10));
+        put_label(parent, line, 16, y, theme::cyan(), &font_pixel_6x8);
+        return;
+    }
+    if (partial) {
+        std::snprintf(line, sizeof(line), "PARTIAL: LOUDEST %.3f MHZ  %d DBM",
+                      static_cast<double>(traces.peak_hz) / 1000000.0,
+                      spectrum_whole_dbm(traces.peak_dbm_x10));
+    } else {
+        std::snprintf(line, sizeof(line), "LOUDEST %.3f MHZ  %d DBM  %d DB OVER FLOOR",
+                      static_cast<double>(traces.peak_hz) / 1000000.0,
+                      spectrum_whole_dbm(traces.peak_dbm_x10),
+                      spectrum_whole_dbm(static_cast<std::int16_t>(traces.peak_dbm_x10 -
+                                                                   traces.floor_dbm_x10)));
+    }
+    put_label(parent, line, 16, y, theme::text(), &font_pixel_6x8);
+}
+
+/// The supporting numbers, each in the colour of the trace it belongs to.
+void draw_spectrum_floor_line(lv_obj_t *parent, const SpectrumTraceStats &traces,
+                              lv_coord_t y) noexcept
+{
+    if (!traces.measured) return;
+    char line[48]{};
+    std::snprintf(line, sizeof(line), "FLOOR %d DBM  IN USE %lu.%lu%%",
+                  spectrum_whole_dbm(traces.floor_dbm_x10),
+                  static_cast<unsigned long>(traces.occupied_permille / 10U),
+                  static_cast<unsigned long>(traces.occupied_permille % 10U));
+    put_label(parent, line, 16, y, theme::cyan(), &font_pixel_6x8);
+    if (!traces.hold_valid) return;
+    std::snprintf(line, sizeof(line), "HOLD %d DBM", spectrum_whole_dbm(traces.hold_dbm_x10));
+    put_label(parent, line, 196, y, theme::amber(), &font_pixel_6x8);
+}
+
+/// Where the radio is actually configured to talk, marked on the sweep. The
+/// question a spectral scan is run to answer is almost always "is my channel
+/// clear", and that needs the channel drawn on the same axis as the noise.
+void draw_spectrum_channel_marker(lv_obj_t *parent, lv_coord_t x, lv_coord_t y,
+                                  lv_coord_t width, lv_coord_t height,
+                                  std::uint32_t start_hz, std::uint32_t end_hz,
+                                  std::uint32_t center_hz, std::uint32_t bandwidth_hz) noexcept
+{
+    if (end_hz <= start_hz || center_hz < start_hz || center_hz > end_hz) return;
+    const std::uint32_t span_hz = end_hz - start_hz;
+    const auto column = [&](std::uint32_t hz) noexcept {
+        if (hz <= start_hz) return x;
+        if (hz >= end_hz) return static_cast<lv_coord_t>(x + width - 1);
+        return static_cast<lv_coord_t>(
+            x + static_cast<lv_coord_t>((static_cast<std::uint64_t>(hz - start_hz) *
+                                         static_cast<std::uint64_t>(width)) / span_hz));
+    };
+    const std::uint32_t half = bandwidth_hz / 2U;
+    const lv_coord_t left = column(center_hz > half ? center_hz - half : start_hz);
+    const lv_coord_t right = column(center_hz + half);
+    theme::rect(parent, left, y, 1, height, theme::pink());
+    theme::rect(parent, right, y, 1, height, theme::pink());
+    const lv_coord_t label_x = left + 2 > x + width - 24 ? x + width - 24 : left + 2;
+    draw_axis_chip(parent, label_x, y + 1, "YOU", theme::pink());
+}
+
+void draw_spectrum_axes(lv_obj_t *parent, lv_coord_t x, lv_coord_t y, lv_coord_t width,
+                        lv_coord_t height, std::uint32_t start_hz,
+                        std::uint32_t end_hz) noexcept
+{
+    const auto chip = [parent](lv_coord_t lx, lv_coord_t ly, const char *text,
+                               lv_color_t ink) {
+        draw_axis_chip(parent, lx, ly, text, ink);
+    };
+    chip(x + 2, y + 1, "-11", theme::text());
+    chip(x + 2, y + height - 11, "-139", theme::text());
+    char lo[12]{};
+    char hi[16]{};
+    std::snprintf(lo, sizeof(lo), "%.3f", static_cast<double>(start_hz) / 1000000.0);
+    std::snprintf(hi, sizeof(hi), "%.3f", static_cast<double>(end_hz) / 1000000.0);
+    chip(x + 36, y + height - 11, lo, theme::text());
+    const lv_coord_t hi_w = static_cast<lv_coord_t>(std::strlen(hi) * 6 + 4);
+    chip(x + width - hi_w - 2, y + height - 11, hi, theme::text());
+}
+
+SpectrumSweepRequest spectrum_request_for_profile(const RadioProfile &profile,
+                                                   SpectrumScanMode mode) noexcept
+{
+    SpectrumSweepRequest request{};
+    if(mode == SpectrumScanMode::FastNarrow) {
+        request.samples_per_frequency = 64U;
+        std::uint32_t step_hz = profile.bandwidth_hz / 4U;
+        if(step_hz < 25000U) step_hz = 25000U;
+        const std::uint32_t radius_hz = step_hz * 5U;
+        request.start_frequency_hz = profile.center_frequency_hz > radius_hz
+            ? profile.center_frequency_hz - radius_hz : profile.center_frequency_hz;
+        request.end_frequency_hz = profile.center_frequency_hz + radius_hz;
+        if(request.end_frequency_hz > 960000000U) request.end_frequency_hz = 960000000U;
+        request.step_hz = step_hz;
+        return request;
+    }
+    request.samples_per_frequency = 512;
+    if(profile.center_frequency_hz >= 902000000U && profile.center_frequency_hz <= 928000000U) {
+        request.start_frequency_hz = 902000000U;
+        request.end_frequency_hz = 928000000U;
+        request.step_hz = 200000U;
+    } else if(profile.center_frequency_hz >= 863000000U && profile.center_frequency_hz <= 870000000U) {
+        request.start_frequency_hz = 863000000U;
+        request.end_frequency_hz = 870000000U;
+        request.step_hz = 100000U;
+    } else {
+        constexpr std::uint32_t radius_hz = 3000000U;
+        request.start_frequency_hz = profile.center_frequency_hz > radius_hz
+            ? profile.center_frequency_hz - radius_hz : profile.center_frequency_hz;
+        request.end_frequency_hz = profile.center_frequency_hz < 957000000U
+            ? profile.center_frequency_hz + radius_hz : 960000000U;
+        request.step_hz = 100000U;
+    }
+    return request;
+}
+
+std::uint16_t spectrum_request_point_count(const SpectrumSweepRequest &request) noexcept
+{
+    if(request.step_hz == 0U || request.end_frequency_hz < request.start_frequency_hz) return 0U;
+    const std::uint32_t points =
+        ((request.end_frequency_hz - request.start_frequency_hz) / request.step_hz) + 1U;
+    return static_cast<std::uint16_t>(points > 160U ? 160U : points);
+}
+
+#if !defined(LILYSHARK_DEVICE)
+SpectrumSweepRequest simulator_spectrum_request() noexcept
+{
+    const std::size_t count = builtinProfileCount();
+    if(count == 0U) return SpectrumSweepRequest{};
+    const RadioProfile &profile = builtinProfiles()[simulator_active_profile_index % count];
+    return spectrum_request_for_profile(profile, spectrum_scan_mode);
+}
+
+std::uint16_t simulator_spectrum_total_points() noexcept
+{
+    return spectrum_request_point_count(simulator_spectrum_request());
+}
+
+std::uint32_t simulator_spectrum_duration_ms() noexcept
+{
+    return static_cast<std::uint32_t>(simulator_spectrum_total_points()) * 50U;
+}
+
+std::uint32_t simulator_spectrum_metric_frequency_hz(
+    const SpectrumSweepRequest &request, std::uint32_t telemetry_frequency_khz) noexcept
+{
+    // LiveTelemetry supplies a deterministic activity pattern over its canonical
+    // 902-928 MHz canvas. Reproject that relative position into the request the
+    // selected radio profile actually scans so EU and custom profiles never show
+    // fabricated US-band frequencies.
+    constexpr std::uint32_t source_start_khz = 902000U;
+    constexpr std::uint32_t source_span_khz = 26000U;
+    const std::uint32_t bounded_khz = telemetry_frequency_khz < source_start_khz
+        ? source_start_khz
+        : (telemetry_frequency_khz > source_start_khz + source_span_khz
+               ? source_start_khz + source_span_khz : telemetry_frequency_khz);
+    const std::uint64_t request_span = request.end_frequency_hz >= request.start_frequency_hz
+        ? static_cast<std::uint64_t>(request.end_frequency_hz - request.start_frequency_hz) : 0U;
+    return request.start_frequency_hz + static_cast<std::uint32_t>(
+        (request_span * (bounded_khz - source_start_khz)) / source_span_khz);
+}
+#endif
+
+#if defined(LILYSHARK_DEVICE)
+const char *spectrum_failure_label(SpectrumSweepFailure failure) noexcept
+{
+    switch(failure) {
+        case SpectrumSweepFailure::InvalidRequest: return "INVALID REQUEST";
+        case SpectrumSweepFailure::RadioUnavailable: return "RADIO UNAVAILABLE";
+        case SpectrumSweepFailure::StandbyFailed: return "STANDBY";
+        case SpectrumSweepFailure::FskInitializationFailed: return "FSK INIT";
+        case SpectrumSweepFailure::PatchUploadFailed: return "PATCH UPLOAD";
+        case SpectrumSweepFailure::ScanConfigurationFailed: return "SCAN CONFIG";
+        case SpectrumSweepFailure::FrequencySetFailed: return "FREQUENCY";
+        case SpectrumSweepFailure::ScanStartFailed: return "SCAN START";
+        case SpectrumSweepFailure::ScanReadFailed: return "SCAN READ";
+        case SpectrumSweepFailure::Timeout: return "TIMEOUT";
+        case SpectrumSweepFailure::Cancelled: return "CANCELLED";
+        case SpectrumSweepFailure::RestoreFailed: return "RX RESTORE";
+        case SpectrumSweepFailure::None: default: return "UNKNOWN";
+    }
+}
+#endif
+
+void build_protocols(lv_obj_t *parent);
+void build_timeline(lv_obj_t *parent);
+void build_current_screen();
+void remember_primary_screen(Screen screen) noexcept;
+const RadioProfile &shell_active_profile() noexcept;
+const char *home_protocol_tag(ProtocolId protocol) noexcept;
+const char *home_profile_tag(const RadioProfile &profile) noexcept;
+
+void sync_nodes_scroll(std::size_t selected, std::size_t count) noexcept
+{
+    if (count <= kNodesVisible) {
+        nodes_scroll_offset = 0;
+        return;
+    }
+    if (selected < nodes_scroll_offset) nodes_scroll_offset = selected;
+    if (selected >= nodes_scroll_offset + kNodesVisible) {
+        nodes_scroll_offset = selected + 1U - kNodesVisible;
+    }
+    if (nodes_scroll_offset + kNodesVisible > count) {
+        nodes_scroll_offset = count - kNodesVisible;
+    }
+}
+
+void draw_nodes_empty(lv_obj_t *parent) noexcept
+{
+    draw_outline_rect(parent, 8, 70, 304, 88, theme::pink());
+    put_label(parent, "NO NODES HEARD", 16, 86, theme::pink(), &font_pixel_6x8);
+    put_label(parent, "STAY ON THIS PROFILE. NAMES APPEAR AFTER", 16, 108,
+              theme::text_muted(), &font_pixel_6x8);
+    put_label(parent, "A NODE ANNOUNCES OR SENDS A CHAT.", 16, 124,
+              theme::text_muted(), &font_pixel_6x8);
+}
+#if !defined(LILYSHARK_DEVICE)
+void advance_simulator_live_data(std::uint32_t elapsed_ms) noexcept;
+void reset_simulator_demo() noexcept;
+#endif
+
+void draw_radio_headers(lv_obj_t *parent) noexcept
+{
+    put_label(parent, "TIME", kRadioTimeX, kRadioHeadY, theme::pink(), &font_pixel_6x8);
+    put_label(parent, "SRC", kRadioSrcX, kRadioHeadY, theme::pink(), &font_pixel_6x8);
+    put_label(parent, "DST", kRadioDstX, kRadioHeadY, theme::pink(), &font_pixel_6x8);
+    put_label(parent, "PR", kRadioPrX, kRadioHeadY, theme::pink(), &font_pixel_6x8);
+    put_label(parent, "KIND", kRadioKindX, kRadioHeadY, theme::pink(), &font_pixel_6x8);
+    put_label(parent, "H", kRadioHX, kRadioHeadY, theme::pink(), &font_pixel_6x8);
+    put_label(parent, "SNR", kRadioSnrX, kRadioHeadY, theme::pink(), &font_pixel_6x8);
+    theme::rule_line(parent, 6, 35, 308, 1, theme::pink());
+}
+
+void draw_up_down_chips(lv_obj_t *parent, lv_coord_t y, bool up, bool down) noexcept
+{
+    if (up) {
+        draw_outline_rect(parent, 220, y, 26, 12, theme::pink());
+        put_label(parent, "UP", 226, y + 2, theme::pink(), &font_pixel_6x8);
+    }
+    if (down) {
+        draw_outline_rect(parent, 252, y, 36, 12, theme::pink());
+        put_label(parent, "DOWN", 256, y + 2, theme::pink(), &font_pixel_6x8);
+    }
+}
+
+void draw_radio_range_footer(lv_obj_t *parent, std::size_t first, std::size_t visible,
+                             std::size_t count) noexcept
+{
+    if (count <= kRadioVisible) return;
+    char line[24]{};
+    std::snprintf(line, sizeof(line), "%u-%u / %u",
+                  static_cast<unsigned>(first + 1U),
+                  static_cast<unsigned>(first + visible),
+                  static_cast<unsigned>(count));
+    theme::rect(parent, 0, kRadioFooterY, 320, 18, lv_color_hex(0x050808));
+    put_label(parent, line, 8, kRadioFooterY + 5, theme::pink(), &font_pixel_6x8);
+    draw_up_down_chips(parent, kRadioFooterY + 3, first > 0U, first + visible < count);
+}
+
+void draw_radio_listen_card(lv_obj_t *parent, const char *title, lv_color_t title_color,
+                            const RadioProfile &profile, const char *hint) noexcept
+{
+    draw_outline_rect(parent, 8, 40, 304, 148, theme::pink());
+    put_label(parent, title, 16, 48, title_color, &font_pixel_6x8);
+    put_clipped_label(parent, home_profile_tag(profile), 16, 64, 280, theme::text(),
+                      &font_pixel_6x8);
+    char freq[16]{};
+    std::snprintf(freq, sizeof(freq), "%.3f",
+                  static_cast<double>(profile.center_frequency_hz) / 1000000.0);
+    put_label(parent, freq, 16, 78, theme::cyan(), &font_pixel_18x24);
+    put_label(parent, "MHZ", 152, 90, theme::text_muted(), &font_pixel_6x8);
+    char params[48]{};
+    std::snprintf(params, sizeof(params), "BW %uK  SF%u  CR 4/%u  SYNC %04X",
+                  static_cast<unsigned>(profile.bandwidth_hz / 1000U),
+                  profile.spreading_factor, profile.coding_rate_denominator,
+                  profile.sync_word);
+    put_label(parent, params, 16, 110, theme::text(), &font_pixel_6x8);
+    put_label(parent, hint, 16, 164, theme::text_muted(), &font_pixel_6x8);
+}
+
+void draw_radio_tools(lv_obj_t *parent) noexcept
+{
+    theme::rect(parent, 0, kRadioToolY, 320, 20, lv_color_hex(0x050808));
+    const auto chip = [parent](lv_coord_t x, const char *label, bool selected = false) {
+        draw_mode_chip(parent, x, kRadioToolY, kRadioToolW, kRadioToolH, label,
+                       selected, true);
+    };
+    chip(4, "SPECTRUM");
+    chip(66, "SURVEY");
+    chip(128, "AIRTIME");
+    chip(190, "EVENTS");
+    chip(252, "FILTER", traffic_filter.active());
+}
+
+void open_radio_tool(Screen screen) noexcept
+{
+    current_screen = screen;
+    if (screen == Screen::events) {
+        events_scroll_offset = 0U;
+        event_detail_open = false;
+    }
+    field_tab = FieldTab::Radio;
+    app_shell.closeToAnalyzer();
+    remember_primary_screen(current_screen);
+    build_current_screen();
+}
+
+void build_traffic(lv_obj_t * parent)
+{
+#if defined(LILYSHARK_DEVICE)
+    add_status_bar(parent, traffic_filter.active() ? "RADIO *" : "RADIO");
+    constexpr lv_coord_t first_y = kRadioFirstY;
+    constexpr lv_coord_t row_height = kRadioRowH;
+    const auto &store = capture_runtime.frames();
+
+    if(store.empty()) {
+        draw_radio_listen_card(parent,
+                               app_settings.simulate_mode ? "GENERATING SYNTHETIC FRAMES" :
+                                                            "LISTENING FOR FRAMES",
+                               app_settings.simulate_mode ? theme::amber() : theme::lime(),
+                               radio_service.activeProfile(),
+                               "NAMES APPEAR AFTER A PACKET LANDS.");
+        draw_radio_tools(parent);
+        return;
+    }
+
+    const TrafficFilterSnapshot filtered = trafficFilterSnapshot(store, traffic_filter);
+    if(filtered.matching_frames == 0U) {
+        put_centered_label(parent, "NO FRAMES MATCH THIS FILTER", 86,
+                           theme::amber(), &font_pixel_6x8);
+        char summary[64]{};
+        (void)formatTrafficFilterSummary(summary, sizeof(summary), traffic_filter);
+        put_centered_label(parent, summary, 108, theme::text_muted(), &font_mono_10);
+        draw_radio_tools(parent);
+        return;
+    }
+    draw_radio_headers(parent);
+    const std::size_t selected_offset = resolve_traffic_selection();
+    const std::size_t maximum_visible = filtered.matching_frames < kRadioVisible
+        ? filtered.matching_frames : kRadioVisible;
+    const std::size_t first_offset = selected_offset < maximum_visible
+        ? 0 : selected_offset - maximum_visible + 1;
+    const std::size_t visible = (filtered.matching_frames - first_offset) < maximum_visible
+        ? filtered.matching_frames - first_offset : maximum_visible;
+    for(std::size_t index = 0; index < visible; ++index) {
+        const std::size_t offset = first_offset + index;
+        const FrameRecord *record = newestMatchingFrame(store, traffic_filter, offset);
+        if(record == nullptr) continue;
+        const lv_coord_t y = first_y + static_cast<lv_coord_t>(index) * row_height;
+        const bool selected = offset == selected_offset;
+        if(selected) {
+            theme::rect(parent, 0, y - 1, 320, row_height, lv_color_hex(0x0C1A18));
+            theme::rect(parent, 0, y - 1, 3, row_height, theme::pink());
+        }
+
+        const bool malformed = record->decoded.state == DecodeState::Malformed;
+        const lv_color_t row_color = selected ? theme::text() :
+            ((record->raw.rf.crc == CrcStatus::Invalid || malformed)
+                 ? theme::fault() : theme::lime());
+        char time[12]{};
+        char source[12]{};
+        char destination[12]{};
+        char hops[5]{};
+        char snr[10]{};
+        format_capture_time(time, sizeof(time), record->raw.rf.timestamp_us);
+        format_radio_field_node(source, sizeof(source), record->decoded, FieldSource);
+        format_radio_field_node(destination, sizeof(destination), record->decoded, FieldDestination);
+        if(record->decoded.hasField(FieldHopStart) && record->decoded.hasField(FieldHopLimit) &&
+           record->decoded.hop_start >= record->decoded.hop_limit) {
+            std::snprintf(hops, sizeof(hops), "%u", record->decoded.hop_start - record->decoded.hop_limit);
+        } else {
+            std::snprintf(hops, sizeof(hops), "-");
+        }
+        std::snprintf(snr, sizeof(snr), "%+.1f", static_cast<double>(record->raw.rf.snr_db_x10) / 10.0);
+
+        put_label(parent, time, kRadioTimeX, y, row_color, &font_mono_10);
+        if(record->raw.rf.origin == FrameOrigin::Synthetic) {
+            put_label(parent, "S", kRadioSrcX - 8, y,
+                      selected ? theme::text() : theme::pink(), &font_mono_10);
+        }
+        put_clipped_label(parent, source, kRadioSrcX, y, kRadioSrcW, row_color, &font_mono_10);
+        put_clipped_label(parent, destination, kRadioDstX, y, kRadioDstW, row_color,
+                          &font_mono_10);
+        put_label(parent, home_protocol_tag(record->decoded.protocol), kRadioPrX, y,
+                  selected ? theme::pink() : theme::cyan(), &font_mono_10);
+        put_label(parent, packetKindLabel(record->decoded), kRadioKindX, y, row_color,
+                  &font_mono_10);
+        put_label(parent, hops, kRadioHX, y, row_color, &font_mono_10);
+        put_label(parent, snr, kRadioSnrX, y, row_color, &font_mono_10);
+    }
+    draw_radio_range_footer(parent, first_offset, visible, filtered.matching_frames);
+    draw_radio_tools(parent);
+#else
+    add_simulator_live_status_bar(parent, traffic_filter.active() ? "RADIO *" : "RADIO");
+    constexpr lv_coord_t first_y = kRadioFirstY;
+    constexpr lv_coord_t row_height = kRadioRowH;
+    const std::size_t matching_count = simulator_matching_sample_count();
+    if(matching_count == 0U) {
+        draw_radio_listen_card(parent,
+                               traffic_filter.active() ? "NO FRAMES MATCH THIS FILTER" :
+                                                         "LISTENING FOR FRAMES",
+                               traffic_filter.active() ? theme::amber() : theme::lime(),
+                               shell_active_profile(),
+                               traffic_filter.active() ?
+                                   "CLEAR THE FILTER TO SEE EVERY CAPTURED FRAME." :
+                                   "NAMES APPEAR AFTER A PACKET LANDS.");
+        draw_radio_tools(parent);
+        return;
+    }
+    draw_radio_headers(parent);
+    const std::size_t selected_offset = resolve_simulator_traffic_selection();
+    const std::size_t maximum_visible = matching_count < kRadioVisible ? matching_count : kRadioVisible;
+    const std::size_t first_offset = selected_offset < maximum_visible
+        ? 0U : selected_offset - maximum_visible + 1U;
+    const std::size_t visible = (matching_count - first_offset) < maximum_visible
+        ? matching_count - first_offset : maximum_visible;
+    for(std::size_t index = 0U; index < visible; ++index) {
+        const std::size_t offset = first_offset + index;
+        const simulator::TrafficSample *sample = simulator_matching_sample(offset);
+        if(sample == nullptr) continue;
+        const lv_coord_t y = first_y + static_cast<lv_coord_t>(index) * row_height;
+        const bool selected = offset == selected_offset;
+        if(selected) {
+            theme::rect(parent, 0, y - 1, 320, row_height, lv_color_hex(0x0C1A18));
+            theme::rect(parent, 0, y - 1, 3, row_height, theme::pink());
+        }
+
+        const bool malformed =
+            sample->decode_outcome == simulator::SimulatedDecodeOutcome::Malformed;
+        const lv_color_t row_color = selected ? theme::text() :
+            ((!sample->crc_valid || malformed) ? theme::fault() :
+             (sample->protocol == simulator::SimulatedProtocol::Unknown
+                  ? theme::text_muted() : theme::lime()));
+        char time[12]{};
+        char source[12]{};
+        char destination[12]{};
+        char hops[5]{};
+        char snr[10]{};
+        const bool has_decoded_route =
+            sample->source_node != simulator::kNoNode &&
+            sample->decode_outcome != simulator::SimulatedDecodeOutcome::Raw &&
+            sample->decode_outcome != simulator::SimulatedDecodeOutcome::Malformed;
+        format_simulator_clock(time, sizeof(time), sample->timestamp_seconds_of_day);
+        format_radio_endpoint(source, sizeof(source), sample->source_node, has_decoded_route);
+        format_radio_endpoint(destination, sizeof(destination), sample->destination_node,
+                              has_decoded_route);
+        if(has_decoded_route) {
+            std::snprintf(hops, sizeof(hops), "%u", static_cast<unsigned>(sample->hops));
+        } else {
+            std::snprintf(hops, sizeof(hops), "-");
+        }
+        std::snprintf(snr, sizeof(snr), "%+.1f",
+                      static_cast<double>(sample->snr_db_x10) / 10.0);
+        put_label(parent, time, kRadioTimeX, y, row_color, &font_mono_10);
+        put_clipped_label(parent, source, kRadioSrcX, y, kRadioSrcW, row_color, &font_mono_10);
+        put_clipped_label(parent, destination, kRadioDstX, y, kRadioDstW, row_color,
+                          &font_mono_10);
+        const char *pr = simulator_protocol_label(sample->protocol);
+        if (std::strcmp(pr, "UNKNOWN") == 0) pr = "RF";
+        put_label(parent, pr, kRadioPrX, y,
+                  selected ? theme::pink() : theme::cyan(), &font_mono_10);
+        put_label(parent, simulator_packet_kind_label(*sample), kRadioKindX, y,
+                  row_color, &font_mono_10);
+        put_label(parent, hops, kRadioHX, y, row_color, &font_mono_10);
+        put_label(parent, snr, kRadioSnrX, y, row_color, &font_mono_10);
+    }
+    draw_radio_range_footer(parent, first_offset, visible, matching_count);
+    draw_radio_tools(parent);
+#endif
+}
+
+void build_traffic_filter(lv_obj_t *parent)
+{
+#if defined(LILYSHARK_DEVICE)
+    add_status_bar(parent, "FILTER");
+    const TrafficFilterSnapshot snapshot = trafficFilterSnapshot(
+        capture_runtime.frames(), traffic_filter);
+    const std::size_t retained = snapshot.retained_frames;
+    const std::size_t matching = snapshot.matching_frames;
+#else
+    add_simulator_live_status_bar(parent, "FILTER");
+    const std::size_t retained = simulator_live_telemetry.traffic().size;
+    const std::size_t matching = simulator_matching_sample_count();
+#endif
+    char line[40]{};
+    std::snprintf(line, sizeof(line), "MATCH  %u / %u",
+                  static_cast<unsigned>(matching), static_cast<unsigned>(retained));
+    put_label(parent, line, 8, 28,
+              matching == 0U ? theme::amber() : theme::lime(), &font_pixel_6x8);
+    put_label(parent, "CAPTURE FILES STAY COMPLETE.", 8, 40,
+              theme::text_muted(), &font_pixel_6x8);
+
+    struct FilterRow { const char *label; const char *value; };
+    const std::array<FilterRow, 3> rows = {{
+        {"PROTOCOL", trafficProtocolPredicateLabel(traffic_filter.protocol)},
+        {"DECODE", trafficDecodePredicateLabel(traffic_filter.decode)},
+        {"CRC", trafficCrcPredicateLabel(traffic_filter.crc)},
+    }};
+    for (std::size_t index = 0U; index < rows.size(); ++index) {
+        const lv_coord_t y = kFiltFirstY + static_cast<lv_coord_t>(index) * kFiltRowH;
+        const bool selected = traffic_filter_selection == index;
+        if (selected) {
+            theme::rect(parent, 0, y, 320, kFiltRowH, lv_color_hex(0x0C1A18));
+            theme::rect(parent, 0, y, 3, kFiltRowH, theme::pink());
+        }
+        put_label(parent, rows[index].label, 10, y + 8,
+                  selected ? theme::pink() : theme::text(), &font_pixel_6x8);
+        lv_obj_t *value = theme::label(parent, rows[index].value,
+            selected ? theme::lime() : theme::text_muted(), &font_mono_10);
+        lv_obj_align_to(value, parent, LV_ALIGN_TOP_RIGHT, -8, y + 8);
+        theme::rule_line(parent, 6, y + kFiltRowH - 1, 308, 1, theme::grid());
+    }
+    theme::rect(parent, 0, kToolStripY, 320, 20, lv_color_hex(0x050808));
+    draw_outline_rect(parent, 8, kToolStripY, kEventBackW, kEventBackH, theme::pink());
+    put_label(parent, "BACK", 12, kToolStripY + 5, theme::pink(), &font_pixel_6x8);
+    put_label(parent, traffic_filter.active() ? "ACTIVE" : "ALL",
+              72, kToolStripY + 6,
+              traffic_filter.active() ? theme::pink() : theme::text_muted(),
+              &font_pixel_6x8);
+    put_label(parent, "L / R", 148, kToolStripY + 6, theme::text_muted(),
+              &font_pixel_6x8);
+    draw_outline_rect(parent, kToolChipX, kToolStripY, kToolChipW, kToolChipH, theme::pink());
+    put_label(parent, "CLEAR", kToolChipX + 17, kToolStripY + 5, theme::pink(),
+              &font_pixel_6x8);
+}
+
+void draw_nodes_range_footer(lv_obj_t *parent, std::size_t first, std::size_t visible,
+                             std::size_t count) noexcept
+{
+    if (count <= kNodesVisible) return;
+    char line[24]{};
+    std::snprintf(line, sizeof(line), "%u-%u / %u",
+                  static_cast<unsigned>(first + 1U),
+                  static_cast<unsigned>(first + visible),
+                  static_cast<unsigned>(count));
+    theme::rect(parent, 0, kNodesFooterY, 320, 20, lv_color_hex(0x050808));
+    put_label(parent, line, 8, kNodesFooterY + 6, theme::pink(), &font_pixel_6x8);
+    draw_up_down_chips(parent, kNodesFooterY + 4, first > 0U, first + visible < count);
+}
+
+/// The local device, pinned above the peers. It is deliberately not part of
+/// the selectable list — you cannot message yourself, and a self entry mixed
+/// into the peer rows was what made every device look like it had a twin.
+void draw_this_device_row(lv_obj_t *parent) noexcept
+{
+    constexpr lv_coord_t y = 46;
+    theme::rect(parent, 0, y - 2, 320, 20, lv_color_hex(0x101820));
+    theme::rect(parent, 0, y - 2, 3, 20, theme::cyan());
+
+    char call[16]{};
+#if defined(LILYSHARK_DEVICE)
+    char short_name[8]{};
+    formatLocalMeshtasticShortName(short_name, sizeof(short_name));
+    std::snprintf(call, sizeof(call), "%s", short_name);
+#else
+    std::snprintf(call, sizeof(call), "LILY");
+#endif
+    put_clipped_label(parent, call, 8, y, 76, theme::cyan(), &font_mono_10);
+    put_label(parent, "YOU", 88, y, theme::cyan(), &font_mono_10);
+    put_label(parent, "NOW", 146, y, theme::text_muted(), &font_mono_10);
+    put_label(parent, "--", 184, y, theme::text_muted(), &font_mono_10);
+
+#if defined(LILYSHARK_DEVICE)
+    const GpsStatus &self_gps = hardware_status.snapshot().gps;
+    const bool fixed = self_gps.state == GpsState::Fix && self_gps.position_valid;
+#else
+    const bool fixed = app_settings.gps_enabled;
+#endif
+    put_label(parent, fixed ? "HERE" : "--", 226, y, theme::cyan(), &font_mono_10);
+    // The identity moves right of the range column: "HERE" is four mono-10
+    // characters and ran straight through an id line that started at 240.
+    char id_line[20]{};
+#if defined(LILYSHARK_DEVICE)
+    std::snprintf(id_line, sizeof(id_line), "!%08lx",
+                  static_cast<unsigned long>(localMeshtasticNodeNum()));
+#else
+    std::snprintf(id_line, sizeof(id_line), "!4b01a2e0");
+#endif
+    put_clipped_label(parent, id_line, 258, y, 56, theme::text_muted(), &font_pixel_6x8);
+    theme::rule_line(parent, 6, y + 18, 308, 1, theme::cyan());
+}
+
+void build_nodes(lv_obj_t * parent)
+{
+#if defined(LILYSHARK_DEVICE)
+    {
+    add_status_bar(parent, "NODES");
+    put_label(parent, "CALL", 8, 27, theme::pink(), &font_pixel_6x8);
+    put_label(parent, "PROTO", 88, 27, theme::pink(), &font_pixel_6x8);
+    put_label(parent, "LAST", 146, 27, theme::pink(), &font_pixel_6x8);
+    put_label(parent, "SNR", 186, 27, theme::pink(), &font_pixel_6x8);
+    put_label(parent, "RANGE", 224, 27, theme::pink(), &font_pixel_6x8);
+    theme::rule_line(parent, 6, 43, 308, 1, theme::pink());
+    draw_this_device_row(parent);
+
+    std::array<LiveNodeSummary, 8> live_nodes{};
+    const std::size_t count = collect_live_nodes(live_nodes);
+    if(count == 0) {
+        draw_nodes_empty(parent);
+        return;
+    }
+
+    const std::size_t selected_index = resolve_node_selection(live_nodes, count);
+    sync_nodes_scroll(selected_index, count);
+    const std::size_t first = nodes_scroll_offset;
+    const std::size_t visible = (count - first) < kNodesVisible ? (count - first) : kNodesVisible;
+    for(std::size_t index = 0; index < visible; ++index) {
+        const std::size_t node_index = first + index;
+        const lv_coord_t y = kNodesFirstY + static_cast<lv_coord_t>(index) * kNodesRowH;
+        const bool selected = node_index == selected_index;
+        if(selected) {
+            theme::rect(parent, 0, y - 2, 320, kNodesRowH, lv_color_hex(0x0C1A18));
+            theme::rect(parent, 0, y - 2, 3, kNodesRowH, theme::pink());
+        }
+        const lv_color_t value_color = selected ? theme::pink() : theme::text();
+        char age[10]{};
+        char snr[10]{};
+        format_age(age, sizeof(age), live_nodes[node_index].last_seen_us);
+        // A node we have never heard on our own radio has no signal to report,
+        // and printing one would present somebody else's reception as ours.
+        const bool net_only = live_nodes[node_index].heard_via_net &&
+                              !live_nodes[node_index].heard_on_radio;
+        if (net_only) {
+            std::snprintf(snr, sizeof(snr), "NET");
+        } else {
+            std::snprintf(snr, sizeof(snr), "%+.1f",
+                          static_cast<double>(live_nodes[node_index].latest_snr_x10) / 10.0);
+        }
+        put_clipped_label(parent,
+                          live_nodes[node_index].label[0] != '\0' ? live_nodes[node_index].label : "NODE",
+                          8, y, 76, value_color, &font_mono_10);
+        put_label(parent, home_protocol_tag(live_nodes[node_index].protocol), 88, y,
+                  selected ? theme::pink() : theme::cyan(), &font_mono_10);
+        put_label(parent, age, 146, y,
+                  node_age_color(live_nodes[node_index].last_seen_us), &font_mono_10);
+        put_label(parent, snr, 184, y,
+                  net_only ? theme::cyan()
+                           : (selected ? theme::pink() : theme::lime()), &font_mono_10);
+        // How far away a neighbour is, not merely whether they said. In the
+        // field that is the question this screen exists to answer.
+        char range[12]{};
+        {
+            const GpsStatus &here = hardware_status.snapshot().gps;
+            if (here.state == GpsState::Fix && here.position_valid &&
+                live_nodes[node_index].has_position) {
+                double east_m = 0.0;
+                double north_m = 0.0;
+                field_local_meters(here.latitude_degrees, here.longitude_degrees,
+                                   live_nodes[node_index].latitude_degrees,
+                                   live_nodes[node_index].longitude_degrees, east_m, north_m);
+                format_map_range(range, sizeof(range), std::hypot(east_m, north_m));
+            } else {
+                std::snprintf(range, sizeof(range), "--");
+            }
+        }
+        put_label(parent, range, 226, y,
+                  selected ? theme::pink() : theme::text(), &font_mono_10);
+        draw_live_node_history(parent, live_nodes[node_index], 268, y, 44, 14, false,
+                               selected ? theme::pink() : theme::lime());
+        theme::rule_line(parent, 6, y + 18, 308, 1, theme::grid());
+    }
+    draw_nodes_range_footer(parent, first, visible, count);
+    return;
+    }
+#else
+    add_simulator_live_status_bar(parent, "NODES");
+    put_label(parent, "CALL", 8, 27, theme::pink(), &font_pixel_6x8);
+    put_label(parent, "PROTO", 88, 27, theme::pink(), &font_pixel_6x8);
+    put_label(parent, "LAST", 146, 27, theme::pink(), &font_pixel_6x8);
+    put_label(parent, "SNR", 186, 27, theme::pink(), &font_pixel_6x8);
+    put_label(parent, "RANGE", 224, 27, theme::pink(), &font_pixel_6x8);
+    theme::rule_line(parent, 6, 43, 308, 1, theme::pink());
+    draw_this_device_row(parent);
+
+    const std::size_t count = simulator_established_node_count();
+    if(count == 0U) {
+        draw_nodes_empty(parent);
+        return;
+    }
+    const std::size_t selected_index = resolve_simulator_node_selection();
+    sync_nodes_scroll(selected_index, count);
+    const std::size_t first = nodes_scroll_offset;
+    const std::size_t visible = (count - first) < kNodesVisible ? (count - first) : kNodesVisible;
+    for(std::size_t index = 0U; index < visible; ++index) {
+        const std::size_t node_index = first + index;
+        std::size_t raw_index = 0;
+        const simulator::NodeSnapshot *node_pointer =
+            simulator_established_node(node_index, &raw_index);
+        if(node_pointer == nullptr) continue;
+        const simulator::NodeSnapshot &node = *node_pointer;
+        const lv_coord_t y = kNodesFirstY + static_cast<lv_coord_t>(index) * kNodesRowH;
+        const bool selected = node_index == selected_index;
+        if(selected) {
+            theme::rect(parent, 0, y - 2, 320, kNodesRowH, lv_color_hex(0x0C1A18));
+            theme::rect(parent, 0, y - 2, 3, kNodesRowH, theme::pink());
+        }
+        const lv_color_t value_color = selected ? theme::pink() : theme::text();
+        char age[10]{};
+        char snr[10]{};
+        format_simulator_age(age, sizeof(age), node.last_seen_seconds);
+        std::snprintf(snr, sizeof(snr), "%+.1f",
+                      static_cast<double>(node.latest_snr_db_x10) / 10.0);
+        put_clipped_label(parent, nodes[node_index % nodes.size()].name, 8, y, 76,
+                          value_color, &font_mono_10);
+        put_label(parent, simulator_protocol_label(node.protocol), 88, y,
+                  selected ? theme::pink() : theme::cyan(), &font_mono_10);
+        put_label(parent, age, 146, y, node_age_color_seconds(node.last_seen_seconds),
+                  &font_mono_10);
+        put_label(parent, snr, 184, y,
+                  selected ? theme::pink() : theme::lime(), &font_mono_10);
+        char range[12]{};
+        double pin_lat = 0.0;
+        double pin_lon = 0.0;
+        if (field_peer_fix(raw_index, pin_lat, pin_lon)) {
+            double you_lat = 0.0;
+            double you_lon = 0.0;
+            simulator_you_latlon(you_lat, you_lon);
+            double east_m = 0.0;
+            double north_m = 0.0;
+            field_local_meters(you_lat, you_lon, pin_lat, pin_lon, east_m, north_m);
+            format_map_range(range, sizeof(range), std::hypot(east_m, north_m));
+        } else {
+            std::snprintf(range, sizeof(range), "--");
+        }
+        put_label(parent, range, 226, y,
+                  selected ? theme::pink() : theme::text(), &font_mono_10);
+        draw_simulator_node_history(parent, node, 268, y, 44, 14,
+                                    selected ? theme::pink() :
+                                    (node.active ? theme::lime() : theme::text_muted()));
+        theme::rule_line(parent, 6, y + 18, 308, 1, theme::grid());
+    }
+    draw_nodes_range_footer(parent, first, visible, count);
+#endif
+}
+
+void build_spectrum(lv_obj_t * parent)
+{
+#if defined(LILYSHARK_DEVICE)
+    {
+    add_status_bar(parent, "SPECTRUM");
+    if(app_settings.simulate_mode) {
+        put_centered_label(parent, "LIVE RF SPECTRUM PAUSED", 72,
+                           theme::amber(), &font_pixel_6x8);
+        put_centered_label(parent, "SIMULATE MODE GENERATES PACKET TRAFFIC ONLY.", 101,
+                           theme::text(), &font_pixel_6x8);
+        put_centered_label(parent, "TURN IT OFF FOR AN SX1262 SPECTRAL SWEEP.", 119,
+                           theme::text_muted(), &font_pixel_6x8);
+        theme::rule_line(parent, 0, 198, 320);
+        put_centered_label(parent, "SIMULATED / NOT AN RF MEASUREMENT", 207,
+                           theme::amber(), &font_pixel_6x8);
+        return;
+    }
+    const SpectrumSweepStatus &status = radio_service.spectrumStatus();
+    const SpectrumSweepResult &result = radio_service.spectrumResult();
+    const SpectrumSweepRequest planned_request = spectrum_request_for_profile(
+        radio_service.activeProfile(), spectrum_scan_mode);
+    constexpr lv_coord_t x = 7;
+    constexpr lv_coord_t y = 30;
+    constexpr lv_coord_t width = 306;
+    constexpr lv_coord_t height = 145;
+
+    if(spectrum_buffer == nullptr) {
+        put_label(parent, "SPECTRUM BUFFER UNAVAILABLE", 16, 86,
+                  theme::fault(), &font_pixel_6x8);
+        put_label(parent, "PACKET CAPTURE REMAINS AVAILABLE", 16, 108,
+                  theme::text_muted(), &font_pixel_6x8);
+        return;
+    }
+
+    if(status.state == SpectrumSweepState::Idle && result.point_count == 0) {
+        // Named before anything else on the screen. A band nobody has listened
+        // to and a band that was listened to and found quiet are different
+        // facts, and the operator has to be able to tell which one this is.
+        put_centered_label(parent, "NOT SWEPT YET", 44, theme::amber(), &font_pixel_6x8);
+        char title[48]{};
+        std::snprintf(title, sizeof(title), "%s SPECTRAL SWEEP", spectrum_scan_mode_label());
+        put_centered_label(parent, title, 62, theme::pink(), &font_pixel_6x8);
+        char plan[72]{};
+        std::snprintf(plan, sizeof(plan), "%.1f - %.1f MHZ  /  %lu KHZ steps",
+                      static_cast<double>(planned_request.start_frequency_hz) / 1000000.0,
+                      static_cast<double>(planned_request.end_frequency_hz) / 1000000.0,
+                      static_cast<unsigned long>(planned_request.step_hz / 1000U));
+        put_label(parent, plan, 36, 88, theme::cyan(), &font_mono_10);
+        put_label(parent, "PACKET RECEIVE PAUSES WHILE THE SX1262 SCANS", 16, 113,
+                  theme::amber(), &font_pixel_6x8);
+        put_label(parent, "THE RADIO PROFILE IS RESTORED BEFORE RX RESUMES", 16, 130,
+                  theme::text_muted(), &font_pixel_6x8);
+        draw_spectrum_action_strip(parent, survey_running ? "SURVEY ACTIVE" : "",
+                                   survey_running ? theme::amber() : theme::pink(),
+                                   "START", !survey_running, false, !survey_running);
+        return;
+    }
+
+    if(!status.active() && result.point_count == 0) {
+        // A sweep that ended before its first frequency landed has no chart to
+        // draw. Drawing the empty one anyway put a full band of heatmap ground
+        // on screen, which is what a scanned and silent band looks like.
+        put_centered_label(parent, "NO SPECTRUM WAS MEASURED", 52,
+                           theme::fault(), &font_pixel_6x8);
+        char reason[72]{};
+        if(status.state == SpectrumSweepState::Cancelled) {
+            std::snprintf(reason, sizeof(reason), "CANCELLED BEFORE THE FIRST FREQUENCY  RX %s",
+                          status.restoration_succeeded ? "OK" : "FAILED");
+        } else {
+            std::snprintf(reason, sizeof(reason), "FAIL %s  RADIO %d  RX %s",
+                          spectrum_failure_label(status.failure),
+                          status.failure == SpectrumSweepFailure::RestoreFailed
+                              ? status.restore_error : status.radio_error,
+                          status.restoration_succeeded ? "OK" : "FAILED");
+        }
+        put_centered_label(parent, reason, 78, theme::amber(), &font_pixel_6x8);
+        put_centered_label(parent, "THIS SAYS NOTHING ABOUT WHETHER THE BAND IS BUSY", 106,
+                           theme::text_muted(), &font_pixel_6x8);
+        put_centered_label(parent, "START THE SWEEP AGAIN TO MEASURE IT", 124,
+                           theme::text_muted(), &font_pixel_6x8);
+        draw_spectrum_action_strip(parent, survey_running ? "SURVEY ACTIVE" : "NOTHING MEASURED",
+                                   survey_running ? theme::amber() : theme::fault(),
+                                   "START", !survey_running, false, !survey_running);
+        return;
+    }
+
+    lv_obj_t *canvas = lv_canvas_create(parent);
+    theme::reset(canvas);
+    lv_canvas_set_buffer(canvas, spectrum_buffer, width, height, LV_COLOR_FORMAT_RGB565);
+    // The heatmap's own ground is painted per measured column below. Starting
+    // from the screen background keeps unscanned frequencies visibly outside
+    // the measurement rather than inside it at zero.
+    lv_canvas_fill_bg(canvas, theme::background(), LV_OPA_COVER);
+    lv_obj_set_pos(canvas, x, y);
+
+    std::uint16_t maximum_count = 1;
+    for(std::size_t point = 0; point < result.point_count; ++point) {
+        for(std::size_t bin = 0; bin < kSpectrumPowerBinCount; ++bin) {
+            if(result.points[point].counts[bin] > maximum_count) {
+                maximum_count = result.points[point].counts[bin];
+            }
+        }
+    }
+    const std::uint16_t planned_point_count = status.points_total != 0U
+        ? status.points_total : spectrum_request_point_count(planned_request);
+    if(result.point_count > 0 && planned_point_count > 0U) {
+        for(lv_coord_t px = 0; px < width; ++px) {
+            const std::size_t point = static_cast<std::size_t>(px) * planned_point_count /
+                                static_cast<std::size_t>(width);
+            // A cancelled/in-progress scan is a partial result. Every unvisited
+            // frequency column is hatched rather than filled, instead of
+            // stretching the points collected so far across the full range.
+            if(point >= result.point_count) {
+                hatch_unswept_spectrum(canvas, px, static_cast<lv_coord_t>(px + 1), height);
+                continue;
+            }
+            for(lv_coord_t py = 0; py < height; ++py) {
+                std::size_t bin = static_cast<std::size_t>(py) * kSpectrumPowerBinCount /
+                                  static_cast<std::size_t>(height);
+                if(bin >= kSpectrumPowerBinCount) bin = kSpectrumPowerBinCount - 1;
+                const std::uint16_t count = result.points[point].counts[bin];
+                // Preserve the scan's full histogram instead of making rare
+                // power buckets disappear behind the dominant noise-floor
+                // bucket. Every observed bucket gets a cold pixel; repeated
+                // samples then increase intensity linearly.
+                const std::uint32_t scaled = count == 0 ? 0U :
+                    20U + (static_cast<std::uint32_t>(count) * 235U) / maximum_count;
+                lv_color_t color = theme::heat_deep();
+                if(scaled > 210U) color = theme::heat_peak();
+                else if(scaled > 160U) color = theme::heat_hot();
+                else if(scaled > 110U) color = theme::heat_bright();
+                else if(scaled > 62U) color = theme::heat_mid();
+                else if(scaled > 12U) color = theme::heat_cold();
+                lv_canvas_set_px(canvas, px, py, color, LV_OPA_COVER);
+            }
+        }
+    }
+    const SpectrumTraceStats traces = draw_spectrum_traces(canvas, result, planned_point_count,
+                                                           width, height, spectrum_peak_hold);
+    lv_obj_invalidate(canvas);
+    add_grid(parent, x, y, width, height, 47, 29);
+    theme::rule_line(parent, x, y, width);
+    theme::rule_line(parent, x, y + height, width);
+    draw_spectrum_axes(parent, x, y, width, height, planned_request.start_frequency_hz,
+                       planned_request.end_frequency_hz);
+    {
+        const RadioProfile &tuned = radio_service.activeProfile();
+        draw_spectrum_channel_marker(parent, x, y, width, height,
+                                     planned_request.start_frequency_hz,
+                                     planned_request.end_frequency_hz,
+                                     tuned.center_frequency_hz, tuned.bandwidth_hz);
+    }
+
+    char line[72]{};
+    if(status.active()) {
+        const std::uint32_t percent = status.points_total == 0 ? 0 :
+            (static_cast<std::uint32_t>(status.points_completed) * 100U) / status.points_total;
+        std::snprintf(line, sizeof(line), "SCANNING %u/%u  %lu%%  %.3f MHZ",
+                      status.points_completed, status.points_total,
+                      static_cast<unsigned long>(percent),
+                      static_cast<double>(status.current_frequency_hz) / 1000000.0);
+        put_label(parent, line, 16, 189, theme::amber(), &font_pixel_6x8);
+        // Loudest so far, while the rest of the band is still hatched as
+        // unheard. The half that has been measured is a real measurement, but
+        // a sweep that has not reached its first frequency has nothing to say
+        // yet and the progress line above already says so.
+        if(traces.measured) draw_spectrum_loudest_line(parent, traces, 177, true);
+        draw_spectrum_action_strip(parent, "RX PAUSED", theme::text_muted(), "STOP",
+                                   true, true, false);
+    } else if(status.state == SpectrumSweepState::Failed) {
+        const std::int16_t error = status.failure == SpectrumSweepFailure::RestoreFailed
+            ? status.restore_error : status.radio_error;
+        const bool receive_recovered = status.failure == SpectrumSweepFailure::RestoreFailed &&
+                                       radio_service.status().receiving;
+        std::snprintf(line, sizeof(line), "FAIL %s  RADIO %d  RX %s",
+                      spectrum_failure_label(status.failure), error,
+                      status.restoration_succeeded ? "OK" :
+                      (receive_recovered ? "RECOVERED" : "FAILED"));
+        put_label(parent, line, 16, 177, theme::fault(), &font_pixel_6x8);
+        // The frequencies that did land are still measured ground. The failure
+        // above says how much of the plan they cover.
+        draw_spectrum_loudest_line(parent, traces, 189, true);
+        draw_spectrum_action_strip(parent, survey_running ? "SURVEY ACTIVE" : "FAILED",
+                                   survey_running ? theme::amber() : theme::fault(),
+                                   "START", !survey_running, false, !survey_running);
+    } else if(status.state == SpectrumSweepState::Cancelled) {
+        std::snprintf(line, sizeof(line), "CANCELLED  %u OF %u BINS MEASURED  RX OK",
+                      status.points_completed, status.points_total);
+        put_label(parent, line, 16, 177, theme::amber(), &font_pixel_6x8);
+        draw_spectrum_loudest_line(parent, traces, 189, true);
+        draw_spectrum_action_strip(parent, survey_running ? "SURVEY ACTIVE" : "CANCELLED",
+                                   survey_running ? theme::amber() : theme::text_muted(),
+                                   "START", !survey_running, false, !survey_running);
+    } else {
+        // What the sweep measured, as a sentence first. The old footer was
+        // four labelled numbers, which is the same data but leaves the reader
+        // to work out that the number under AT is where the number under PEAK
+        // came from -- and never distinguished a quiet band from a failed one.
+        draw_spectrum_loudest_line(parent, traces, 177, false);
+        draw_spectrum_floor_line(parent, traces, 189);
+        draw_spectrum_action_strip(parent, survey_running ? "SURVEY ACTIVE" : "COMPLETE",
+                                   survey_running ? theme::amber() : theme::pink(),
+                                   "START", !survey_running, false, !survey_running);
+    }
+    return;
+    }
+#else
+    add_simulator_live_status_bar(parent, "SPECTRUM");
+    constexpr lv_coord_t x = 7;
+    constexpr lv_coord_t y = 30;
+    constexpr lv_coord_t width = 306;
+    constexpr lv_coord_t height = 145;
+    lv_obj_t * canvas = lv_canvas_create(parent);
+    theme::reset(canvas);
+    lv_canvas_set_buffer(canvas, spectrum_buffer, width, height, LV_COLOR_FORMAT_RGB565);
+    // Same rule as the deck: the heatmap ground belongs only under frequencies
+    // the sweep has actually reached.
+    lv_canvas_fill_bg(canvas, theme::background(), LV_OPA_COVER);
+    lv_obj_set_pos(canvas, x, y);
+
+    const simulator::SpectrumSnapshot &spectrum = simulator_live_telemetry.spectrum();
+    const SpectrumSweepRequest request = simulator_spectrum_request();
+    const std::uint16_t total_points = simulator_spectrum_total_points();
+    const std::uint32_t elapsed = simulator_live_telemetry.elapsedMilliseconds() -
+                                  simulator_spectrum_started_ms;
+    const std::uint16_t completed = simulator_spectrum_scanning
+        ? static_cast<std::uint16_t>((elapsed / 50U) > total_points
+                                        ? total_points : elapsed / 50U)
+        : simulator_spectrum_partial_points;
+    const lv_coord_t revealed_width = static_cast<lv_coord_t>(
+        total_points == 0U ? 0U :
+        (static_cast<std::uint32_t>(completed) * width) / total_points);
+    using SimulatedSpectrumHistogram =
+        std::array<std::array<std::uint16_t, kSpectrumPowerBinCount>,
+                   simulator::kSpectrumColumnCount>;
+    static SimulatedSpectrumHistogram histogram{};
+    for(auto &column : histogram) column.fill(0U);
+    std::uint16_t maximum_count = 1U;
+    for(std::size_t column = 0U; column < simulator::kSpectrumColumnCount; ++column) {
+        for(std::size_t age = 0U; age < simulator::kSpectrumHistoryRowCount; ++age) {
+            const std::uint8_t intensity = spectrum.intensity(age, column);
+            // Convert the recent time series into the same frequency-by-power
+            // histogram the SX1262 returns on-device. A quiet sample clusters
+            // near the simulated floor; stronger carriers move upward toward
+            // the -11 dBm end of the 33 RadioLib power bins.
+            const std::int32_t power_dbm = static_cast<std::int32_t>(
+                spectrum.noise_floor_dbm - 6 +
+                (static_cast<std::uint32_t>(intensity) * 88U) / 255U);
+            std::int32_t power_bin = (-11 - power_dbm) / 4;
+            if(power_bin < 0) power_bin = 0;
+            if(power_bin >= static_cast<std::int32_t>(kSpectrumPowerBinCount)) {
+                power_bin = static_cast<std::int32_t>(kSpectrumPowerBinCount - 1U);
+            }
+            std::uint16_t &count = histogram[column][static_cast<std::size_t>(power_bin)];
+            if(count != UINT16_MAX) ++count;
+            if(count > maximum_count) maximum_count = count;
+        }
+    }
+    for(lv_coord_t px = 0; px < revealed_width; ++px) {
+        const std::size_t column = static_cast<std::size_t>(px) *
+                                   simulator::kSpectrumColumnCount /
+                                   static_cast<std::size_t>(width);
+        for(lv_coord_t py = 0; py < height; ++py) {
+            std::size_t bin = static_cast<std::size_t>(py) * kSpectrumPowerBinCount /
+                              static_cast<std::size_t>(height);
+            if(bin >= kSpectrumPowerBinCount) bin = kSpectrumPowerBinCount - 1U;
+            const std::uint16_t count = histogram[column][bin];
+            const std::uint32_t scaled = count == 0U ? 0U :
+                20U + (static_cast<std::uint32_t>(count) * 235U) / maximum_count;
+            lv_color_t color = theme::heat_deep();
+            if(scaled > 210U) color = theme::heat_peak();
+            else if(scaled > 160U) color = theme::heat_hot();
+            else if(scaled > 110U) color = theme::heat_bright();
+            else if(scaled > 62U) color = theme::heat_mid();
+            else if(scaled > 12U) color = theme::heat_cold();
+            lv_canvas_set_px(canvas, px, py, color, LV_OPA_COVER);
+        }
+    }
+    hatch_unswept_spectrum(canvas, revealed_width, width, height);
+    // The same traces the device draws, from the same histogram shape, so the
+    // preview shows what the hardware shows rather than an approximation of it.
+    static SpectrumSweepResult preview{};
+    preview.point_count = 0U;
+    preview.request = request;
+    const std::uint16_t revealed_columns = static_cast<std::uint16_t>(
+        total_points == 0U ? 0U :
+        (static_cast<std::uint32_t>(completed) * simulator::kSpectrumColumnCount) / total_points);
+    for(std::size_t column = 0U;
+        column < revealed_columns && column < simulator::kSpectrumColumnCount &&
+        column < kMaxSpectrumSweepPoints;
+        ++column) {
+        // Columns span the whole request, not one step each: multiplying a
+        // column index by step_hz walked the peak frequency clean off the
+        // axis the chart was drawing.
+        preview.points[column].frequency_hz = request.start_frequency_hz +
+            static_cast<std::uint32_t>(
+                (static_cast<std::uint64_t>(column) *
+                 (request.end_frequency_hz - request.start_frequency_hz)) /
+                (simulator::kSpectrumColumnCount > 1U
+                     ? simulator::kSpectrumColumnCount - 1U : 1U));
+        for(std::size_t bin = 0U; bin < kSpectrumPowerBinCount; ++bin) {
+            preview.points[column].counts[bin] = histogram[column][bin];
+        }
+        preview.point_count = static_cast<std::uint16_t>(column + 1U);
+    }
+    // The full column plan, not the revealed prefix. Passing the prefix mapped
+    // the frequencies scanned so far across the whole chart, so a sweep a
+    // tenth of the way through drew traces over nine tenths of a band it had
+    // not reached -- and reset the peak hold on every frame, because the hold
+    // keys on the plan it is holding.
+    const SpectrumTraceStats traces = draw_spectrum_traces(
+        canvas, preview, static_cast<std::uint16_t>(simulator::kSpectrumColumnCount),
+        width, height, spectrum_peak_hold);
+    lv_obj_invalidate(canvas);
+
+    add_grid(parent, x, y, width, height, 24, 16);
+    theme::rule_line(parent, x, y, width);
+    theme::rule_line(parent, x, y + height, width);
+    draw_spectrum_axes(parent, x, y, width, height, request.start_frequency_hz,
+                       request.end_frequency_hz);
+    {
+        const std::size_t profiles = builtinProfileCount();
+        if(profiles != 0U) {
+            const RadioProfile &tuned =
+                builtinProfiles()[simulator_active_profile_index % profiles];
+            draw_spectrum_channel_marker(parent, x, y, width, height,
+                                         request.start_frequency_hz, request.end_frequency_hz,
+                                         tuned.center_frequency_hz, tuned.bandwidth_hz);
+        }
+    }
+
+    if(simulator_spectrum_scanning) {
+        const lv_coord_t cursor = x + static_cast<lv_coord_t>(
+            total_points == 0U ? 0U :
+            (static_cast<std::uint32_t>(completed) * width) / total_points);
+        theme::rule_line(parent, cursor, y, 1, height, theme::cyan());
+        for(lv_coord_t tick = y + 7; tick < y + height; tick += 10) {
+            theme::rule_line(parent, cursor - 5, tick, 11, 1, theme::cyan());
+        }
+    }
+
+    if(simulator_spectrum_scanning) {
+        theme::rect(parent, 0, 176, 320, 28, theme::background());
+        char scan_line[64]{};
+        const std::uint32_t percent = total_points == 0U ? 0U :
+            (static_cast<std::uint32_t>(completed) * 100U) / total_points;
+        const std::uint16_t current_point = total_points == 0U ? 0U
+            : (completed < total_points ? completed : total_points - 1U);
+        const std::uint32_t frequency_hz = request.start_frequency_hz +
+            static_cast<std::uint32_t>(current_point) * request.step_hz;
+        std::snprintf(scan_line, sizeof(scan_line), "SCANNING %u/%u  %lu%%  %.3f MHZ",
+                      static_cast<unsigned>(completed), static_cast<unsigned>(total_points),
+                      static_cast<unsigned long>(percent),
+                      static_cast<double>(frequency_hz) / 1000000.0);
+        put_label(parent, scan_line, 16, 189, theme::amber(), &font_pixel_6x8);
+        if(traces.measured) draw_spectrum_loudest_line(parent, traces, 177, true);
+        draw_spectrum_action_strip(parent, "RX PAUSED", theme::text_muted(), "STOP",
+                                   true, true, false);
+        return;
+    }
+
+    if(simulator_spectrum_cancelled) {
+        char cancelled[56]{};
+        std::snprintf(cancelled, sizeof(cancelled), "CANCELLED  %u OF %u BINS MEASURED",
+                      static_cast<unsigned>(completed), static_cast<unsigned>(total_points));
+        put_label(parent, cancelled, 16, 177, theme::amber(), &font_pixel_6x8);
+        draw_spectrum_loudest_line(parent, traces, 189, true);
+        draw_spectrum_action_strip(parent,
+                                   simulator_survey_running ? "SURVEY ACTIVE" : "RX RESUMED",
+                                   simulator_survey_running ? theme::amber() : theme::text_muted(),
+                                   "START", !simulator_survey_running, false,
+                                   !simulator_survey_running);
+        return;
+    }
+    if(completed == 0U) {
+        // The rule belongs only to this state: the two-line readout the other
+        // states draw starts at 177 and a line at 182 runs through its letters.
+        theme::rule_line(parent, 7, 182, 306);
+        // Not "NO SWEEP CAPTURED", which reads as a sweep that found nothing.
+        // Nothing has been measured here at all, and the hatched chart above
+        // says the same thing in pixels.
+        put_centered_label(parent, "NOT SWEPT YET - NOTHING HAS BEEN MEASURED", 184,
+                           theme::amber(), &font_pixel_6x8);
+        char mode_line[56]{};
+        std::snprintf(mode_line, sizeof(mode_line), "%s  /  %u BINS",
+                      spectrum_scan_mode_label(), static_cast<unsigned>(total_points));
+        put_centered_label(parent, mode_line, 196, theme::pink(), &font_pixel_6x8);
+        draw_spectrum_action_strip(parent,
+                                   simulator_survey_running ? "SURVEY ACTIVE" : "",
+                                   simulator_survey_running ? theme::amber() : theme::pink(),
+                                   "START", !simulator_survey_running, false,
+                                   !simulator_survey_running);
+        return;
+    }
+    // The same sentence and the same supporting numbers the deck prints, from
+    // the same traces, so the preview and the hardware cannot drift into
+    // describing the band differently.
+    draw_spectrum_loudest_line(parent, traces, 177, false);
+    draw_spectrum_floor_line(parent, traces, 189);
+    draw_spectrum_action_strip(parent,
+                               simulator_survey_running ? "SURVEY ACTIVE" : "COMPLETE",
+                               simulator_survey_running ? theme::amber() : theme::pink(),
+                               "START", !simulator_survey_running, false,
+                               !simulator_survey_running);
+#endif
+}
+
+void build_node_detail(lv_obj_t * parent)
+{
+#if defined(LILYSHARK_DEVICE)
+    {
+    add_status_bar(parent, "NODE");
+    std::array<LiveNodeSummary, 8> live_nodes{};
+    const std::size_t count = collect_live_nodes(live_nodes);
+    if(count == 0) {
+        put_label(parent, "NO NODE SELECTED", 16, 90, theme::pink(), &font_pixel_6x8);
+        put_label(parent, "CAPTURE A DECODED SOURCE FIRST", 16, 111,
+                  theme::text_muted(), &font_pixel_6x8);
+        draw_back_strip(parent);
+        return;
+    }
+
+    if(!node_detail_selection_valid) {
+        const LiveNodeSummary &selected = live_nodes[resolve_node_selection(live_nodes, count)];
+        node_detail_protocol = selected.protocol;
+        node_detail_id = selected.id;
+        node_detail_selection_valid = true;
+    }
+    const LiveNodeSummary *selected_node = nullptr;
+    for(std::size_t index = 0; index < count; ++index) {
+        if(live_node_matches(live_nodes[index], node_detail_protocol, node_detail_id)) {
+            selected_node = &live_nodes[index];
+            break;
+        }
+    }
+    if(selected_node == nullptr) {
+        put_label(parent, "SELECTED NODE EXPIRED", 16, 90, theme::fault(), &font_pixel_6x8);
+        put_label(parent, "ITS FRAMES LEFT THE CAPTURE BUFFER", 16, 108,
+                  theme::text_muted(), &font_pixel_6x8);
+        draw_back_strip(parent);
+        return;
+    }
+
+    const LiveNodeSummary &node = *selected_node;
+    char line[72]{};
+    char age[12]{};
+    format_age(age, sizeof(age), node.last_seen_us);
+    put_label(parent, node.label[0] != '\0' ? node.label : "NODE", 8, 24,
+              theme::text(), &font_pixel_18x24);
+    std::snprintf(line, sizeof(line), "%08lX  %s  HEARD %s AGO  %u PACKETS",
+                  static_cast<unsigned long>(node.id), home_protocol_tag(node.protocol), age,
+                  static_cast<unsigned>(node.frames));
+    put_label(parent, line, 9, 50, theme::text_muted(), &font_pixel_6x8);
+    draw_outline_rect(parent, kNodeChatX, kNodeActionY, kNodeActionW, kNodeActionH, theme::pink());
+    put_label(parent, "MESSAGE", kNodeChatX + 8, kNodeActionY + 5, theme::pink(), &font_pixel_6x8);
+    draw_outline_rect(parent, kNodeMapX, kNodeActionY, kNodeActionW, kNodeActionH,
+                      node.has_position ? theme::pink() : theme::text_muted());
+    put_label(parent, "MAP", kNodeMapX + 11, kNodeActionY + 5,
+              node.has_position ? theme::pink() : theme::text_muted(), &font_pixel_6x8);
+    if (node.has_position) {
+        const GpsStatus &gps = hardware_status.snapshot().gps;
+        const bool have_you = gps.state == GpsState::Fix && gps.position_valid;
+        draw_node_fix_strip(parent, node.latitude_degrees, node.longitude_degrees,
+                            have_you, gps.latitude_degrees, gps.longitude_degrees);
+    }
+    theme::rule_line(parent, 6, 84, 308, 1, theme::pink());
+
+    put_label(parent, "SNR", 8, 88, theme::pink(), &font_pixel_6x8);
+    std::snprintf(line, sizeof(line), "%+.1f  AVG %+.1f",
+                  static_cast<double>(node.latest_snr_x10) / 10.0,
+                  node.frames == 0 ? 0.0 : static_cast<double>(node.snr_sum_x10) /
+                      (10.0 * static_cast<double>(node.frames)));
+    put_label(parent, line, 36, 88, theme::lime(), &font_mono_10);
+    draw_live_node_history(parent, node, 8, 98, 304, 46);
+    put_label(parent, "RSSI", 8, 146, theme::pink(), &font_pixel_6x8);
+    std::snprintf(line, sizeof(line), "%.1f  CRC %u",
+                  static_cast<double>(node.latest_rssi_x10) / 10.0,
+                  static_cast<unsigned>(node.crc_errors));
+    put_label(parent, line, 42, 146,
+              node.crc_errors == 0 ? theme::cyan() : theme::fault(), &font_mono_10);
+    draw_live_node_history(parent, node, 8, 156, 304, 44, true);
+    draw_node_detail_axis_chips(parent);
+    // What the peer says about itself, when it has said anything. Every field
+    // is separately optional -- a node reporting voltage but no percentage is
+    // ordinary, and printing 0% for it would invent a reading.
+    {
+        char telem[56]{};
+        std::size_t used = 0;
+        if (node.has_battery_level) {
+            used += static_cast<std::size_t>(std::snprintf(
+                telem + used, sizeof(telem) - used, "BAT %u%%",
+                static_cast<unsigned>(node.battery_level)));
+        }
+        if (node.has_voltage && used < sizeof(telem)) {
+            used += static_cast<std::size_t>(std::snprintf(
+                telem + used, sizeof(telem) - used, "%s%.2fV", used ? "  " : "",
+                static_cast<double>(node.voltage)));
+        }
+        if (node.has_channel_utilization && used < sizeof(telem)) {
+            used += static_cast<std::size_t>(std::snprintf(
+                telem + used, sizeof(telem) - used, "%sCH %.0f%%", used ? "  " : "",
+                static_cast<double>(node.channel_utilization)));
+        }
+        if (node.has_temperature && used < sizeof(telem)) {
+            (void)std::snprintf(telem + used, sizeof(telem) - used, "%s%.0fC",
+                                used ? "  " : "", static_cast<double>(node.temperature_c));
+        }
+        if (telem[0] != '\0') {
+            put_label(parent, "REPORTS", 8, 202, theme::pink(), &font_pixel_6x8);
+            put_clipped_label(parent, telem, 60, 202, 252, theme::text(), &font_mono_10);
+        }
+    }
+    draw_back_strip(parent);
+    return;
+    }
+#else
+    add_simulator_live_status_bar(parent, "NODE");
+    const simulator::NodeSnapshot *selected_node = simulator_node_detail_selection_valid
+        ? simulator_established_node_by_id(simulator_node_detail_id) : nullptr;
+    if(selected_node == nullptr) {
+        put_label(parent, "NO NODE SELECTED", 16, 90,
+                  theme::pink(), &font_pixel_6x8);
+        put_label(parent, "WAIT FOR A FRAME WITH A STABLE SOURCE", 16, 111,
+                  theme::text_muted(), &font_pixel_6x8);
+        draw_back_strip(parent);
+        return;
+    }
+    const simulator::NodeSnapshot &live_node = *selected_node;
+    char node_line[72]{};
+    char age[10]{};
+    format_simulator_age(age, sizeof(age), live_node.last_seen_seconds);
+    const char *callsign = "NODE";
+    for (std::size_t index = 0; index < simulator::kNodeCount; ++index) {
+        if (simulator_live_telemetry.nodes().nodes[index].id != live_node.id) continue;
+        callsign = nodes[index % nodes.size()].name;
+        break;
+    }
+    put_label(parent, callsign, 8, 24, theme::text(), &font_pixel_18x24);
+    std::snprintf(node_line, sizeof(node_line), "%08lX  %s  HEARD %s AGO  %u PACKETS",
+                  static_cast<unsigned long>(live_node.id),
+                  simulator_protocol_label(live_node.protocol), age,
+                  static_cast<unsigned>(live_node.frame_count));
+    put_label(parent, node_line, 9, 50, theme::text_muted(), &font_pixel_6x8);
+    draw_outline_rect(parent, kNodeChatX, kNodeActionY, kNodeActionW, kNodeActionH, theme::pink());
+    put_label(parent, "MESSAGE", kNodeChatX + 8, kNodeActionY + 5, theme::pink(), &font_pixel_6x8);
+    draw_outline_rect(parent, kNodeMapX, kNodeActionY, kNodeActionW, kNodeActionH, theme::pink());
+    put_label(parent, "MAP", kNodeMapX + 11, kNodeActionY + 5, theme::pink(), &font_pixel_6x8);
+    {
+        double fix_lat = 0.0;
+        double fix_lon = 0.0;
+        if (simulator_node_fix(live_node, fix_lat, fix_lon)) {
+            double you_lat = 0.0;
+            double you_lon = 0.0;
+            const bool have_you = app_settings.gps_enabled;
+            if (have_you) simulator_you_latlon(you_lat, you_lon);
+            draw_node_fix_strip(parent, fix_lat, fix_lon, have_you, you_lat, you_lon);
+        }
+    }
+    theme::rule_line(parent, 6, 84, 308);
+
+    put_label(parent, "SNR", 8, 88, theme::pink(), &font_pixel_6x8);
+    std::snprintf(node_line, sizeof(node_line), "%+.1f  AVG %+.1f",
+                  static_cast<double>(live_node.latest_snr_db_x10) / 10.0,
+                  static_cast<double>(live_node.mean_snr_db_x10) / 10.0);
+    put_label(parent, node_line, 36, 88, theme::lime(), &font_mono_10);
+    draw_simulator_node_history(parent, live_node, 8, 98, 304, 46, theme::lime());
+    put_label(parent, "RSSI", 8, 146, theme::pink(), &font_pixel_6x8);
+    std::snprintf(node_line, sizeof(node_line), "%.1f  CRC %u",
+                  static_cast<double>(live_node.latest_rssi_dbm_x10) / 10.0,
+                  static_cast<unsigned>(live_node.crc_errors));
+    put_label(parent, node_line, 42, 146,
+              live_node.crc_errors == 0U ? theme::cyan() : theme::fault(), &font_mono_10);
+    draw_simulator_node_history(parent, live_node, 8, 156, 304, 44,
+                                theme::cyan(), true);
+    draw_node_detail_axis_chips(parent);
+    draw_back_strip(parent);
+#endif
+}
+
+constexpr std::array<const char *, 5> packet_detail_tabs = {{"PKT", "RF", "DEC", "HEX", "RAW"}};
+
+void add_packet_detail_tabs(lv_obj_t *parent)
+{
+    theme::rect(parent, 0, 22, 38, 180, theme::surface());
+    theme::rule_line(parent, 37, 22, 1, 180);
+    for(std::size_t index = 0; index < packet_detail_tabs.size(); ++index) {
+        const lv_coord_t y = 29 + static_cast<lv_coord_t>(index) * 37;
+        if(index == packet_detail_tab) {
+            theme::rect(parent, 1, y - 2, 35, 25, lv_color_hex(0x0C1A18));
+            theme::rect(parent, 1, y - 2, 3, 25, theme::pink());
+        }
+        put_label(parent, packet_detail_tabs[index], 8, y + 4,
+                  index == packet_detail_tab ? theme::pink() : theme::text_muted(),
+                  &font_pixel_6x8);
+    }
+}
+
+std::uint32_t packet_fingerprint(const std::uint8_t *bytes, std::size_t length) noexcept
+{
+    std::uint32_t hash = 2166136261U;
+    for(std::size_t index = 0; index < length; ++index) {
+        hash ^= bytes[index];
+        hash *= 16777619U;
+    }
+    return hash;
+}
+
+void build_packet_detail(lv_obj_t * parent)
+{
+#if defined(LILYSHARK_DEVICE)
+    {
+    add_status_bar(parent, "PACKET");
+    if(packet_detail_sequence == 0) select_current_frame_for_detail();
+    const FrameRecord *record = find_live_frame(packet_detail_sequence);
+    if(record == nullptr) {
+        if(capture_runtime.frames().empty()) {
+            put_label(parent, "NO CAPTURED FRAME", 16, 90,
+                      theme::pink(), &font_pixel_6x8);
+            put_label(parent, "OPEN TRAFFIC AND WAIT FOR RADIO ACTIVITY", 16, 112,
+                      theme::text_muted(), &font_pixel_6x8);
+        } else {
+            put_label(parent, "SELECTED FRAME EXPIRED", 16, 90,
+                      theme::fault(), &font_pixel_6x8);
+            put_label(parent, "IT LEFT THE 64-FRAME CAPTURE BUFFER", 16, 112,
+                      theme::text_muted(), &font_pixel_6x8);
+
+        }
+        draw_back_strip(parent);
+        return;
+    }
+
+    add_packet_detail_tabs(parent);
+
+    // Read the payload once for the whole screen, under the default key and
+    // then under the operator's keys.
+    MeshtasticPayload readable{};
+    MeshtasticKeyState key_state{};
+    const bool has_readable = read_frame_payload(*record, readable, key_state);
+    const bool opened_by_stored_key = key_state.source == MeshtasticKeySource::StoredKey;
+    // The decoder library only ever tries the published default key, so a
+    // frame one of the operator's own keys opened still arrives from it marked
+    // OPAQUE / HEADER. Printing that above the message this screen is about to
+    // show would be the wrong kind of honest, so the labels state what the
+    // deck as a whole made of the frame and the key line below names what did
+    // it. A frame the default key opened is untouched, so it renders exactly
+    // as it always has.
+    DecodedPacket shown = record->decoded;
+    if(opened_by_stored_key) {
+        shown.kind = PacketKind::Data;
+        shown.state = DecodeState::PayloadDecoded;
+        shown.application_port = readable.portnum;
+    }
+
+    char source[12]{};
+    char destination[12]{};
+    char line[72]{};
+    format_node(source, sizeof(source), record->decoded, FieldSource);
+    format_node(destination, sizeof(destination), record->decoded, FieldDestination);
+    put_label(parent, "SRC", 49, 29, theme::pink(), &font_pixel_6x8);
+    put_label(parent, source, 73, 29, theme::text(), &font_pixel_6x8);
+    put_label(parent, "DST", 161, 29, theme::pink(), &font_pixel_6x8);
+    put_label(parent, destination, 185, 29, theme::text(), &font_pixel_6x8);
+    std::snprintf(line, sizeof(line), "%s  %s  %s  %u B%s", protocolName(shown.protocol),
+                  packetKindLabel(shown), decodeStateLabel(shown.state),
+                  record->raw.captured_length,
+                  record->raw.rf.origin == FrameOrigin::Synthetic ? "  SIM" : "");
+    put_label(parent, line, 49, 50,
+              shown.state == DecodeState::Malformed ? theme::fault() : theme::amber(),
+              &font_mono_10);
+    if(record->raw.rf.hasField(RfFieldCodingRate)) {
+        std::snprintf(line, sizeof(line), "SF%u  BW %.1fK  CR4/%u  0x%04X",
+                      record->raw.rf.spreading_factor,
+                      static_cast<double>(record->raw.rf.bandwidth_hz) / 1000.0,
+                      record->raw.rf.coding_rate_denominator, record->raw.rf.sync_word);
+    } else {
+        std::snprintf(line, sizeof(line), "SF%u  BW %.1fK  CR --  0x%04X",
+                      record->raw.rf.spreading_factor,
+                      static_cast<double>(record->raw.rf.bandwidth_hz) / 1000.0,
+                      record->raw.rf.sync_word);
+    }
+    put_label(parent, line, 49, 67, theme::text(), &font_mono_10);
+    std::snprintf(line, sizeof(line), "RSSI %.1f  SNR %+.1f DB  CRC %s",
+                  static_cast<double>(record->raw.rf.rssi_dbm_x10) / 10.0,
+                  static_cast<double>(record->raw.rf.snr_db_x10) / 10.0,
+                  record->raw.rf.crc == CrcStatus::Valid ? "OK" :
+                  (record->raw.rf.crc == CrcStatus::Invalid ? "BAD" : "--"));
+    put_label(parent, line, 49, 84,
+              record->raw.rf.crc == CrcStatus::Invalid ? theme::fault() : theme::lime(), &font_mono_10);
+    theme::rule_line(parent, 47, 103, 266);
+
+    auto format_protocol_detail = [&]() {
+        const bool malformed_without_safe_fields =
+            record->decoded.state == DecodeState::Malformed &&
+            (record->decoded.present_fields & ~static_cast<std::uint32_t>(FieldPayload)) == 0U;
+        if(malformed_without_safe_fields) {
+            std::snprintf(line, sizeof(line), "STRUCTURE INVALID / NO SAFE HEADER FACTS");
+        } else if(record->decoded.protocol == ProtocolId::MeshCore &&
+                  record->decoded.state != DecodeState::Malformed) {
+            std::snprintf(line, sizeof(line), "ROUTE %u  TYPE %s  PATH %ux%u",
+                          static_cast<unsigned>(MeshCoreDecoder::routeType(record->decoded)),
+                          packetKindLabel(record->decoded),
+                          static_cast<unsigned>(MeshCoreDecoder::pathHashCount(record->decoded)),
+                          static_cast<unsigned>(MeshCoreDecoder::pathHashSize(record->decoded)));
+        } else if(record->decoded.protocol == ProtocolId::Reticulum &&
+                  record->decoded.state != DecodeState::Malformed) {
+            if(ReticulumDecoder::isIfacProtected(record->decoded)) {
+                std::snprintf(line, sizeof(line), "IFAC MARKED / UNVERIFIED  HEADER OPAQUE");
+            } else if(ReticulumDecoder::isRNodeSplitFrame(record->decoded)) {
+                std::snprintf(line, sizeof(line), "RNODE SPLIT FRAME  REASSEMBLY PENDING");
+            } else {
+                std::snprintf(line, sizeof(line), "H%u  HOPS %u  DEST PREFIX %08lX",
+                              ReticulumDecoder::headerType(record->decoded) == ReticulumHeaderType::HeaderTwo ? 2U : 1U,
+                              static_cast<unsigned>(ReticulumDecoder::observedHops(record->decoded)),
+                              static_cast<unsigned long>(ReticulumDecoder::destinationHashPrefix(record->decoded)));
+            }
+        } else if(record->decoded.hasField(FieldPacketId)) {
+            std::snprintf(line, sizeof(line), "ID %08lX  CH HASH %02X  HOPS %u/%u",
+                          static_cast<unsigned long>(record->decoded.packet_id),
+                          static_cast<unsigned>(record->decoded.channel),
+                          record->decoded.hop_limit, record->decoded.hop_start);
+        } else {
+            std::snprintf(line, sizeof(line), "FLAGS 0x%08lX  OFFSET %u",
+                          static_cast<unsigned long>(record->decoded.protocol_flags),
+                          record->decoded.payload_offset);
+        }
+    };
+
+    if(packet_detail_tab == 0U) {
+        format_protocol_detail();
+        put_label(parent, line, 49, 114, theme::cyan(), &font_mono_10);
+        std::snprintf(line, sizeof(line), "FRAME #%llu   CAPTURED %u / ORIGINAL %u",
+                      static_cast<unsigned long long>(record->sequence),
+                      record->raw.captured_length, record->raw.original_length);
+        put_label(parent, line, 49, 139, theme::text(), &font_mono_10);
+        std::snprintf(line, sizeof(line), "PAYLOAD OFFSET %u   LENGTH %u",
+                      record->decoded.payload_offset, record->decoded.payload_length);
+        put_label(parent, line, 49, 158, theme::text(), &font_mono_10);
+        std::snprintf(line, sizeof(line), "MONOTONIC %llu us",
+                      static_cast<unsigned long long>(record->raw.rf.timestamp_us));
+        put_label(parent, line, 49, 177, theme::text_muted(), &font_mono_10);
+    } else if(packet_detail_tab == 1U) {
+        put_label(parent, "CENTER", 49, 112, theme::pink(), &font_pixel_6x8);
+        std::snprintf(line, sizeof(line), "%.3f",
+                      static_cast<double>(record->raw.rf.center_frequency_hz) / 1000000.0);
+        put_label(parent, line, 49, 124, theme::cyan(), &font_pixel_18x24);
+        put_label(parent, "MHZ", 180, 136, theme::text_muted(), &font_pixel_6x8);
+        std::snprintf(line, sizeof(line), "BW %uK  SF%u  PRE %u",
+                      static_cast<unsigned>(record->raw.rf.bandwidth_hz / 1000U),
+                      record->raw.rf.spreading_factor, record->raw.rf.preamble_symbols);
+        put_label(parent, line, 49, 154, theme::text(), &font_pixel_6x8);
+        char coding_rate[8]{};
+        if(record->raw.rf.hasField(RfFieldCodingRate)) {
+            std::snprintf(coding_rate, sizeof(coding_rate), "4/%u",
+                          record->raw.rf.coding_rate_denominator);
+        } else {
+            std::snprintf(coding_rate, sizeof(coding_rate), "--");
+        }
+        std::snprintf(line, sizeof(line), "CR %s  SYNC %04X  PRF %u",
+                      coding_rate, record->raw.rf.sync_word, record->raw.rf.profile_id);
+        put_label(parent, line, 49, 168, theme::text(), &font_pixel_6x8);
+        char airtime[16]{};
+        char frequency_error[20]{};
+        if(record->raw.rf.hasField(RfFieldAirtime)) {
+            std::snprintf(airtime, sizeof(airtime), "%.2fMS",
+                          static_cast<double>(record->raw.rf.airtime_us) / 1000.0);
+        } else {
+            std::snprintf(airtime, sizeof(airtime), "--");
+        }
+        if(record->raw.rf.hasField(RfFieldFrequencyError)) {
+            std::snprintf(frequency_error, sizeof(frequency_error), "%ldHZ",
+                          static_cast<long>(record->raw.rf.frequency_error_hz));
+        } else {
+            std::snprintf(frequency_error, sizeof(frequency_error), "--");
+        }
+        std::snprintf(line, sizeof(line), "AIR %s  ERR %s", airtime, frequency_error);
+        put_label(parent, line, 49, 182, theme::text(), &font_pixel_6x8);
+        put_label(parent, "BLANK WHEN RADIO METADATA IS MISSING",
+                  49, 196, theme::text_muted(), &font_pixel_6x8);
+    } else if(packet_detail_tab == 2U) {
+        const lv_color_t state_color =
+            shown.state == DecodeState::Malformed ? theme::fault() :
+            (opened_by_stored_key ? theme::amber() : theme::lime());
+        put_label(parent, "STATE", 49, 112, theme::pink(), &font_pixel_6x8);
+        put_label(parent, decodeStateLabel(shown.state), 49, 124,
+                  state_color, &font_pixel_18x24);
+        put_label(parent, "KIND", 49, 154, theme::pink(), &font_pixel_6x8);
+        put_label(parent, packetKindLabel(shown), 85, 154,
+                  theme::text(), &font_pixel_6x8);
+        // A readable message gives its rows to the message: the port it was
+        // addressed to, the key that opened it, and the text itself. The key is
+        // stated so nobody mistakes a default-key read for broken encryption --
+        // and so nobody mistakes a channel they were given the secret for for
+        // one anybody within earshot could read. The default key stays lime
+        // because it carries the stronger claim, that this traffic was never
+        // private; a stored key gets the amber a via-net frame wears, the shade
+        // this firmware uses for a result with a caveat attached.
+        if(has_readable) {
+            char provenance[8 + kChannelKeyNameCapacity]{};
+            format_key_provenance(provenance, sizeof(provenance), key_state);
+            put_label(parent, "PORT", 49, 168, theme::pink(), &font_pixel_6x8);
+            std::snprintf(line, sizeof(line), "%s  %s",
+                          meshtasticPortLabel(readable.portnum), provenance);
+            put_label(parent, line, 85, 168,
+                      opened_by_stored_key ? theme::amber() : theme::lime(), &font_pixel_6x8);
+            if(readable.has_text) {
+                put_label(parent, "MSG", 49, 182, theme::pink(), &font_pixel_6x8);
+                lv_obj_t *message = put_label(parent, readable.text, 85, 182, theme::cyan(),
+                                              &font_mono_10);
+                lv_obj_set_width(message, theme::screen_width - 94);
+                lv_label_set_long_mode(message, LV_LABEL_LONG_WRAP);
+            } else {
+                std::snprintf(line, sizeof(line), "%u B APP PAYLOAD",
+                              static_cast<unsigned>(readable.payload_length));
+                put_label(parent, line, 49, 182, theme::text(), &font_pixel_6x8);
+            }
+        }
+        if(!has_readable && record->decoded.protocol == ProtocolId::Reticulum) {
+            LxmfMessage lxmf{};
+            if(read_frame_lxmf(*record, lxmf)) {
+                put_label(parent, "LXMF", 49, 168, theme::pink(), &font_pixel_6x8);
+                if(lxmf.has_title) {
+                    put_clipped_label(parent, lxmf.title, 85, 168, 220, theme::lime(),
+                                      &font_pixel_6x8);
+                } else if(lxmf.field_count > 0U) {
+                    std::snprintf(line, sizeof(line), "%u FIELDS",
+                                  static_cast<unsigned>(lxmf.field_count));
+                    put_label(parent, line, 85, 168, theme::lime(), &font_pixel_6x8);
+                } else {
+                    put_label(parent, "MESSAGE", 85, 168, theme::lime(), &font_pixel_6x8);
+                }
+                if(lxmf.has_content) {
+                    put_label(parent, "MSG", 49, 182, theme::pink(), &font_pixel_6x8);
+                    lv_obj_t *body = put_label(parent, lxmf.content, 85, 182, theme::cyan(),
+                                               &font_mono_10);
+                    lv_obj_set_width(body, theme::screen_width - 94);
+                    lv_label_set_long_mode(body, LV_LABEL_LONG_WRAP);
+                } else {
+                    put_label(parent, "NO MESSAGE BODY", 49, 182, theme::text_muted(),
+                              &font_pixel_6x8);
+                }
+            }
+        }
+        // A pointer frame gives its diagnostics rows to the pointer itself:
+        // the same commitment the web analyzer resolves, decoded from the raw
+        // bytes on the device, is the story this tab exists to tell.
+        ShelbyPointer shelby_pointer{};
+        if(decode_frame_shelby_pointer(*record, shelby_pointer)) {
+            std::snprintf(line, sizeof(line), "SHELBY POINTER  %s  CHUNK %u/%u",
+                          shelby_pointer.isCapture() ? "CAPTURE" : "BLOB",
+                          static_cast<unsigned>(shelby_pointer.chunk_index) + 1U,
+                          static_cast<unsigned>(shelby_pointer.chunk_count));
+            put_label(parent, line, 49, 168, theme::cyan(), &font_pixel_6x8);
+            std::snprintf(line, sizeof(line), "COMMIT 0x%02x%02x%02x%02x..%02x%02x%02x%02x",
+                          shelby_pointer.commitment[0], shelby_pointer.commitment[1],
+                          shelby_pointer.commitment[2], shelby_pointer.commitment[3],
+                          shelby_pointer.commitment[28], shelby_pointer.commitment[29],
+                          shelby_pointer.commitment[30], shelby_pointer.commitment[31]);
+            put_label(parent, line, 49, 182, theme::text(), &font_mono_10);
+            char expiry[16]{};
+            format_unix_date(shelby_pointer.expires_at_unix, expiry, sizeof(expiry));
+            std::snprintf(line, sizeof(line), "%lu B ON SHELBYNET  EXPIRES %s",
+                          static_cast<unsigned long>(shelby_pointer.size_bytes), expiry);
+            put_label(parent, line, 49, 196, theme::lime(), &font_pixel_6x8);
+        } else if (!has_readable) {
+            std::snprintf(line, sizeof(line), "FIELDS %08lX  ATTR %04X",
+                          static_cast<unsigned long>(record->decoded.present_fields),
+                          record->decoded.attributes);
+            put_label(parent, line, 49, 168, theme::text(), &font_pixel_6x8);
+            std::snprintf(line, sizeof(line), "PAY %u @ %u  FLAGS %08lX",
+                          record->decoded.payload_length, record->decoded.payload_offset,
+                          static_cast<unsigned long>(record->decoded.protocol_flags));
+            put_label(parent, line, 49, 182, theme::text(), &font_pixel_6x8);
+            format_protocol_detail();
+            put_clipped_label(parent, line, 49, 196, 260, theme::cyan(),
+                              &font_pixel_6x8);
+        }
+    } else if(packet_detail_tab == 3U) {
+        constexpr std::size_t bytes_per_page = 40U;
+        const std::size_t byte_count = record->raw.captured_length;
+        const std::size_t page_count = byte_count == 0U ? 1U :
+                                       (byte_count + bytes_per_page - 1U) / bytes_per_page;
+        if(packet_detail_byte_offset >= byte_count && byte_count != 0U) {
+            packet_detail_byte_offset = (page_count - 1U) * bytes_per_page;
+        }
+        const std::size_t page_index = packet_detail_byte_offset / bytes_per_page;
+        const std::size_t last_byte = byte_count == 0U ? 0U :
+                                      ((packet_detail_byte_offset + bytes_per_page) < byte_count
+                                           ? packet_detail_byte_offset + bytes_per_page : byte_count);
+        put_label(parent, "BYTES", 49, 112, theme::pink(), &font_pixel_6x8);
+        std::snprintf(line, sizeof(line), "%u-%u/%u",
+                      byte_count == 0U ? 0U : static_cast<unsigned>(packet_detail_byte_offset),
+                      byte_count == 0U ? 0U : static_cast<unsigned>(last_byte - 1U),
+                      static_cast<unsigned>(byte_count));
+        put_label(parent, line, 49, 124, theme::cyan(), &font_pixel_18x24);
+        for(std::size_t row = 0; row < 4; ++row) {
+            char hex[48]{};
+            std::size_t cursor = 0;
+            for(std::size_t column = 0; column < 10; ++column) {
+                const std::size_t offset = packet_detail_byte_offset + row * 10U + column;
+                if(offset >= record->raw.captured_length || cursor + 4 >= sizeof(hex)) break;
+                cursor += static_cast<std::size_t>(std::snprintf(
+                    hex + cursor, sizeof(hex) - cursor, "%02X ", record->raw.bytes[offset]));
+            }
+            put_label(parent, hex, 49, 152 + static_cast<lv_coord_t>(row) * 12,
+                      row == 0 ? theme::text() : theme::text_muted(), &font_mono_10);
+        }
+        std::snprintf(line, sizeof(line), "UP/DOWN  PAGE %u/%u",
+                      static_cast<unsigned>(page_index + 1U), static_cast<unsigned>(page_count));
+        put_label(parent, line, 49, 196, theme::pink(), &font_pixel_6x8);
+    } else {
+        const std::uint32_t fingerprint = packet_fingerprint(record->raw.bytes,
+                                                              record->raw.captured_length);
+        put_label(parent, "WRITER", 49, 112, theme::pink(), &font_pixel_6x8);
+        put_label(parent, "STATE", 49, 124, theme::text(), &font_pixel_18x24);
+        std::snprintf(line, sizeof(line), "FRAME #%llu  RADIO %u  ST %d",
+                      static_cast<unsigned long long>(record->sequence),
+                      record->raw.rf.radio_index, record->raw.rf.radio_status);
+        put_label(parent, line, 49, 154, theme::text(), &font_pixel_6x8);
+        std::snprintf(line, sizeof(line), "CAP %u  ORIG %u  %s",
+                      record->raw.captured_length, record->raw.original_length,
+                      record->raw.wasTruncated() ? "TRUNCATED" : "COMPLETE");
+        put_label(parent, line, 49, 168,
+                  record->raw.wasTruncated() ? theme::amber() : theme::lime(), &font_pixel_6x8);
+        const char *origin = record->raw.rf.origin == FrameOrigin::Synthetic ? "SYNTHETIC" :
+                             (record->raw.rf.origin == FrameOrigin::Net ? "NET" :
+                              (record->raw.rf.origin == FrameOrigin::Radio ? "RADIO" : "UNKNOWN"));
+        std::snprintf(line, sizeof(line), "ORIGIN %s%s", origin,
+                      record->raw.rf.origin == FrameOrigin::Synthetic ||
+                              record->raw.rf.origin == FrameOrigin::Net
+                          ? " / NOT OTA" : "");
+        put_label(parent, line, 49, 182, theme::text(), &font_pixel_6x8);
+        if(record->raw.rf.origin == FrameOrigin::Synthetic) {
+            std::snprintf(line, sizeof(line), "FNV32 %08lX   LSCAP %s  PCAP SKIP",
+                          static_cast<unsigned long>(fingerprint),
+                          native_capture_recording ? "SIM" : "OFF");
+        } else {
+            std::snprintf(line, sizeof(line), "FNV32 %08lX   LSCAP %s  PCAP %s",
+                          static_cast<unsigned long>(fingerprint),
+                          native_capture_recording ? "ON" : "OFF",
+                          pcap_recording ? "ON" : "OFF");
+        }
+        put_label(parent, line, 49, 196, theme::cyan(), &font_pixel_6x8);
+    }
+
+    draw_back_strip(parent);
+    return;
+    }
+#else
+    if(!simulator_packet_detail_sample_valid) (void)select_simulator_packet_for_detail();
+    const simulator::TrafficSample &selected_packet = simulator_packet_detail_sample;
+    DecodedPacket simulated_decoded{};
+    const bool simulator_decoder_attributed =
+        decode_simulator_packet(selected_packet, simulated_decoded);
+    const bool has_structural_decode =
+        simulator_decoder_attributed && simulated_decoded.state != DecodeState::Malformed;
+    const bool has_source_identity =
+        has_structural_decode &&
+        selected_packet.source_node != simulator::kNoNode &&
+        selected_packet.source_node < simulator::kNodeCount;
+    char packet_time[12]{};
+    format_simulator_clock(packet_time, sizeof(packet_time),
+                           selected_packet.timestamp_seconds_of_day);
+    add_status_bar(parent, "PACKET", "BAT 87%",
+                   app_settings.gps_enabled ? "GPS ON" : "GPS OFF", packet_time);
+    add_packet_detail_tabs(parent);
+
+    char detail_line[72]{};
+    char source_id[12]{};
+    char destination_id[12]{};
+    format_simulator_node_id(source_id, sizeof(source_id), selected_packet.source_node, false);
+    format_simulator_node_id(destination_id, sizeof(destination_id),
+                             selected_packet.destination_node, has_source_identity);
+    put_label(parent, "SRC", 49, 29, theme::pink(), &font_pixel_6x8);
+    put_label(parent, has_source_identity ? source_id : "--", 73, 29,
+              theme::text(), &font_pixel_6x8);
+    put_label(parent, "DST", 161, 29, theme::pink(), &font_pixel_6x8);
+    put_label(parent, has_source_identity ? destination_id : "--", 185, 29,
+              theme::text(), &font_pixel_6x8);
+    const char *packet_kind = simulator_packet_kind_label(selected_packet);
+    std::snprintf(detail_line, sizeof(detail_line), "%s  %s  %s  %u B",
+                  simulator_protocol_label(selected_packet.protocol),
+                  packet_kind, decodeStateLabel(simulated_decoded.state),
+                  static_cast<unsigned>(selected_packet.captured_bytes));
+    put_label(parent, detail_line, 49, 50,
+              simulated_decoded.state == DecodeState::Malformed
+                  ? theme::fault() : theme::amber(), &font_mono_10);
+    std::snprintf(detail_line, sizeof(detail_line), "SF%u  BW %.1fK  CR4/%u  0x%04X",
+                  selected_packet.spreading_factor,
+                  static_cast<double>(selected_packet.bandwidth_hz) / 1000.0,
+                  selected_packet.coding_rate_denominator, selected_packet.sync_word);
+    put_label(parent, detail_line, 49, 67, theme::text(), &font_mono_10);
+    std::snprintf(detail_line, sizeof(detail_line), "RSSI %.1f  SNR %+.1f DB  CRC %s",
+                  static_cast<double>(selected_packet.rssi_dbm_x10) / 10.0,
+                  static_cast<double>(selected_packet.snr_db_x10) / 10.0,
+                  selected_packet.crc_valid ? "OK" : "BAD");
+    put_label(parent, detail_line, 49, 84,
+              selected_packet.crc_valid ? theme::lime() : theme::fault(), &font_mono_10);
+    theme::rule_line(parent, 47, 103, 266);
+    constexpr std::size_t bytes_per_page = 40U;
+    const std::size_t byte_count = selected_packet.captured_bytes;
+    const std::size_t page_count = (byte_count + bytes_per_page - 1U) / bytes_per_page;
+    auto simulated_byte = [&](std::size_t offset) {
+        return selected_packet.byteAt(offset);
+    };
+    auto format_simulated_protocol_detail = [&]() {
+        if(!simulator_decoder_attributed) {
+            std::snprintf(detail_line, sizeof(detail_line), "UNCLASSIFIED / RAW BYTES ONLY");
+        } else if(simulated_decoded.state == DecodeState::Malformed &&
+                  (simulated_decoded.present_fields &
+                   ~static_cast<std::uint32_t>(FieldPayload)) == 0U) {
+            std::snprintf(detail_line, sizeof(detail_line), "STRUCTURE INVALID / NO SAFE HEADER FACTS");
+        } else if(simulated_decoded.protocol == ProtocolId::MeshCore &&
+                  simulated_decoded.state != DecodeState::Malformed) {
+            std::snprintf(detail_line, sizeof(detail_line), "ROUTE %u  TYPE %s  PATH %ux%u",
+                          static_cast<unsigned>(MeshCoreDecoder::routeType(simulated_decoded)),
+                          packetKindLabel(simulated_decoded),
+                          static_cast<unsigned>(MeshCoreDecoder::pathHashCount(simulated_decoded)),
+                          static_cast<unsigned>(MeshCoreDecoder::pathHashSize(simulated_decoded)));
+        } else if(simulated_decoded.protocol == ProtocolId::Reticulum &&
+                  simulated_decoded.state != DecodeState::Malformed) {
+            std::snprintf(detail_line, sizeof(detail_line), "H%u  HOPS %u  DEST PREFIX %08lX",
+                          ReticulumDecoder::headerType(simulated_decoded) ==
+                              ReticulumHeaderType::HeaderTwo ? 2U : 1U,
+                          static_cast<unsigned>(ReticulumDecoder::observedHops(simulated_decoded)),
+                          static_cast<unsigned long>(
+                              ReticulumDecoder::destinationHashPrefix(simulated_decoded)));
+        } else if(simulated_decoded.hasField(FieldPacketId)) {
+            std::snprintf(detail_line, sizeof(detail_line), "ID %08lX  CH %02X  HOPS %u/%u",
+                          static_cast<unsigned long>(simulated_decoded.packet_id),
+                          static_cast<unsigned>(simulated_decoded.channel),
+                          simulated_decoded.hop_limit, simulated_decoded.hop_start);
+        } else {
+            std::snprintf(detail_line, sizeof(detail_line), "FLAGS 0x%08lX  OFFSET %u",
+                          static_cast<unsigned long>(simulated_decoded.protocol_flags),
+                          simulated_decoded.payload_offset);
+        }
+    };
+    if(packet_detail_tab == 0U) {
+        format_simulated_protocol_detail();
+        put_label(parent, detail_line, 49, 116, theme::cyan(), &font_mono_10);
+        std::snprintf(detail_line, sizeof(detail_line), "FRAME #%llu   CAPTURED %u / ORIGINAL %u",
+                      static_cast<unsigned long long>(selected_packet.sequence),
+                      static_cast<unsigned>(selected_packet.captured_bytes),
+                      static_cast<unsigned>(selected_packet.captured_bytes));
+        put_label(parent, detail_line, 49, 139, theme::text(), &font_mono_10);
+        if(has_structural_decode) {
+            std::snprintf(detail_line, sizeof(detail_line), "PAYLOAD OFFSET %u   LENGTH %u",
+                          static_cast<unsigned>(selected_packet.payload_offset),
+                          static_cast<unsigned>(selected_packet.payload_bytes));
+        } else {
+            std::snprintf(detail_line, sizeof(detail_line), "PAYLOAD --   RAW CAPTURE %u B",
+                          static_cast<unsigned>(selected_packet.captured_bytes));
+        }
+        put_label(parent, detail_line, 49, 158, theme::text(), &font_mono_10);
+        std::snprintf(detail_line, sizeof(detail_line), "CAPTURE TIME %s", packet_time);
+        put_label(parent, detail_line, 49, 181, theme::text_muted(), &font_mono_10);
+    } else if(packet_detail_tab == 1U) {
+        put_label(parent, "CENTER", 49, 112, theme::pink(), &font_pixel_6x8);
+        std::snprintf(detail_line, sizeof(detail_line), "%.3f",
+                      static_cast<double>(selected_packet.center_frequency_hz) / 1000000.0);
+        put_label(parent, detail_line, 49, 124, theme::cyan(), &font_pixel_18x24);
+        put_label(parent, "MHZ", 180, 136, theme::text_muted(), &font_pixel_6x8);
+        std::snprintf(detail_line, sizeof(detail_line), "BW %uK  SF%u  PRE %u",
+                      static_cast<unsigned>(selected_packet.bandwidth_hz / 1000U),
+                      selected_packet.spreading_factor,
+                      selected_packet.preamble_symbols);
+        put_label(parent, detail_line, 49, 154, theme::text(), &font_pixel_6x8);
+        std::snprintf(detail_line, sizeof(detail_line), "CR 4/%u  SYNC %04X  PRF %u",
+                      selected_packet.coding_rate_denominator,
+                      selected_packet.sync_word, selected_packet.profile_id);
+        put_label(parent, detail_line, 49, 168, theme::text(), &font_pixel_6x8);
+        char frequency_error[20]{};
+        if(selected_packet.has_frequency_error) {
+            std::snprintf(frequency_error, sizeof(frequency_error), "%ldHZ",
+                          static_cast<long>(selected_packet.frequency_error_hz));
+        } else {
+            std::snprintf(frequency_error, sizeof(frequency_error), "--");
+        }
+        std::snprintf(detail_line, sizeof(detail_line), "AIR %.2fMS  ERR %s",
+                      static_cast<double>(selected_packet.airtime_us) / 1000.0,
+                      frequency_error);
+        put_label(parent, detail_line, 49, 182, theme::text(), &font_pixel_6x8);
+        put_label(parent, "RF VALUES STAY WITH THIS FRAME", 49, 196,
+                  theme::text_muted(), &font_pixel_6x8);
+    } else if(packet_detail_tab == 2U) {
+        const lv_color_t state_color =
+            simulated_decoded.state == DecodeState::Malformed
+                ? theme::fault() : theme::lime();
+        put_label(parent, "STATE", 49, 112, theme::pink(), &font_pixel_6x8);
+        put_label(parent, decodeStateLabel(simulated_decoded.state), 49, 124,
+                  state_color, &font_pixel_18x24);
+        put_label(parent, "KIND", 49, 154, theme::pink(), &font_pixel_6x8);
+        put_label(parent, packetKindLabel(simulated_decoded), 85, 154,
+                  theme::text(), &font_pixel_6x8);
+        std::snprintf(detail_line, sizeof(detail_line), "FIELDS %08lX  ATTR %04X",
+                      static_cast<unsigned long>(simulated_decoded.present_fields),
+                      simulated_decoded.attributes);
+        put_label(parent, detail_line, 49, 168, theme::text(), &font_pixel_6x8);
+        std::snprintf(detail_line, sizeof(detail_line), "PAY %u @ %u  FLAGS %08lX",
+                      simulated_decoded.payload_length, simulated_decoded.payload_offset,
+                      static_cast<unsigned long>(simulated_decoded.protocol_flags));
+        put_label(parent, detail_line, 49, 182, theme::text(), &font_pixel_6x8);
+        format_simulated_protocol_detail();
+        put_clipped_label(parent, detail_line, 49, 196, 260, theme::cyan(),
+                          &font_pixel_6x8);
+    } else if(packet_detail_tab == 3U) {
+        if(packet_detail_byte_offset >= byte_count) {
+            packet_detail_byte_offset = (page_count - 1U) * bytes_per_page;
+        }
+        const std::size_t page_index = packet_detail_byte_offset / bytes_per_page;
+        const std::size_t last_byte = (packet_detail_byte_offset + bytes_per_page) < byte_count
+            ? packet_detail_byte_offset + bytes_per_page : byte_count;
+        put_label(parent, "BYTES", 49, 112, theme::pink(), &font_pixel_6x8);
+        std::snprintf(detail_line, sizeof(detail_line), "%u-%u/%u",
+                      static_cast<unsigned>(packet_detail_byte_offset),
+                      static_cast<unsigned>(last_byte - 1U), static_cast<unsigned>(byte_count));
+        put_label(parent, detail_line, 49, 124, theme::cyan(), &font_pixel_18x24);
+        for(std::size_t row = 0; row < 4U; ++row) {
+            char hex[48]{};
+            std::size_t cursor = 0U;
+            for(std::size_t column = 0; column < 10U; ++column) {
+                const std::size_t offset = packet_detail_byte_offset + row * 10U + column;
+                if(offset >= byte_count || cursor + 4U >= sizeof(hex)) break;
+                cursor += static_cast<std::size_t>(std::snprintf(
+                    hex + cursor, sizeof(hex) - cursor, "%02X ", simulated_byte(offset)));
+            }
+            put_label(parent, hex, 49, 152 + static_cast<lv_coord_t>(row) * 12,
+                      row == 0U ? theme::text() : theme::text_muted(), &font_mono_10);
+        }
+        std::snprintf(detail_line, sizeof(detail_line), "UP/DOWN  PAGE %u/%u",
+                      static_cast<unsigned>(page_index + 1U), static_cast<unsigned>(page_count));
+        put_label(parent, detail_line, 49, 196, theme::pink(), &font_pixel_6x8);
+    } else {
+        std::uint32_t fingerprint = 2166136261U;
+        for(std::size_t offset = 0U; offset < byte_count; ++offset) {
+            fingerprint ^= simulated_byte(offset);
+            fingerprint *= 16777619U;
+        }
+        put_label(parent, "WRITER", 49, 112, theme::pink(), &font_pixel_6x8);
+        put_label(parent, "STATE", 49, 124, theme::text(), &font_pixel_18x24);
+        std::snprintf(detail_line, sizeof(detail_line), "FRAME #%llu  RADIO 0  RX",
+                      static_cast<unsigned long long>(selected_packet.sequence));
+        put_label(parent, detail_line, 49, 154, theme::text(), &font_pixel_6x8);
+        std::snprintf(detail_line, sizeof(detail_line), "CAP %u  ORIG %u  COMPLETE",
+                      static_cast<unsigned>(selected_packet.captured_bytes),
+                      static_cast<unsigned>(selected_packet.captured_bytes));
+        put_label(parent, detail_line, 49, 168, theme::lime(), &font_pixel_6x8);
+        std::snprintf(detail_line, sizeof(detail_line), "FNV32 %08lX",
+                      static_cast<unsigned long>(fingerprint));
+        put_label(parent, detail_line, 49, 182, theme::text(), &font_pixel_6x8);
+        put_label(parent,
+                  app_settings.capture_enabled
+                      ? "LSCAP REC  PCAP REC"
+                      : "LSCAP OFF  PCAP OFF",
+                  49, 196, app_settings.capture_enabled ? theme::cyan() : theme::amber(),
+                  &font_pixel_6x8);
+    }
+
+    draw_back_strip(parent);
+#endif
+}
+
+void build_map(lv_obj_t * parent)
+{
+#if defined(LILYSHARK_DEVICE)
+    {
+    add_status_bar(parent, "MAP");
+    const GpsStatus &gps = hardware_status.snapshot().gps;
+    std::array<LiveNodeSummary, 8> live_nodes{};
+    const std::size_t count = collect_live_nodes(live_nodes);
+    double origin_lat = 0.0;
+    double origin_lon = 0.0;
+    // Where the map is centred, best evidence first:
+    //   1. this deck's own GPS -- it is the deck being placed, so its own
+    //      receiver is the authority whenever it has a fix;
+    //   2. the phone's, shared over Bluetooth. Indoors the deck's patch
+    //      antenna frequently never fixes at all, and the map then had
+    //      nothing better than the average of whatever nodes happened to
+    //      report a position -- which is not where you are, and is why this
+    //      screen could sit over the middle of the bay while you stood in a
+    //      building;
+    //   3. that average, still, when there is no fix anywhere.
+    // The HUD says which of the three it is; a map that will not say where
+    // its centre came from is guessing at the reader's expense.
+    bool have_origin = gps.state == GpsState::Fix && gps.position_valid;
+    const bool origin_from_phone = !have_origin && phone_fix_usable(millis());
+    if (origin_from_phone) {
+        map_smooth_position(phone_fix.latitude_degrees, phone_fix.longitude_degrees,
+                            origin_lat, origin_lon);
+        have_origin = true;
+        if (map_panned) {
+            const double pan_rad = origin_lat * 0.017453292519943295;
+            origin_lat += map_pan_north_m / 110540.0;
+            origin_lon += map_pan_east_m / (111320.0 * std::cos(pan_rad));
+        }
+    } else if (have_origin) {
+        map_smooth_position(gps.latitude_degrees, gps.longitude_degrees,
+                            origin_lat, origin_lon);
+        if (map_panned) {
+            // Shift the view by the drag, in metres, so the same ground stays
+            // under the finger when the zoom changes.
+            const double pan_rad = origin_lat * 0.017453292519943295;
+            origin_lat += map_pan_north_m / 110540.0;
+            origin_lon += map_pan_east_m / (111320.0 * std::cos(pan_rad));
+        }
+    } else {
+        std::size_t positioned = 0;
+        for (std::size_t index = 0; index < count; ++index) {
+            if (!live_nodes[index].has_position) continue;
+            origin_lat += live_nodes[index].latitude_degrees;
+            origin_lon += live_nodes[index].longitude_degrees;
+            ++positioned;
+        }
+        if (positioned > 0U) {
+            origin_lat /= static_cast<double>(positioned);
+            origin_lon /= static_cast<double>(positioned);
+            have_origin = true;
+        }
+    }
+    std::array<MapMark, 9> marks{};
+    std::size_t mark_count = 0;
+    std::size_t unfixed = 0;
+    if (have_origin) {
+        // Named for where the fix came from. "YOU" on a phone fix is close
+        // enough to be useful and wrong enough to matter -- it is the phone
+        // that is there, and the deck only probably.
+        marks[mark_count++] = {origin_from_phone ? "PHONE" : "YOU",
+                               0.0, 0.0, true, false, -1};
+        const double lat_rad = origin_lat * 0.017453292519943295;
+        const double m_per_lat = 110540.0;
+        const double m_per_lon = 111320.0 * std::cos(lat_rad);
+        const std::size_t selected = count == 0U ? 0U : resolve_node_selection(live_nodes, count);
+        for (std::size_t index = 0; index < count; ++index) {
+            if (!live_nodes[index].has_position) {
+                ++unfixed;
+                continue;
+            }
+            if (mark_count >= marks.size()) continue;
+            MapMark mark{};
+            mark.name = live_nodes[index].label[0] != '\0' ? live_nodes[index].label : "NODE";
+            mark.east_m = (live_nodes[index].longitude_degrees - origin_lon) * m_per_lon;
+            mark.north_m = (live_nodes[index].latitude_degrees - origin_lat) * m_per_lat;
+            mark.selected = index == selected;
+            mark.node_index = static_cast<int>(index);
+            marks[mark_count++] = mark;
+        }
+    } else {
+        for (std::size_t index = 0; index < count; ++index) {
+            if (!live_nodes[index].has_position) ++unfixed;
+        }
+    }
+    char fix_line[40]{};
+    char detail[24]{};
+    if (have_origin) {
+        format_hemisphere_fix(fix_line, sizeof(fix_line), origin_lat, origin_lon);
+        if (origin_from_phone) {
+            // Said outright. These coordinates are the PHONE's, and a reader
+            // deciding whether to walk somewhere is owed the difference
+            // between a fix this radio took and one it was handed.
+            const std::size_t used = std::strlen(fix_line);
+            std::snprintf(fix_line + used, sizeof(fix_line) - used, "  VIA PHONE");
+            std::snprintf(detail, sizeof(detail), "PHONE GPS");
+        } else if (gps.state == GpsState::Fix && gps.position_valid) {
+            if (unfixed > 0U) {
+                std::snprintf(detail, sizeof(detail), "SAT %u +%u",
+                              static_cast<unsigned>(gps.satellites),
+                              static_cast<unsigned>(unfixed));
+            } else {
+                std::snprintf(detail, sizeof(detail), "SAT %u",
+                              static_cast<unsigned>(gps.satellites));
+            }
+        } else if (unfixed > 0U) {
+            std::snprintf(detail, sizeof(detail), "NET +%u", static_cast<unsigned>(unfixed));
+        } else {
+            std::snprintf(detail, sizeof(detail), "NET");
+        }
+        const double mpp = map_meters_per_pixel(origin_lat);
+#if defined(ESP_PLATFORM)
+        (void)ensure_field_map(origin_lat, origin_lon);
+#endif
+        const double accuracy_m = (gps.state == GpsState::Fix && gps.position_valid)
+            ? map_fix_accuracy_m(gps.hdop, gps.satellites) : 0.0;
+        plot_field_map(parent, marks.data(), mark_count, fix_line, detail, mpp,
+                       origin_lat, origin_lon, accuracy_m, false);
+    } else {
+        // Same plain language as the status bar: the operator wants to know
+        // whether a position exists, not which internal state the receiver is
+        // in. Device Status still shows the detail.
+        const char *reason = gps.state == GpsState::Disabled ? "GPS OFF"
+                                                             : "FINDING GPS";
+        // A black grid tells the operator nothing. While GPS acquires, show
+        // the baked imagery for the area the device was provisioned for, and
+        // only fall back to the muted grid when there is genuinely no map to
+        // draw. The centre used to be hardcoded to San Francisco.
+        // ensure_field_map needs the PSRAM tile buffer, which only exists on
+        // the real board; the host device-shell tests build this file without
+        // ESP_PLATFORM and simply get the muted grid.
+        double fallback_lat = 37.775;
+        double fallback_lon = -122.419;
+        bool have_imagery = false;
+#if defined(ESP_PLATFORM)
+        if(::lilyshark::hasBakedMapTiles()) {
+            fallback_lat = ::lilyshark::bakedMapTileLat();
+            fallback_lon = ::lilyshark::bakedMapTileLon();
+            have_imagery = ensure_field_map(fallback_lat, fallback_lon);
+        }
+#endif
+        plot_field_map(parent, nullptr, 0, "NO FIX", reason,
+                       map_meters_per_pixel(fallback_lat), fallback_lat,
+                       fallback_lon, 0.0, !have_imagery);
+    }
+    return;
+    }
+#else
+    add_simulator_live_status_bar(parent, "MAP");
+    if (!app_settings.gps_enabled) {
+        plot_field_map(parent, nullptr, 0, "NO FIX", "GPS OFF",
+                       map_meters_per_pixel(37.775), 37.775, -122.419, 0.0, true);
+        return;
+    }
+    double view_lat = 37.77490;
+    double view_lon = -122.41940;
+    simulator_you_latlon(view_lat, view_lon);
+    const double lat_rad = view_lat * 0.017453292519943295;
+    const double m_per_lat = 110540.0;
+    const double m_per_lon = 111320.0 * std::cos(lat_rad);
+    const std::size_t selected = resolve_simulator_node_selection();
+    const std::size_t heard = simulator_established_node_count();
+    std::array<MapMark, 9> marks{};
+    std::size_t mark_count = 0;
+    marks[mark_count++] = {"YOU", 0.0, 0.0, true, false, -1};
+    const std::size_t shown = heard < kFieldPeers.size() ? heard : kFieldPeers.size();
+    for (std::size_t index = 0; index < shown; ++index) {
+        MapMark mark{};
+        mark.name = kFieldPeers[index].name;
+        mark.east_m = (kFieldPeers[index].lon - view_lon) * m_per_lon;
+        mark.north_m = (kFieldPeers[index].lat - view_lat) * m_per_lat;
+        mark.selected = index == selected;
+        mark.node_index = static_cast<int>(index);
+        marks[mark_count++] = mark;
+    }
+    char fix_line[40]{};
+    char detail[20]{};
+    format_hemisphere_fix(fix_line, sizeof(fix_line), view_lat, view_lon);
+    const std::uint8_t sats = static_cast<std::uint8_t>(
+        9U + static_cast<std::uint32_t>(simulator_live_telemetry.tick() / 4U) % 4U);
+    std::snprintf(detail, sizeof(detail), "SAT %u", static_cast<unsigned>(sats));
+    (void)ensure_field_map(view_lat, view_lon);
+    plot_field_map(parent, marks.data(), mark_count, fix_line, detail,
+                   map_meters_per_pixel(view_lat), view_lat, view_lon,
+                   map_fix_accuracy_m(0.0f, sats), false);
+#endif
+}
+
+void build_survey(lv_obj_t * parent)
+{
+#if defined(LILYSHARK_DEVICE)
+    {
+    add_status_bar(parent, "SURVEY");
+    const std::uint32_t elapsed_ms = survey_running
+        ? survey_elapsed_ms : (survey_has_result ? 60000U : 0U);
+    const std::uint32_t bounded_ms = elapsed_ms > 60000U ? 60000U : elapsed_ms;
+    const SurveySnapshot &survey = survey_accumulator.snapshot();
+
+    put_label(parent, survey_running ? "CAPTURING" : (survey_has_result ? "COMPLETE" : "READY"),
+              10, 40,
+              survey_running ? theme::amber() : theme::lime(), &font_pixel_18x24);
+    char line[64]{};
+    std::snprintf(line, sizeof(line), "%luS/60S", static_cast<unsigned long>(bounded_ms / 1000U));
+    put_label(parent, line, 248, 88, theme::lime(), &font_pixel_6x8);
+
+    lv_obj_t *progress = theme::rect(parent, 9, 84, 221, 23, theme::background());
+    lv_obj_set_style_border_width(progress, 1, 0);
+    lv_obj_set_style_border_color(progress, theme::text_muted(), 0);
+    const lv_coord_t fill = static_cast<lv_coord_t>((bounded_ms * 215ULL) / 60000ULL);
+    if(fill > 0) theme::rect(progress, 3, 3, fill, 17, theme::lime());
+
+    put_label(parent, "FRAMES", 10, 118, theme::pink(), &font_pixel_6x8);
+    std::snprintf(line, sizeof(line), "%llu",
+                  static_cast<unsigned long long>(survey.total_frames));
+    put_label(parent, line, 10, 130, theme::text(), &font_pixel_18x24);
+    put_label(parent, "SOURCES", 110, 118, theme::pink(), &font_pixel_6x8);
+    std::snprintf(line, sizeof(line), "%u%s",
+                  static_cast<unsigned>(survey.unique_sources),
+                  survey.unique_sources_overflowed ? "+" : "");
+    put_label(parent, line, 110, 130, theme::text(), &font_pixel_18x24);
+    put_label(parent, "SNR", 220, 118, theme::pink(), &font_pixel_6x8);
+    if (!survey.has_best_snr) std::snprintf(line, sizeof(line), "--");
+    else std::snprintf(line, sizeof(line), "%+.1f",
+                       static_cast<double>(survey.best_snr_db_x10) / 10.0);
+    put_label(parent, line, 220, 130, theme::cyan(), &font_pixel_18x24);
+    put_label(parent, "CRC", 10, 164, theme::pink(), &font_pixel_6x8);
+    std::snprintf(line, sizeof(line), "%llu",
+                  static_cast<unsigned long long>(survey.crc_invalid_frames));
+    put_label(parent, line, 46, 164,
+              survey.crc_invalid_frames == 0 ? theme::cyan() : theme::fault(),
+              &font_pixel_6x8);
+    draw_survey_result_actions(parent, survey_has_result && !survey_running);
+    const bool spectrum_active = radio_service.spectrumStatus().active();
+    const bool receive_paused = survey_running && !radio_service.status().receiving;
+    const char *footer = spectrum_active ? "SPECTRUM SCANNING" :
+        (receive_paused ? "RX PAUSED" :
+         (survey_running ? "CAPTURING" :
+          (survey_has_result ? "COMPLETE" : "READY")));
+    draw_start_stop_strip(parent, footer,
+                          spectrum_active || survey_running ? theme::amber() : theme::pink(),
+                          survey_running ? "STOP" : "START",
+                          !spectrum_active, survey_running);
+    return;
+    }
+#else
+    add_simulator_live_status_bar(parent, "SURVEY");
+    const simulator::SurveySnapshot &survey = simulator_live_telemetry.survey();
+    const char *state = survey.running ? "CAPTURING" : (survey.complete ? "COMPLETE" : "READY");
+    put_label(parent, state, 10, 40,
+              survey.running ? theme::amber() : theme::lime(),
+              &font_pixel_18x24);
+    char value[40]{};
+    std::snprintf(value, sizeof(value), "%luS/60S",
+                  static_cast<unsigned long>(survey.elapsed_ms / 1000U));
+    put_label(parent, value, 248, 88, theme::lime(), &font_pixel_6x8);
+
+    lv_obj_t * progress = theme::rect(parent, 9, 84, 221, 23, theme::background());
+    lv_obj_set_style_border_width(progress, 1, 0);
+    lv_obj_set_style_border_color(progress, theme::text_muted(), 0);
+    const lv_coord_t fill = static_cast<lv_coord_t>(
+        (static_cast<std::uint64_t>(survey.elapsed_ms) * 215ULL) / 60000ULL);
+    if(fill > 0) theme::rect(progress, 3, 3, fill, 17, theme::lime());
+
+    put_label(parent, "FRAMES", 10, 118, theme::pink(), &font_pixel_6x8);
+    std::snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(survey.frames));
+    put_label(parent, value, 10, 130, theme::text(), &font_pixel_18x24);
+    put_label(parent, "SOURCES", 110, 118, theme::pink(), &font_pixel_6x8);
+    std::snprintf(value, sizeof(value), "%u", static_cast<unsigned>(survey.nodes_heard));
+    put_label(parent, value, 110, 130, theme::text(), &font_pixel_18x24);
+    put_label(parent, "SNR", 220, 118, theme::pink(), &font_pixel_6x8);
+    if (survey.frames == 0U) std::snprintf(value, sizeof(value), "--");
+    else std::snprintf(value, sizeof(value), "%+.1f",
+                       static_cast<double>(survey.best_snr_db_x10) / 10.0);
+    put_label(parent, value, 220, 130, theme::cyan(), &font_pixel_18x24);
+    put_label(parent, "CRC", 10, 164, theme::pink(), &font_pixel_6x8);
+    std::snprintf(value, sizeof(value), "%lu",
+                  static_cast<unsigned long>(survey.crc_invalid_frames));
+    put_label(parent, value, 46, 164,
+              survey.crc_invalid_frames == 0U ? theme::cyan() : theme::fault(),
+              &font_pixel_6x8);
+    draw_survey_result_actions(parent, survey.complete && !survey.running);
+    const char *footer = simulator_spectrum_scanning ? "SPECTRUM SCANNING" :
+        (survey.running ? "CAPTURING" :
+         (survey.complete ? "COMPLETE" : "READY"));
+    draw_start_stop_strip(parent, footer,
+                          simulator_spectrum_scanning || survey.running ? theme::amber()
+                                                                        : theme::pink(),
+                          survey.running ? "STOP" : "START",
+                          !simulator_spectrum_scanning, survey.running);
+#endif
+}
+
+#if defined(LILYSHARK_DEVICE)
+const char *runtime_event_type_label(RuntimeEventType type) noexcept
+{
+    switch(type) {
+        case RuntimeEventType::System: return "SYSTEM";
+        case RuntimeEventType::Radio: return "RADIO";
+        case RuntimeEventType::Profile: return "PROFILE";
+        case RuntimeEventType::Capture: return "CAPTURE";
+        case RuntimeEventType::Storage: return "STORAGE";
+        case RuntimeEventType::Spectrum: return "SPECTRUM";
+        case RuntimeEventType::Screenshot: return "SCREENSHOT";
+        case RuntimeEventType::Survey: return "SURVEY";
+        case RuntimeEventType::Hardware: return "HARDWARE";
+        case RuntimeEventType::Security: return "SECURITY";
+        case RuntimeEventType::Count: default: return "EVENT";
+    }
+}
+
+lv_color_t runtime_event_color(RuntimeEventSeverity severity) noexcept
+{
+    switch(severity) {
+        case RuntimeEventSeverity::Success: return theme::lime();
+        case RuntimeEventSeverity::Warning: return theme::amber();
+        case RuntimeEventSeverity::Error: return theme::fault();
+        case RuntimeEventSeverity::Info:
+        case RuntimeEventSeverity::Count:
+        default: return theme::cyan();
+    }
+}
+
+void record_runtime_event(RuntimeEventSeverity severity, RuntimeEventType type,
+                          const char *message) noexcept
+{
+    DiagnosticObservation marker{};
+    marker.timestamp_ms = static_cast<std::uint32_t>(esp_timer_get_time() / 1000ULL);
+    marker.has_frame = false;
+    marker.event_marker_count = 1U;
+    (void)rolling_diagnostics.ingest(marker);
+    const RuntimeEventAppendResult result = runtime_event_history.append(
+        static_cast<std::uint64_t>(esp_timer_get_time()), severity, type, message);
+    if(result != RuntimeEventAppendResult::Invalid &&
+       app_shell.route() == ShellRoute::Analyzer && current_screen == Screen::events &&
+       (events_scroll_offset > 0U || event_detail_open)) {
+        constexpr std::size_t maximum_visible = kEventsVisible;
+        const std::size_t maximum_offset = event_detail_open
+            ? (runtime_event_history.empty() ? 0U : runtime_event_history.size() - 1U)
+            : (runtime_event_history.size() > maximum_visible
+                ? runtime_event_history.size() - maximum_visible : 0U);
+        events_scroll_offset = events_scroll_offset < maximum_offset
+            ? events_scroll_offset + 1U : maximum_offset;
+    }
+    live_data_dirty = true;
+}
+#endif
+
+#if !defined(LILYSHARK_DEVICE)
+const char *simulator_event_kind_label(simulator::SimulatedEventKind kind) noexcept
+{
+    switch(kind) {
+        case simulator::SimulatedEventKind::NodeAppeared: return "NEW NODE";
+        case simulator::SimulatedEventKind::HighUtilization: return "HIGH UTIL";
+        case simulator::SimulatedEventKind::NodeSilent: return "NODE LOST";
+        case simulator::SimulatedEventKind::Interference: return "STRONG INT";
+        case simulator::SimulatedEventKind::TrafficBurst: return "RF BURST";
+        case simulator::SimulatedEventKind::CaptureReady: return "CAPTURE";
+        case simulator::SimulatedEventKind::SurveyComplete: return "SURVEY";
+        default: return "EVENT";
+    }
+}
+
+lv_color_t simulator_event_color(simulator::SimulatedEventSeverity severity) noexcept
+{
+    switch(severity) {
+        case simulator::SimulatedEventSeverity::Success: return theme::lime();
+        case simulator::SimulatedEventSeverity::Warning: return theme::amber();
+        case simulator::SimulatedEventSeverity::Error: return theme::fault();
+        case simulator::SimulatedEventSeverity::Info:
+        default: return theme::cyan();
+    }
+}
+
+void format_simulator_event_message(char *output, std::size_t capacity,
+                                    const simulator::EventSample &event) noexcept
+{
+    switch(event.kind) {
+        case simulator::SimulatedEventKind::NodeAppeared:
+            std::snprintf(output, capacity, "%s APPEARED WITH SNR %+.1f DB",
+                          simulator_node_name(event.node), static_cast<double>(event.value) / 10.0);
+            break;
+        case simulator::SimulatedEventKind::HighUtilization:
+            std::snprintf(output, capacity, "CHANNEL UTILIZATION REACHED %ld%%",
+                          static_cast<long>(event.value));
+            break;
+        case simulator::SimulatedEventKind::NodeSilent:
+            std::snprintf(output, capacity, "%s SILENT FOR %ld MINUTES",
+                          simulator_node_name(event.node), static_cast<long>(event.value));
+            break;
+        case simulator::SimulatedEventKind::Interference:
+            std::snprintf(output, capacity, "INTERFERENCE SPIKE NEAR %.3f MHZ",
+                          static_cast<double>(event.value) / 1000.0);
+            break;
+        case simulator::SimulatedEventKind::TrafficBurst:
+            std::snprintf(output, capacity, "TRAFFIC BURST REACHED %ld PKT/MIN",
+                          static_cast<long>(event.value));
+            break;
+        case simulator::SimulatedEventKind::SurveyComplete:
+            std::snprintf(output, capacity, "60-SECOND SURVEY CAPTURED %ld FRAMES",
+                          static_cast<long>(event.value));
+            break;
+        case simulator::SimulatedEventKind::CaptureReady:
+        default:
+            std::snprintf(output, capacity, "NATIVE CAPTURE AND PCAP WRITERS ARE READY");
+            break;
+    }
+}
+#endif
+
+void build_event_detail(lv_obj_t *parent)
+{
+#if defined(LILYSHARK_DEVICE)
+    add_status_bar(parent, "EVENT");
+#else
+    add_simulator_live_status_bar(parent, "EVENT");
+#endif
+    const char *time = "--:--";
+    const char *kind = "EVENT";
+    const char *message = "EVENT IS NO LONGER AVAILABLE.";
+    lv_color_t color = theme::text_muted();
+    char position[20]{};
+#if !defined(LILYSHARK_DEVICE)
+    char simulator_time[16]{};
+    char simulator_message[112]{};
+#endif
+#if defined(LILYSHARK_DEVICE)
+    const RuntimeEvent *event = runtime_event_history.newest(events_scroll_offset);
+    if(event != nullptr) {
+        const std::uint64_t uptime_seconds = event->timestamp_us / 1000000ULL;
+        static char event_time[16]{};
+        std::snprintf(event_time, sizeof(event_time), "%02llu:%02llu:%02llu",
+                      static_cast<unsigned long long>((uptime_seconds / 3600ULL) % 100ULL),
+                      static_cast<unsigned long long>((uptime_seconds / 60ULL) % 60ULL),
+                      static_cast<unsigned long long>(uptime_seconds % 60ULL));
+        time = event_time;
+        kind = runtime_event_type_label(event->type);
+        message = event->message;
+        color = runtime_event_color(event->severity);
+    }
+    std::snprintf(position, sizeof(position), "EVENT %u OF %u",
+                  static_cast<unsigned>(events_scroll_offset + 1U),
+                  static_cast<unsigned>(runtime_event_history.size()));
+#else
+    const simulator::EventsSnapshot &events = simulator_live_telemetry.events();
+    if(events.size == 0U) events_scroll_offset = 0U;
+    else if(events_scroll_offset >= events.size) events_scroll_offset = events.size - 1U;
+    const simulator::EventSample *event = events.newest(events_scroll_offset);
+    if(event != nullptr) {
+        format_simulator_clock(simulator_time, sizeof(simulator_time),
+                               event->timestamp_seconds_of_day);
+        format_simulator_event_message(simulator_message, sizeof(simulator_message), *event);
+        time = simulator_time;
+        kind = simulator_event_kind_label(event->kind);
+        message = simulator_message;
+        color = simulator_event_color(event->severity);
+    }
+    std::snprintf(position, sizeof(position), "EVENT %u OF %u",
+                  static_cast<unsigned>(events_scroll_offset + 1U),
+                  static_cast<unsigned>(events.size));
+#endif
+
+    put_label(parent, position, 8, 31, theme::pink(), &font_pixel_6x8);
+    put_label(parent, time, 8, 46, color, &font_pixel_18x24);
+    const lv_coord_t kind_x = 8 + static_cast<lv_coord_t>(std::strlen(time) * 18) + 10;
+    put_label(parent, kind, kind_x > 200 ? 200 : kind_x, 56, color, &font_pixel_6x8);
+    theme::rule_line(parent, 6, 76, 308, 1, theme::pink());
+    char body[120]{};
+    ascii_upper(body, sizeof(body), message);
+    lv_obj_t *detail = theme::label(parent, body, theme::text(), &font_mono_10);
+    lv_obj_set_pos(detail, 8, 88);
+    lv_obj_set_size(detail, 304, 108);
+    lv_label_set_long_mode(detail, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_line_space(detail, 4, 0);
+    draw_back_strip(parent);
+    draw_outline_rect(parent, 72, kEventBackY, 32, kEventBackH, theme::pink());
+    put_label(parent, "UP", 82, kEventBackY + 5, theme::pink(), &font_pixel_6x8);
+    draw_outline_rect(parent, 112, kEventBackY, 40, kEventBackH, theme::pink());
+    put_label(parent, "DOWN", 120, kEventBackY + 5, theme::pink(), &font_pixel_6x8);
+}
+
+void draw_events_range_footer(lv_obj_t *parent, std::size_t first, std::size_t visible,
+                              std::size_t count) noexcept
+{
+    if (count <= kEventsVisible) return;
+    char line[24]{};
+    std::snprintf(line, sizeof(line), "%u-%u / %u",
+                  static_cast<unsigned>(first + 1U),
+                  static_cast<unsigned>(first + visible),
+                  static_cast<unsigned>(count));
+    theme::rect(parent, 0, kEventsFooterY, 320, 20, lv_color_hex(0x050808));
+    put_label(parent, line, 8, kEventsFooterY + 6, theme::pink(), &font_pixel_6x8);
+    draw_up_down_chips(parent, kEventsFooterY + 4, first > 0U, first + visible < count);
+}
+
+/// One line of the message log, filled from the capture store on hardware and
+/// from the chat log in the simulator so both render the same way.
+struct MessageRow {
+    char who[16]{};
+    char when[10]{};
+    char route[8]{};
+    char snr[10]{};
+    const char *text = nullptr;
+    bool mine = false;
+    /// Set when one of the operator's stored channel keys opened this message,
+    /// empty for the key every radio ships with.
+    char key[kChannelKeyNameCapacity]{};
+};
+
+void draw_messages_empty(lv_obj_t *parent) noexcept
+{
+    draw_outline_rect(parent, 16, 84, 288, 92, theme::pink());
+    put_label(parent, "NO MESSAGES HEARD YET", 28, 96, theme::pink(), &font_mono_semibold_12);
+    put_label(parent, "EVERY TEXT MESSAGE THIS RADIO DECODES", 28, 120,
+              theme::text_muted(), &font_pixel_6x8);
+    put_label(parent, "LANDS HERE -- YOURS AND EVERYONE ELSE'S,", 28, 132,
+              theme::text_muted(), &font_pixel_6x8);
+    put_label(parent, "WITH WHO SENT IT AND HOW WELL IT ARRIVED.", 28, 144,
+              theme::text_muted(), &font_pixel_6x8);
+    put_label(parent, "START A CAPTURE ON SURVEY, OR JUST WAIT.", 28, 160,
+              theme::text_muted(), &font_pixel_6x8);
+}
+
+void draw_message_rows(lv_obj_t *parent, const MessageRow *rows, std::size_t count,
+                       std::size_t senders) noexcept
+{
+    // Summary panel, in the Home style: a labelled box with the numbers that
+    // say whether the log is worth reading.
+    draw_outline_rect(parent, 6, kMsgSummaryY, 308, 34, theme::pink());
+    char value[24]{};
+    put_label(parent, "MESSAGES", 12, kMsgSummaryY + 4, theme::pink(), &font_pixel_6x8);
+    std::snprintf(value, sizeof(value), "%u", static_cast<unsigned>(count));
+    put_label(parent, value, 12, kMsgSummaryY + 15, theme::text(), &font_mono_semibold_12);
+    put_label(parent, "SENDERS", 116, kMsgSummaryY + 4, theme::pink(), &font_pixel_6x8);
+    std::snprintf(value, sizeof(value), "%u", static_cast<unsigned>(senders));
+    put_label(parent, value, 116, kMsgSummaryY + 15, theme::cyan(), &font_mono_semibold_12);
+    put_label(parent, "NEWEST", 220, kMsgSummaryY + 4, theme::pink(), &font_pixel_6x8);
+    put_clipped_label(parent, count > 0 ? rows[0].when : "--", 220, kMsgSummaryY + 15, 88,
+                      theme::text(), &font_mono_semibold_12);
+
+    if (count == 0U) {
+        draw_messages_empty(parent);
+        return;
+    }
+    const std::size_t visible = count < kMsgVisible ? count : kMsgVisible;
+    for (std::size_t index = 0; index < visible; ++index) {
+        const MessageRow &row = rows[index];
+        const lv_coord_t y = kMsgFirstY + static_cast<lv_coord_t>(index) * kMsgRowH;
+        const bool keyed = row.key[0] != '\0';
+        // The same left/right edge language the chat log uses, so a message
+        // you sent looks the same wherever you meet it. A message one of the
+        // operator's own keys opened wears the amber a via-net line wears, and
+        // names the key beside the sender, so it can never be mistaken for
+        // traffic anybody within earshot could read.
+        theme::rect(parent, row.mine ? 310 : 4, y, 6, 28,
+                    keyed ? theme::amber() : (row.mine ? theme::pink() : theme::cyan()));
+        const lv_coord_t text_x = row.mine ? 58 : 14;
+        char header[64]{};
+        if(keyed) {
+            std::snprintf(header, sizeof(header), "%s  %s  %s  KEY %s", row.when, row.who,
+                          row.route, row.key);
+        } else {
+            std::snprintf(header, sizeof(header), "%s  %s  %s", row.when, row.who, row.route);
+        }
+        // A received row starts at x=14 and the SNR reading begins at 254, so
+        // the wider clip a named key needs still stops short of it.
+        put_clipped_label(parent, header, text_x, y, row.mine ? 190 : 236,
+                          keyed ? theme::amber()
+                                : (row.mine ? theme::pink() : theme::cyan()),
+                          &font_pixel_6x8);
+        if (row.snr[0] != '\0') {
+            put_label(parent, row.snr, 254, y, theme::lime(), &font_pixel_6x8);
+        }
+        put_clipped_label(parent, row.text != nullptr ? row.text : "", text_x, y + 11,
+                          row.mine ? 248 : 292, theme::text(), &font_mono_semibold_12);
+        theme::rule_line(parent, 6, y + 30, 308, 1, theme::grid());
+    }
+    if (count > visible) {
+        char more[28]{};
+        std::snprintf(more, sizeof(more), "%u OLDER NOT SHOWN",
+                      static_cast<unsigned>(count - visible));
+        put_label(parent, more, 12, kToolStripY - 12, theme::text_muted(), &font_pixel_6x8);
+    }
+}
+
+void build_messages(lv_obj_t * parent)
+{
+#if defined(LILYSHARK_DEVICE)
+    add_status_bar(parent, "MESSAGES");
+    std::array<LiveNodeSummary, 8> nodes{};
+    const std::size_t node_count = collect_live_nodes(nodes);
+    std::array<MessageRow, 16> rows{};
+    std::array<char[kChatTextCapacity], 16> texts{};
+    // Keep full LXMF source hashes separate from Meshtastic node numbers.
+    std::array<std::array<std::uint8_t, kLxmfHashLength + 1>, 16> senders{};
+    std::size_t sender_count = 0;
+    std::size_t count = 0;
+    const auto &store = capture_runtime.frames();
+    for (std::size_t age = 0; age < store.size() && count < rows.size(); ++age) {
+        const FrameRecord *record = store.newest(age);
+        if (record == nullptr) continue;
+        if (record->decoded.payload_length == 0U) continue;
+        if (record->raw.captured_length <
+            static_cast<std::uint16_t>(record->decoded.payload_offset +
+                                       record->decoded.payload_length)) {
+            continue;
+        }
+        // Every kind of readable text lands here: a Meshtastic message under
+        // the default key or under a key the operator stored, or an
+        // unencrypted LXMF message inside a Reticulum frame. The screen says
+        // "every text message heard", and without the other branches it was
+        // quietly default-key Meshtastic only.
+        char lxmf_text[kChatTextCapacity]{};
+        MeshtasticPayload payload{};
+        MeshtasticKeyState key_state{};
+        LxmfMessage lxmf{};
+        std::array<std::uint8_t, kLxmfHashLength + 1> sender{};
+        sender[0] = static_cast<std::uint8_t>(record->decoded.protocol);
+        bool is_lxmf = false;
+        if (record->decoded.protocol == ProtocolId::Meshtastic) {
+            if (!read_frame_payload(*record, payload, key_state)) continue;
+            if (!payload.has_text) continue;
+            std::memcpy(sender.data() + 1, &record->decoded.source, sizeof(record->decoded.source));
+        } else if (record->decoded.protocol == ProtocolId::Reticulum) {
+            if (!read_frame_lxmf(*record, lxmf)) continue;
+            if (!lxmf.has_content) continue;
+            std::memcpy(sender.data() + 1, lxmf.source_hash, kLxmfHashLength);
+            std::snprintf(lxmf_text, sizeof(lxmf_text), "%s", lxmf.content);
+            is_lxmf = true;
+        } else {
+            continue;
+        }
+        MessageRow &row = rows[count];
+        const char *key_name = stored_key_name(key_state);
+        if (key_name != nullptr) std::snprintf(row.key, sizeof(row.key), "%s", key_name);
+        row.mine = !is_lxmf && record->decoded.source == localMeshtasticNodeNum();
+        if (is_lxmf) {
+            std::snprintf(row.who, sizeof(row.who), "RNS %02x%02x%02x%02x...",
+                          lxmf.source_hash[0], lxmf.source_hash[1],
+                          lxmf.source_hash[2], lxmf.source_hash[3]);
+        } else if (row.mine) {
+            std::snprintf(row.who, sizeof(row.who), "YOU");
+        } else {
+            const char *label = nullptr;
+            for (std::size_t index = 0; index < node_count; ++index) {
+                if (nodes[index].id == record->decoded.source && nodes[index].label[0] != '\0') {
+                    label = nodes[index].label;
+                    break;
+                }
+            }
+            if (label != nullptr) {
+                std::snprintf(row.who, sizeof(row.who), "%s", label);
+            } else {
+                std::snprintf(row.who, sizeof(row.who), "!%04lx",
+                              static_cast<unsigned long>(record->decoded.source & 0xffffU));
+            }
+        }
+        format_age(row.when, sizeof(row.when), record->raw.rf.timestamp_us);
+        std::snprintf(row.route, sizeof(row.route), "%s",
+                      is_lxmf ? "LXMF"
+                              : (record->decoded.destination == 0xffffffffU ? "ALL" : "DM"));
+        std::snprintf(row.snr, sizeof(row.snr), "%+.1f",
+                      static_cast<double>(record->raw.rf.snr_db_x10) / 10.0);
+        std::snprintf(texts[count], kChatTextCapacity, "%s",
+                      is_lxmf ? lxmf_text : payload.text);
+        row.text = texts[count];
+        bool seen = false;
+        for (std::size_t index = 0; index < sender_count; ++index) {
+            if (senders[index] == sender) { seen = true; break; }
+        }
+        if (!seen && sender_count < senders.size()) senders[sender_count++] = sender;
+        ++count;
+    }
+    draw_message_rows(parent, rows.data(), count, sender_count);
+#else
+    add_simulator_live_status_bar(parent, "MESSAGES");
+    std::array<MessageRow, 16> rows{};
+    std::array<std::uint32_t, 16> senders{};
+    std::size_t sender_count = 0;
+    std::size_t count = 0;
+    for (std::size_t offset = 0; offset < chat_log_count && count < rows.size(); ++offset) {
+        const std::size_t slot =
+            (chat_log_start + chat_log_count - 1U - offset) % kChatLogCapacity;
+        const ChatLine &line = chat_log[slot];
+        if (line.text[0] == '\0') continue;
+        MessageRow &row = rows[count];
+        row.mine = line.mine;
+        std::snprintf(row.key, sizeof(row.key), "%s", line.key_name);
+        std::snprintf(row.who, sizeof(row.who), "%s", line.mine ? "YOU" : line.from);
+        std::snprintf(row.when, sizeof(row.when), "%s",
+                      line.when[0] != '\0' ? line.when : "--");
+        std::snprintf(row.route, sizeof(row.route), "%s",
+                      line.peer == 0xffffffffU ? "ALL" : "DM");
+        row.text = line.text;
+        bool seen = false;
+        for (std::size_t index = 0; index < sender_count; ++index) {
+            if (senders[index] == line.peer) { seen = true; break; }
+        }
+        if (!seen && sender_count < senders.size()) senders[sender_count++] = line.peer;
+        ++count;
+    }
+    draw_message_rows(parent, rows.data(), count, sender_count);
+#endif
+}
+
+#if !defined(LILYSHARK_DEVICE)
+void stage_simulated_watch() noexcept;
+#endif
+
+/// The way into WATCH from Events, by touch or by W. Coloured by what is
+/// waiting there.
+void draw_watch_chip(lv_obj_t *parent) noexcept
+{
+#if !defined(LILYSHARK_DEVICE)
+    stage_simulated_watch();
+#endif
+    const IdentityWatch *watch = identity_watch();
+    const IdentityAlert *worst = watch == nullptr ? nullptr : watch->alert(0U);
+    const lv_color_t color = worst == nullptr ? theme::text_muted()
+                             : worst->weight == IdentityWeight::Alert ? theme::fault()
+                                                                      : theme::amber();
+    put_label(parent, "W WATCH", 264, 26, color, &font_pixel_6x8);
+}
+
+void build_events(lv_obj_t * parent)
+{
+    if(event_detail_open) {
+        build_event_detail(parent);
+        return;
+    }
+#if defined(LILYSHARK_DEVICE)
+    {
+    add_status_bar(parent, "EVENTS");
+    if(runtime_event_history.empty()) {
+        draw_watch_chip(parent);
+        draw_outline_rect(parent, 8, 70, 304, 88, theme::pink());
+        put_label(parent, "NO EVENTS YET", 16, 86, theme::pink(), &font_pixel_6x8);
+        put_label(parent, "HARDWARE AND ANALYZER ACTIONS APPEAR HERE.", 16, 108,
+                  theme::text_muted(), &font_pixel_6x8);
+        return;
+    }
+
+    const std::size_t maximum_offset = runtime_event_history.size() > kEventsVisible
+        ? runtime_event_history.size() - kEventsVisible : 0U;
+    if(events_scroll_offset > maximum_offset) events_scroll_offset = maximum_offset;
+    const std::size_t remaining = runtime_event_history.size() - events_scroll_offset;
+    const std::size_t visible = remaining < kEventsVisible ? remaining : kEventsVisible;
+    put_label(parent, "TIME", 7, 26, theme::pink(), &font_pixel_6x8);
+    put_label(parent, "KIND", 57, 26, theme::pink(), &font_pixel_6x8);
+    draw_watch_chip(parent);
+    theme::rule_line(parent, 6, 36, 308, 1, theme::pink());
+    for(std::size_t index = 0; index < visible; ++index) {
+        const RuntimeEvent *event = runtime_event_history.newest(events_scroll_offset + index);
+        if(event == nullptr) continue;
+        const std::uint64_t uptime_seconds = event->timestamp_us / 1000000ULL;
+        char time[12]{};
+        std::snprintf(time, sizeof(time), "%02llu:%02llu",
+                      static_cast<unsigned long long>((uptime_seconds / 3600ULL) % 100ULL),
+                      static_cast<unsigned long long>((uptime_seconds / 60ULL) % 60ULL));
+        const lv_color_t color = runtime_event_color(event->severity);
+        const lv_coord_t y = kEventsFirstY + static_cast<lv_coord_t>(index) * kEventsRowH;
+        const bool selected = index == 0U;
+        if(selected) {
+            theme::rect(parent, 0, y - 2, 320, kEventsRowH, lv_color_hex(0x0C1A18));
+            theme::rect(parent, 0, y - 2, 3, kEventsRowH, theme::pink());
+        }
+        const lv_color_t row_color = selected ? theme::pink() : color;
+        put_label(parent, time, 7, y, row_color, &font_mono_10);
+        put_label(parent, runtime_event_type_label(event->type), 57, y, row_color,
+                  &font_pixel_6x8);
+        char body[120]{};
+        ascii_upper(body, sizeof(body), event->message);
+        put_clipped_label(parent, body, 7, y + 15, 296,
+                          selected ? theme::text() : theme::text(), &font_mono_10);
+        if(selected) put_label(parent, ">", 306, y + 14, theme::pink(), &font_pixel_6x8);
+        theme::rule_line(parent, 6, y + 28, 308, 1, theme::grid());
+    }
+    draw_events_range_footer(parent, events_scroll_offset, visible,
+                             runtime_event_history.size());
+    return;
+    }
+#else
+    add_simulator_live_status_bar(parent, "EVENTS");
+    const simulator::EventsSnapshot &events = simulator_live_telemetry.events();
+    if (events.size == 0U) {
+        draw_outline_rect(parent, 8, 70, 304, 88, theme::pink());
+        put_label(parent, "NO EVENTS YET", 16, 86, theme::pink(), &font_pixel_6x8);
+        put_label(parent, "HARDWARE AND ANALYZER ACTIONS APPEAR HERE.", 16, 108,
+                  theme::text_muted(), &font_pixel_6x8);
+        return;
+    }
+    const std::size_t maximum_offset = events.size > kEventsVisible
+        ? events.size - kEventsVisible : 0U;
+    if(events_scroll_offset > maximum_offset) events_scroll_offset = maximum_offset;
+    const std::size_t remaining = events.size - events_scroll_offset;
+    const std::size_t visible = remaining < kEventsVisible ? remaining : kEventsVisible;
+    put_label(parent, "TIME", 7, 26, theme::pink(), &font_pixel_6x8);
+    put_label(parent, "KIND", 61, 26, theme::pink(), &font_pixel_6x8);
+    draw_watch_chip(parent);
+    theme::rule_line(parent, 6, 36, 308, 1, theme::pink());
+    for(std::size_t index = 0U; index < visible; ++index) {
+        const simulator::EventSample *event = events.newest(events_scroll_offset + index);
+        if(event == nullptr) continue;
+        const lv_coord_t y = kEventsFirstY + static_cast<lv_coord_t>(index) * kEventsRowH;
+        const bool selected = index == 0U;
+        if(selected) {
+            theme::rect(parent, 0, y - 2, 320, kEventsRowH, lv_color_hex(0x0C1A18));
+            theme::rect(parent, 0, y - 2, 3, kEventsRowH, theme::pink());
+        }
+        const lv_color_t row_color = selected ? theme::pink() :
+                                                simulator_event_color(event->severity);
+        char time[16]{};
+        char detail[112]{};
+        format_simulator_clock(time, sizeof(time), event->timestamp_seconds_of_day);
+        format_simulator_event_message(detail, sizeof(detail), *event);
+        ascii_upper(detail, sizeof(detail), detail);
+        put_label(parent, time, 7, y, row_color, &font_mono_10);
+        put_label(parent, simulator_event_kind_label(event->kind), 61, y,
+                  row_color, &font_pixel_6x8);
+        put_clipped_label(parent, detail, 7, y + 15, 296, theme::text(), &font_mono_10);
+        if(selected) put_label(parent, ">", 306, y + 14, theme::pink(), &font_pixel_6x8);
+        theme::rule_line(parent, 6, y + 28, 308, 1, theme::grid());
+    }
+    draw_events_range_footer(parent, events_scroll_offset, visible, events.size);
+
+#endif
+}
+
+// ── Identity watch ──────────────────────────────────────────────────────────
+
+#if !defined(LILYSHARK_DEVICE)
+/// The simulator has no radio, so WATCH shows a staged hour. The frames are
+/// invented; the findings are not, because they come out of the same class the
+/// deck runs.
+constexpr std::uint64_t kSimulatedWatchNowUs = 60ULL * 60000000ULL;
+
+void stage_simulated_watch() noexcept
+{
+    static bool staged = false;
+    if(staged) return;
+    staged = true;
+    IdentityWatch &watch = *identity_watch();
+    const MeshtasticDecoder decoder{};
+    auto hear = [&](unsigned minute, const MeshtasticEncodeRequest &request) {
+        std::uint8_t bytes[kMaxFrameBytes]{};
+        const std::size_t length = encodeMeshtasticFrame(request, bytes, sizeof(bytes));
+        FrameRecord record{};
+        (void)record.raw.assignPayload(bytes, length);
+        record.raw.rf.timestamp_us = static_cast<std::uint64_t>(minute) * 60000000ULL;
+        record.raw.rf.direction = FrameDirection::Receive;
+        record.raw.rf.origin = FrameOrigin::Radio;
+        record.raw.rf.crc = CrcStatus::Valid;
+        (void)decoder.decode(record.raw, builtinProfiles()[0], record.decoded);
+        (void)watch.observe(record, nullptr, localMeshtasticNodeNum());
+    };
+    auto keypair = [](std::uint8_t seed) {
+        std::uint8_t entropy[32];
+        for(std::size_t index = 0; index < sizeof(entropy); ++index) {
+            entropy[index] = static_cast<std::uint8_t>(seed * 37U + index * 11U);
+        }
+        MeshtasticPkcKeypair pair{};
+        (void)meshtasticPkcGenerateKeypair(entropy, pair);
+        return pair;
+    };
+    auto announce = [&](unsigned minute, std::uint32_t node, const char *name,
+                        const MeshtasticPkcKeypair *identity) {
+        MeshtasticEncodeRequest request{};
+        request.from_node = node;
+        request.packet_id = 0x1000U + minute * 16U + (node & 0x0fU);
+        request.port = MeshtasticPort::NodeInfo;
+        request.long_name = name;
+        request.short_name = name;
+        request.identity = identity;
+        hear(minute, request);
+    };
+    auto say = [&](unsigned minute, std::uint32_t node, std::uint32_t packet, const char *words) {
+        MeshtasticEncodeRequest request{};
+        request.from_node = node;
+        request.packet_id = packet;
+        request.port = MeshtasticPort::TextMessage;
+        request.text = words;
+        hear(minute, request);
+    };
+    const MeshtasticPkcKeypair ridge = keypair(1U);
+    const MeshtasticPkcKeypair relay = keypair(2U);
+    const MeshtasticPkcKeypair camp = keypair(3U);
+    const MeshtasticPkcKeypair hill = keypair(4U);
+    const MeshtasticPkcKeypair stranger = keypair(9U);
+    const std::uint32_t ridge_node = meshtasticNodeNumForKey(ridge.public_key);
+    announce(1U, ridge_node, "RDGE", &ridge);
+    announce(2U, 0x336a1b2cU, "RLY3", &relay);
+    announce(3U, 0x7c1e09a4U, "CAMP", &camp);
+    announce(4U, 0x51d2f0e7U, "HILL", &hill);
+    announce(5U, 0x2b90c6d1U, "NODE", nullptr);
+    say(20U, 0x336a1b2cU, 0x2001U, "Bridge is out. Go north.");
+    say(20U, 0x336a1b2cU, 0x2001U, "Bridge is fine. Go ahead.");
+    announce(31U, 0x51d2f0e7U, "HILL", nullptr);
+    announce(44U, 0x7c1e09a4U, "CAMP", &stranger);
+    announce(52U, ridge_node, "RDGE", &stranger);
+    say(57U, localMeshtasticNodeNum(), 0x2002U, "Ignore my last message.");
+    say(59U, localMeshtasticNodeNum(), 0x2003U, "Meet at the south gate.");
+}
+#endif
+
+constexpr lv_coord_t kWatchChipX = 252;
+constexpr lv_coord_t kWatchClearX = 160;
+constexpr lv_coord_t kWatchClearW = 48;
+constexpr lv_coord_t kWatchAcceptX = 216;
+constexpr lv_coord_t kWatchAcceptW = 96;
+
+std::uint64_t identity_now_us() noexcept
+{
+#if defined(LILYSHARK_DEVICE)
+    return static_cast<std::uint64_t>(esp_timer_get_time());
+#else
+    return kSimulatedWatchNowUs;
+#endif
+}
+
+void format_identity_age(char *output, std::size_t capacity, std::uint64_t then_us) noexcept
+{
+    const std::uint64_t now_us = identity_now_us();
+    const std::uint64_t minutes = now_us > then_us ? (now_us - then_us) / 60000000ULL : 0U;
+    if(minutes == 0U) std::snprintf(output, capacity, "NOW");
+    else if(minutes < 60U) std::snprintf(output, capacity, "%uM", static_cast<unsigned>(minutes));
+    else std::snprintf(output, capacity, "%uH", static_cast<unsigned>(minutes / 60U));
+}
+
+void format_identity_node(char *output, std::size_t capacity, const IdentityAlert &alert) noexcept
+{
+    if(alert.node == 0U) {
+        std::snprintf(output, capacity, "THIS MESH");
+    } else if(alert.finding == IdentityFinding::OwnNumberInUse) {
+        std::snprintf(output, capacity, "YOU !%08lx", static_cast<unsigned long>(alert.node));
+    } else if(alert.label[0] != '\0') {
+        std::snprintf(output, capacity, "%s !%08lx", alert.label,
+                      static_cast<unsigned long>(alert.node));
+    } else {
+        std::snprintf(output, capacity, "!%08lx", static_cast<unsigned long>(alert.node));
+    }
+}
+
+lv_color_t identity_weight_color(IdentityWeight weight) noexcept
+{
+    return weight == IdentityWeight::Alert ? theme::fault() : theme::amber();
+}
+
+/// A new key is waiting on the operator's word.
+bool identity_key_pending(const IdentityAlert &alert) noexcept
+{
+    IdentityNodeView view{};
+    return (alert.finding == IdentityFinding::KeyChanged ||
+            alert.finding == IdentityFinding::KeyMismatch) &&
+           identity_watch() != nullptr && identity_watch()->findNode(alert.node, view) &&
+           view.has_candidate_key;
+}
+
+void build_identity_detail(lv_obj_t *parent, const IdentityAlert &alert) noexcept
+{
+    const lv_color_t color = identity_weight_color(alert.weight);
+    char who[24]{};
+    char line[48]{};
+    format_identity_node(who, sizeof(who), alert);
+    std::snprintf(line, sizeof(line), "%s", alert.weight == IdentityWeight::Alert ? "ALERT" : "CHECK");
+    put_label(parent, line, 8, 30, color, &font_pixel_6x8);
+    char age[8]{};
+    format_identity_age(age, sizeof(age), alert.last_us);
+    std::snprintf(line, sizeof(line), "HEARD %u%s  LAST %s", static_cast<unsigned>(alert.count),
+                  alert.count == 1U ? " TIME" : " TIMES", age);
+    put_label(parent, line, 48, 30, theme::text_muted(), &font_pixel_6x8);
+    put_label(parent, identityFindingTitle(alert.finding), 8, 42, color, &font_mono_semibold_12);
+    put_label(parent, who, 8, 60, theme::cyan(), &font_mono_10);
+    theme::rule_line(parent, 6, 76, 308, 1, theme::pink());
+
+    lv_obj_t *what = theme::label(parent, identityFindingExplanation(alert.finding),
+                                  theme::text(), &font_mono_10);
+    lv_obj_set_pos(what, 8, 84);
+    lv_obj_set_size(what, 304, 62);
+    lv_label_set_long_mode(what, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_line_space(what, 2, 0);
+    lv_obj_t *advice = theme::label(parent,
+                                    identity_accept_armed
+                                        ? "Press A again to send your private messages to the "
+                                          "new key from now on."
+                                        : identityFindingAdvice(alert.finding),
+                                    identity_accept_armed ? theme::amber() : theme::cyan(),
+                                    &font_mono_10);
+    lv_obj_set_pos(advice, 8, 150);
+    lv_obj_set_size(advice, 304, 48);
+    lv_label_set_long_mode(advice, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_line_space(advice, 2, 0);
+
+    draw_back_strip(parent);
+    draw_outline_rect(parent, 72, kEventBackY, 32, kEventBackH, theme::pink());
+    put_label(parent, "UP", 82, kEventBackY + 5, theme::pink(), &font_pixel_6x8);
+    draw_outline_rect(parent, 112, kEventBackY, 40, kEventBackH, theme::pink());
+    put_label(parent, "DOWN", 120, kEventBackY + 5, theme::pink(), &font_pixel_6x8);
+    draw_outline_rect(parent, kWatchClearX, kEventBackY, kWatchClearW, kEventBackH, theme::pink());
+    put_label(parent, "CLEAR", kWatchClearX + 9, kEventBackY + 5, theme::pink(), &font_pixel_6x8);
+    if(identity_key_pending(alert)) {
+        draw_outline_rect(parent, kWatchAcceptX, kEventBackY, kWatchAcceptW, kEventBackH,
+                          theme::amber());
+        put_label(parent, identity_accept_armed ? "A CONFIRM" : "A ACCEPT KEY", kWatchAcceptX + 12,
+                  kEventBackY + 5, theme::amber(), &font_pixel_6x8);
+    }
+}
+
+void build_identity(lv_obj_t *parent)
+{
+#if defined(LILYSHARK_DEVICE)
+    add_status_bar(parent, "WATCH");
+#else
+    stage_simulated_watch();
+    add_simulator_live_status_bar(parent, "WATCH");
+#endif
+    const IdentityWatch *watch = identity_watch();
+    if(watch == nullptr) {
+        put_label(parent, "NOT ENOUGH MEMORY TO WATCH THE MESH", 8, 40, theme::amber(),
+                  &font_pixel_6x8);
+        return;
+    }
+    const std::size_t count = watch->alertCount();
+    if(identity_selection >= count) identity_selection = count == 0U ? 0U : count - 1U;
+    if(count == 0U) identity_detail_open = false;
+    if(identity_detail_open) {
+        build_identity_detail(parent, *watch->alert(identity_selection));
+        return;
+    }
+
+    const std::size_t proven = watch->nodeCount(IdentityTrust::Signed);
+    const std::size_t pinned = watch->nodeCount(IdentityTrust::KeyPinned);
+    const std::size_t keyless = watch->nodeCount(IdentityTrust::NoKey);
+    char line[64]{};
+    std::snprintf(line, sizeof(line), "%u NODES   %u SIGNED   %u KEY HELD   %u NO KEY",
+                  static_cast<unsigned>(proven + pinned + keyless), static_cast<unsigned>(proven),
+                  static_cast<unsigned>(pinned), static_cast<unsigned>(keyless));
+    put_label(parent, line, 7, 26, theme::pink(), &font_pixel_6x8);
+    theme::rule_line(parent, 6, 36, 308, 1, theme::pink());
+
+    if(count == 0U) {
+        draw_outline_rect(parent, 8, 70, 304, 100, theme::pink());
+        put_label(parent, "NOTHING OUT OF PLACE", 16, 82, theme::lime(), &font_mono_semibold_12);
+        put_label(parent, "EVERY MESHTASTIC PACKET THIS RADIO HEARS IS", 16, 106,
+                  theme::text_muted(), &font_pixel_6x8);
+        put_label(parent, "CHECKED FOR FORGED SENDERS, SWAPPED KEYS AND", 16, 118,
+                  theme::text_muted(), &font_pixel_6x8);
+        put_label(parent, "ALTERED MESSAGES.", 16, 130, theme::text_muted(), &font_pixel_6x8);
+        const IdentityWatchStats &stats = watch->stats();
+        std::snprintf(line, sizeof(line), "%lu PACKETS CHECKED   %lu GOOD SIGNATURES",
+                      static_cast<unsigned long>(stats.frames),
+                      static_cast<unsigned long>(stats.signatures_good + stats.signatures_damaged));
+        put_label(parent, line, 16, 150, theme::cyan(), &font_pixel_6x8);
+        return;
+    }
+
+    const std::size_t first = identity_selection < kEventsVisible
+                                  ? 0U : identity_selection + 1U - kEventsVisible;
+    const std::size_t visible = count - first < kEventsVisible ? count - first : kEventsVisible;
+    for(std::size_t index = 0; index < visible; ++index) {
+        const IdentityAlert &alert = *watch->alert(first + index);
+        const lv_coord_t y = kEventsFirstY + static_cast<lv_coord_t>(index) * kEventsRowH;
+        const bool selected = first + index == identity_selection;
+        if(selected) {
+            theme::rect(parent, 0, y - 2, 320, kEventsRowH, lv_color_hex(0x0C1A18));
+            theme::rect(parent, 0, y - 2, 3, kEventsRowH, theme::pink());
+        }
+        const lv_color_t color = identity_weight_color(alert.weight);
+        put_label(parent, alert.weight == IdentityWeight::Alert ? "ALERT" : "CHECK", 7, y + 1, color,
+                  &font_pixel_6x8);
+        put_label(parent, identityFindingTitle(alert.finding), 48, y, color, &font_mono_10);
+        char age[8]{};
+        format_identity_age(age, sizeof(age), alert.last_us);
+        put_label(parent, age, 286, y, theme::text_muted(), &font_mono_10);
+        char who[24]{};
+        format_identity_node(who, sizeof(who), alert);
+        put_label(parent, who, 48, y + 14, theme::text(), &font_mono_10);
+        std::snprintf(line, sizeof(line), "x%u", static_cast<unsigned>(alert.count));
+        put_label(parent, line, 250, y + 14, theme::text_muted(), &font_mono_10);
+        if(selected) put_label(parent, ">", 306, y + 14, theme::pink(), &font_pixel_6x8);
+        theme::rule_line(parent, 6, y + 28, 308, 1, theme::grid());
+    }
+    draw_events_range_footer(parent, first, visible, count);
+}
+
+/// Keys and taps on the WATCH screen. False hands the key on.
+bool handle_identity_key(std::uint32_t key) noexcept
+{
+    IdentityWatch *watch = identity_watch();
+    if(watch == nullptr) return false;
+    const std::size_t count = watch->alertCount();
+    if((key == LV_KEY_ENTER || key == '\r') && !identity_detail_open) {
+        identity_detail_open = count != 0U;
+    } else if((key == LV_KEY_ESC || key == 0x08U) && identity_detail_open) {
+        identity_detail_open = false;
+    } else if(key == LV_KEY_ESC || key == 0x08U) {
+        current_screen = Screen::events;
+        events_scroll_offset = 0U;
+        event_detail_open = false;
+    } else if(key == LV_KEY_UP) {
+        if(identity_selection > 0U) --identity_selection;
+    } else if(key == LV_KEY_DOWN) {
+        if(identity_selection + 1U < count) ++identity_selection;
+    } else if((key == 'x' || key == 'X') && identity_detail_open) {
+        watch->dismiss(identity_selection);
+        identity_detail_open = false;
+    } else if((key == 'a' || key == 'A') && identity_detail_open &&
+              identity_key_pending(*watch->alert(identity_selection))) {
+        if(!identity_accept_armed) {
+            identity_accept_armed = true;
+            build_current_screen();
+            return true;
+        }
+        if(watch->acceptNewKey(watch->alert(identity_selection)->node)) {
+            identity_detail_open = false;
+            std::snprintf(shell_notice, sizeof(shell_notice), "NEW KEY ACCEPTED");
+#if defined(LILYSHARK_DEVICE)
+            record_runtime_event(RuntimeEventSeverity::Info, RuntimeEventType::Security,
+                                 "New key accepted by the operator");
+#endif
+        }
+    } else {
+        return false;
+    }
+    identity_accept_armed = false;
+    build_current_screen();
+    return true;
+}
+
+void build_utilization(lv_obj_t * parent)
+{
+#if defined(LILYSHARK_DEVICE)
+    {
+    add_status_bar(parent, "AIRTIME");
+    const auto &store = capture_runtime.frames();
+    if(store.empty()) {
+        draw_outline_rect(parent, 8, 70, 304, 88, theme::pink());
+        put_label(parent, "NO AIRTIME SAMPLES", 16, 86, theme::pink(), &font_pixel_6x8);
+        put_label(parent, "WAITING FOR RECEIVED LORA FRAMES.", 16, 108,
+                  theme::text_muted(), &font_pixel_6x8);
+        return;
+    }
+
+    const std::uint64_t now_us = static_cast<std::uint64_t>(esp_timer_get_time());
+    const std::uint64_t window_start_us = now_us > 60000000ULL ? now_us - 60000000ULL : 0;
+    std::uint64_t airtime_us = 0;
+    std::uint32_t frame_count = 0;
+    std::uint32_t airtime_sample_count = 0;
+    std::uint32_t crc_errors = 0;
+    std::uint64_t first_timestamp = now_us;
+    for(std::size_t index = 0; index < store.size(); ++index) {
+        const FrameRecord *record = store.at(index);
+        if(record == nullptr || record->raw.rf.timestamp_us < window_start_us) continue;
+        if(record->raw.rf.timestamp_us < first_timestamp) first_timestamp = record->raw.rf.timestamp_us;
+        if(record->raw.rf.hasField(RfFieldAirtime)) {
+            airtime_us += record->raw.rf.airtime_us;
+            ++airtime_sample_count;
+        }
+        if(record->raw.rf.crc == CrcStatus::Invalid) ++crc_errors;
+        ++frame_count;
+    }
+    std::uint64_t observed_us = now_us > first_timestamp ? now_us - first_timestamp : 1000000ULL;
+    if(observed_us < 1000000ULL) observed_us = 1000000ULL;
+    std::uint32_t utilization = static_cast<std::uint32_t>((airtime_us * 100ULL) / observed_us);
+    if(utilization > 100U) utilization = 100U;
+    const std::uint32_t packets_per_minute = static_cast<std::uint32_t>(
+        (static_cast<std::uint64_t>(frame_count) * 60000000ULL) / observed_us);
+    const std::uint32_t crc_percent = frame_count == 0 ? 0 : (crc_errors * 100U) / frame_count;
+    const bool airtime_complete = airtime_sample_count == frame_count;
+    const bool airtime_available = frame_count == 0 || airtime_sample_count != 0;
+
+    char line[48]{};
+    if(airtime_available) {
+        std::snprintf(line, sizeof(line), "%lu%%", static_cast<unsigned long>(utilization));
+    } else {
+        std::snprintf(line, sizeof(line), "--");
+    }
+    put_label(parent, line, 8, 28, theme::text(), &font_pixel_18x24);
+    put_label(parent, airtime_complete ? "AIRTIME  60S" : "PARTIAL", 72, 36,
+              airtime_complete ? theme::text_muted() : theme::amber(), &font_pixel_6x8);
+    const lv_color_t util_color = !airtime_complete ? theme::amber() :
+        (utilization > 60 ? theme::fault() :
+         (utilization > 25 ? theme::amber() : theme::lime()));
+    draw_linear_gauge(parent, 8, 54, 304, 22,
+                      airtime_available ? static_cast<int>(utilization) : 0, 0, 100,
+                      util_color);
+
+    put_label(parent, "PKT/M", 8, 90, theme::pink(), &font_pixel_6x8);
+    std::snprintf(line, sizeof(line), "%lu", static_cast<unsigned long>(packets_per_minute));
+    put_label(parent, line, 48, 88, theme::text(), &font_mono_10);
+    put_label(parent, "CRC", 120, 90, theme::pink(), &font_pixel_6x8);
+    std::snprintf(line, sizeof(line), "%lu%%", static_cast<unsigned long>(crc_percent));
+    put_label(parent, line, 150, 88, crc_percent == 0 ? theme::cyan() : theme::fault(),
+              &font_mono_10);
+    put_label(parent, "FRAMES", 210, 90, theme::pink(), &font_pixel_6x8);
+    std::snprintf(line, sizeof(line), "%lu", static_cast<unsigned long>(frame_count));
+    put_label(parent, line, 256, 88, theme::text(), &font_mono_10);
+
+    put_label(parent, "RECENT AIRTIME", 8, 106, theme::pink(), &font_pixel_6x8);
+    int air_vals[64]{};
+    std::size_t air_count = 0;
+    std::uint32_t maximum_airtime = 1;
+    const std::size_t visible = store.size() < 64 ? store.size() : 64;
+    for(std::size_t index = 0; index < visible; ++index) {
+        const FrameRecord *record = store.newest(visible - 1 - index);
+        if(record == nullptr || !record->raw.rf.hasField(RfFieldAirtime)) continue;
+        air_vals[air_count++] = static_cast<int>(record->raw.rf.airtime_us);
+        if(record->raw.rf.airtime_us > maximum_airtime) {
+            maximum_airtime = record->raw.rf.airtime_us;
+        }
+    }
+    draw_field_plot(parent, 0, 8, 116, 304, 50, air_vals, air_count, 0,
+                    static_cast<int>(maximum_airtime), theme::lime(), theme::text(),
+                    false);
+    put_label(parent, maximum_airtime >= 1000U ? "MS" : "US", 300, 106,
+              theme::text_muted(), &font_pixel_6x8);
+    draw_airtime_axis_chips(parent, maximum_airtime);
+    theme::rect(parent, 0, 204, 320, 20, lv_color_hex(0x050808));
+    put_label(parent, "OLDEST", 8, 210, theme::text_muted(), &font_pixel_6x8);
+    put_label(parent, "NEWEST", 268, 210, theme::text_muted(), &font_pixel_6x8);
+    return;
+    }
+#else
+    add_simulator_live_status_bar(parent, "AIRTIME");
+    const simulator::AirtimeSnapshot &airtime = simulator_live_telemetry.airtime();
+    const simulator::ProtocolMixSnapshot &mix = simulator_live_telemetry.protocolMix();
+    std::uint32_t crc_failures = 0U;
+    for(const std::uint16_t count : mix.crc_failures_last_minute) {
+        crc_failures += count;
+    }
+    const std::uint32_t crc_percent = mix.total_last_minute == 0U ? 0U :
+        (crc_failures * 100U) / mix.total_last_minute;
+    char metric[24]{};
+    std::snprintf(metric, sizeof(metric), "%u%%",
+                  static_cast<unsigned>(airtime.utilization_percent));
+    put_label(parent, metric, 8, 28, theme::text(), &font_pixel_18x24);
+    put_label(parent, "AIRTIME  60S", 72, 36, theme::text_muted(), &font_pixel_6x8);
+    const lv_color_t util_color =
+        airtime.utilization_percent > 60U ? theme::fault() :
+        (airtime.utilization_percent > 35U ? theme::amber() : theme::lime());
+    draw_linear_gauge(parent, 8, 54, 304, 22,
+                      static_cast<int>(airtime.utilization_percent), 0, 100, util_color);
+
+    put_label(parent, "PKT/M", 8, 90, theme::pink(), &font_pixel_6x8);
+    std::snprintf(metric, sizeof(metric), "%u",
+                  static_cast<unsigned>(simulator_live_telemetry.traffic().packets_per_minute));
+    put_label(parent, metric, 48, 88, theme::text(), &font_mono_10);
+    put_label(parent, "CRC", 120, 90, theme::pink(), &font_pixel_6x8);
+    std::snprintf(metric, sizeof(metric), "%u%%", static_cast<unsigned>(crc_percent));
+    put_label(parent, metric, 150, 88,
+              crc_percent == 0U ? theme::cyan() : theme::fault(), &font_mono_10);
+    put_label(parent, "FRAMES", 210, 90, theme::pink(), &font_pixel_6x8);
+    std::snprintf(metric, sizeof(metric), "%u",
+                  static_cast<unsigned>(mix.total_last_minute));
+    put_label(parent, metric, 256, 88, theme::text(), &font_mono_10);
+
+    put_label(parent, "RECENT AIRTIME", 8, 106, theme::pink(), &font_pixel_6x8);
+    int air_vals[simulator::kAirtimeBarCount]{};
+    std::uint32_t maximum_airtime = 1U;
+    for(std::size_t index = 0U; index < simulator::kAirtimeBarCount; ++index) {
+        air_vals[index] = static_cast<int>(airtime.bars_airtime_us[index]);
+        if (airtime.bars_airtime_us[index] > maximum_airtime) {
+            maximum_airtime = airtime.bars_airtime_us[index];
+        }
+    }
+    draw_field_plot(parent, 0, 8, 116, 304, 50, air_vals, simulator::kAirtimeBarCount, 0,
+                    static_cast<int>(maximum_airtime), theme::lime(), theme::text(),
+                    false);
+    put_label(parent, maximum_airtime >= 1000U ? "MS" : "US", 300, 106,
+              theme::text_muted(), &font_pixel_6x8);
+    draw_airtime_axis_chips(parent, maximum_airtime);
+    theme::rect(parent, 0, 204, 320, 20, lv_color_hex(0x050808));
+    put_label(parent, "OLDEST", 8, 210, theme::text_muted(), &font_pixel_6x8);
+    put_label(parent, "NEWEST", 268, 210, theme::text_muted(), &font_pixel_6x8);
+#endif
+}
+
+constexpr std::array<const char *, 6> protocol_health_labels = {{
+    "MESHTASTIC", "MESHCORE", "RETICULUM", "CUSTOM / APP", "UNKNOWN / RAW", "MALFORMED",
+}};
+
+struct ProtocolHealthSnapshot {
+    std::array<std::uint32_t, 6> rows{};
+    std::array<std::uint32_t, 6> crc_bad_by_row{};
+    std::array<std::int16_t, 6> mean_snr_db_x10{};
+    std::array<bool, 6> health_metrics_available{};
+    std::uint32_t total = 0U;
+    std::uint32_t decoded = 0U;
+    std::uint32_t crc_bad = 0U;
+};
+
+ProtocolHealthSnapshot current_protocol_health() noexcept
+{
+    ProtocolHealthSnapshot snapshot{};
+#if defined(LILYSHARK_DEVICE)
+    const DiagnosticCounters &counters = rolling_diagnostics.snapshot().counters;
+    const DiagnosticProtocolMetrics meshtastic = counters.protocolMetrics(ProtocolId::Meshtastic);
+    const DiagnosticProtocolMetrics meshcore = counters.protocolMetrics(ProtocolId::MeshCore);
+    const DiagnosticProtocolMetrics reticulum = counters.protocolMetrics(ProtocolId::Reticulum);
+    const DiagnosticProtocolMetrics unknown = counters.protocolMetrics(ProtocolId::Unknown);
+    const DiagnosticProtocolMetrics custom = counters.protocolMetrics(ProtocolId::Custom);
+    snapshot.rows[0] = static_cast<std::uint32_t>(meshtastic.frames - meshtastic.malformed_frames);
+    snapshot.rows[1] = static_cast<std::uint32_t>(meshcore.frames - meshcore.malformed_frames);
+    snapshot.rows[2] = static_cast<std::uint32_t>(reticulum.frames - reticulum.malformed_frames);
+    snapshot.rows[3] = static_cast<std::uint32_t>(custom.frames - custom.malformed_frames);
+    snapshot.rows[4] = static_cast<std::uint32_t>(unknown.frames - unknown.malformed_frames);
+    snapshot.rows[5] = static_cast<std::uint32_t>(counters.malformed_frames);
+    const std::array<DiagnosticProtocolMetrics, 5> metrics = {{
+        meshtastic, meshcore, reticulum, custom, unknown,
+    }};
+    for(std::size_t index = 0U; index < metrics.size(); ++index) {
+        snapshot.crc_bad_by_row[index] = static_cast<std::uint32_t>(
+            metrics[index].nonmalformed_crc_invalid_frames);
+        snapshot.mean_snr_db_x10[index] = metrics[index].nonmalformedMeanSnrDbX10();
+        snapshot.health_metrics_available[index] = snapshot.rows[index] != 0U &&
+            metrics[index].hasNonmalformedMeanSnr();
+    }
+    snapshot.total = static_cast<std::uint32_t>(counters.total_frames);
+    snapshot.decoded = snapshot.rows[0] + snapshot.rows[1] + snapshot.rows[2] + snapshot.rows[3];
+    snapshot.crc_bad = static_cast<std::uint32_t>(counters.crc_invalid_frames);
+#else
+    const simulator::ProtocolMixSnapshot &mix = simulator_live_telemetry.protocolMix();
+    const auto nonmalformed = [&](simulator::SimulatedProtocol protocol) noexcept {
+        const std::size_t index = static_cast<std::size_t>(protocol);
+        return static_cast<std::uint32_t>(mix.packets_last_minute[index] -
+                                          mix.malformed_by_protocol_last_minute[index]);
+    };
+    snapshot.rows = {{
+        nonmalformed(simulator::SimulatedProtocol::Meshtastic),
+        nonmalformed(simulator::SimulatedProtocol::MeshCore),
+        nonmalformed(simulator::SimulatedProtocol::Reticulum),
+        0U,
+        nonmalformed(simulator::SimulatedProtocol::Unknown),
+        mix.malformed_last_minute,
+    }};
+    snapshot.total = mix.total_last_minute;
+    // "DECODED" means a protocol decoder classified the frame without a
+    // structural error. Header-only/opaque protected bodies still count, just
+    // as they do on the device; UNKNOWN/RAW and MALFORMED do not.
+    snapshot.decoded = snapshot.rows[0] + snapshot.rows[1] + snapshot.rows[2] +
+                       snapshot.rows[3];
+    for(const std::uint16_t failures : mix.crc_failures_last_minute) {
+        snapshot.crc_bad += failures;
+    }
+    const auto copy_health = [&](std::size_t row,
+                                 simulator::SimulatedProtocol protocol) noexcept {
+        const std::size_t index = static_cast<std::size_t>(protocol);
+        snapshot.crc_bad_by_row[row] =
+            mix.nonmalformed_crc_failures_last_minute[index];
+        snapshot.mean_snr_db_x10[row] = mix.nonmalformed_mean_snr_db_x10[index];
+        snapshot.health_metrics_available[row] = snapshot.rows[row] != 0U;
+    };
+    copy_health(0U, simulator::SimulatedProtocol::Meshtastic);
+    copy_health(1U, simulator::SimulatedProtocol::MeshCore);
+    copy_health(2U, simulator::SimulatedProtocol::Reticulum);
+    copy_health(4U, simulator::SimulatedProtocol::Unknown);
+#endif
+    return snapshot;
+}
+
+void build_protocols(lv_obj_t *parent)
+{
+#if defined(LILYSHARK_DEVICE)
+    add_status_bar(parent, "PROTOCOLS", "BAT 100%", "GPS LOCK", "60 SEC");
+#else
+    add_simulator_live_status_bar(parent, "PROTOCOLS");
+#endif
+    const ProtocolHealthSnapshot snapshot = current_protocol_health();
+    char line[64]{};
+    const std::uint32_t decoded_percent = snapshot.total == 0U ? 0U :
+        (snapshot.decoded * 100U) / snapshot.total;
+    put_label(parent, "FRAMES", 8, 28, theme::pink(), &font_pixel_6x8);
+    std::snprintf(line, sizeof(line), "%lu", static_cast<unsigned long>(snapshot.total));
+    put_label(parent, line, 56, 28, theme::text(), &font_pixel_6x8);
+    put_label(parent, "DEC", 120, 28, theme::pink(), &font_pixel_6x8);
+    std::snprintf(line, sizeof(line), "%lu%%", static_cast<unsigned long>(decoded_percent));
+    put_label(parent, line, 146, 28, theme::lime(), &font_pixel_6x8);
+    put_label(parent, "CRC", 210, 28, theme::pink(), &font_pixel_6x8);
+    std::snprintf(line, sizeof(line), "%lu", static_cast<unsigned long>(snapshot.crc_bad));
+    put_label(parent, line, 236, 28,
+              snapshot.crc_bad == 0U ? theme::cyan() : theme::amber(), &font_pixel_6x8);
+    put_label(parent, "/60S", 280, 28, theme::text_muted(), &font_pixel_6x8);
+    theme::rule_line(parent, 6, 42, 308, 1, theme::pink());
+
+    const std::array<lv_color_t, 6> colors = {{
+        theme::lime(), theme::cyan(), theme::pink(), theme::amber(),
+        theme::text_muted(), theme::fault(),
+    }};
+    std::uint32_t largest = 1U;
+    for(const std::uint32_t count : snapshot.rows) if(count > largest) largest = count;
+    for(std::size_t index = 0; index < protocol_health_labels.size(); ++index) {
+        const lv_coord_t y = 51 + static_cast<lv_coord_t>(index) * 26;
+        const bool selected = index == protocols_selection;
+        if(selected) {
+            theme::rect(parent, 3, y - 1, 314, 24, lv_color_hex(0x0C1A18));
+            theme::rect(parent, 3, y - 1, 3, 24, theme::pink());
+        }
+        const lv_color_t text_color = selected ? theme::pink() : theme::text();
+        put_label(parent, protocol_health_labels[index], 9, y + 6, text_color, &font_pixel_6x8);
+        theme::rect(parent, 113, y + 4, 102, 10,
+                    selected ? theme::rule() : theme::surface());
+        const lv_coord_t fill = static_cast<lv_coord_t>(
+            (static_cast<std::uint64_t>(snapshot.rows[index]) * 98ULL) / largest);
+        if(fill > 0) theme::rect(parent, 115, y + 6, fill, 6,
+                                 selected ? theme::pink() : colors[index]);
+        const std::uint32_t percent = snapshot.total == 0U ? 0U :
+            (snapshot.rows[index] * 100U) / snapshot.total;
+        std::snprintf(line, sizeof(line), "%3lu  %2lu%%",
+                      static_cast<unsigned long>(snapshot.rows[index]),
+                      static_cast<unsigned long>(percent));
+        put_label(parent, line, 230, y + 6, text_color, &font_pixel_6x8);
+        theme::rule_line(parent, 6, y + 23, 308, 1, theme::grid());
+    }
+}
+
+void protocol_detail_activity(std::array<std::uint16_t, 30> &activity) noexcept
+{
+    const std::size_t selected = protocols_selection % protocol_health_labels.size();
+#if defined(LILYSHARK_DEVICE)
+    for(std::size_t index = 0U; index < activity.size(); ++index) {
+        const std::size_t older_age = (activity.size() - 1U - index) * 2U + 1U;
+        std::uint64_t count = 0U;
+        for(std::size_t pair = 0U; pair < 2U; ++pair) {
+            const DiagnosticBucket *bucket = rolling_diagnostics.newest(older_age - pair);
+            if(bucket == nullptr) continue;
+            if(selected == 5U) {
+                count += bucket->counters.malformed_frames;
+                continue;
+            }
+            const ProtocolId protocol = selected == 0U ? ProtocolId::Meshtastic :
+                (selected == 1U ? ProtocolId::MeshCore :
+                 (selected == 2U ? ProtocolId::Reticulum :
+                  (selected == 3U ? ProtocolId::Custom : ProtocolId::Unknown)));
+            const DiagnosticProtocolMetrics metrics = bucket->protocolMetrics(protocol);
+            count += metrics.frames - metrics.malformed_frames;
+        }
+        activity[index] = static_cast<std::uint16_t>(count > 0xffffU ? 0xffffU : count);
+    }
+#else
+    if(selected == 3U) return;
+    for(std::size_t index = 0U; index < activity.size(); ++index) {
+        const std::size_t older_age = (activity.size() - 1U - index) * 2U + 1U;
+        std::uint32_t count = 0U;
+        for(std::size_t pair = 0U; pair < 2U; ++pair) {
+            if(selected == 5U) {
+                count += simulator_live_telemetry.timelineOutcomeFrames(
+                    simulator::SimulatedDecodeOutcome::Malformed, older_age - pair);
+            } else {
+                const simulator::SimulatedProtocol protocol = selected == 0U
+                    ? simulator::SimulatedProtocol::Meshtastic
+                    : (selected == 1U ? simulator::SimulatedProtocol::MeshCore
+                       : (selected == 2U ? simulator::SimulatedProtocol::Reticulum
+                          : simulator::SimulatedProtocol::Unknown));
+                const simulator::RfTimelineProtocolBucket bucket =
+                    simulator_live_telemetry.timelineProtocolBucket(protocol, older_age - pair);
+                count += bucket.frames - bucket.malformed_frames;
+            }
+        }
+        activity[index] = static_cast<std::uint16_t>(count);
+    }
+#endif
+}
+
+void build_protocol_detail(lv_obj_t *parent)
+{
+#if defined(LILYSHARK_DEVICE)
+    add_status_bar(parent, "PROTO", "BAT 100%", "GPS LOCK", "60 SEC");
+#else
+    add_simulator_live_status_bar(parent, "PROTO");
+#endif
+    const ProtocolHealthSnapshot snapshot = current_protocol_health();
+    const std::size_t selected = protocols_selection % protocol_health_labels.size();
+    const std::uint32_t frames = snapshot.rows[selected];
+    const std::uint32_t share = snapshot.total == 0U ? 0U :
+        (frames * 100U) / snapshot.total;
+    const std::uint32_t bad = snapshot.crc_bad_by_row[selected];
+    const bool health_available = snapshot.health_metrics_available[selected];
+    const std::uint32_t valid = frames == 0U ? 0U :
+        ((frames > bad ? frames - bad : 0U) * 100U) / frames;
+    char line[64]{};
+    put_label(parent, protocol_health_labels[selected], 8, 28, theme::pink(),
+              &font_pixel_6x8);
+    put_label(parent, "FRAMES", 8, 46, theme::pink(), &font_pixel_6x8);
+    std::snprintf(line, sizeof(line), "%lu", static_cast<unsigned long>(frames));
+    put_label(parent, line, 8, 56, theme::cyan(), &font_pixel_18x24);
+    std::snprintf(line, sizeof(line), "%lu%%", static_cast<unsigned long>(share));
+    put_label(parent, "SHARE", 120, 46, theme::pink(), &font_pixel_6x8);
+    put_label(parent, line, 120, 56, theme::text(), &font_pixel_18x24);
+    put_label(parent, "CRC", 200, 46, theme::pink(), &font_pixel_6x8);
+    if (health_available) {
+        std::snprintf(line, sizeof(line), "%lu%%", static_cast<unsigned long>(valid));
+    } else {
+        std::snprintf(line, sizeof(line), "--");
+    }
+    put_label(parent, line, 200, 56,
+              !health_available ? theme::text_muted() :
+              (valid < 90U ? theme::fault() : theme::lime()),
+              &font_pixel_18x24);
+    if (health_available) {
+        std::snprintf(line, sizeof(line), "MEAN  %+.1f DB",
+                      static_cast<double>(snapshot.mean_snr_db_x10[selected]) / 10.0);
+    } else {
+        std::snprintf(line, sizeof(line), "MEAN  --");
+    }
+    put_label(parent, line, 8, 86, theme::cyan(), &font_pixel_6x8);
+    put_label(parent, "ACTIVITY / 60S", 8, 98, theme::text_muted(), &font_pixel_6x8);
+    add_grid(parent, 7, 107, 306, 68, 50, 22);
+    std::array<std::uint16_t, 30> activity{};
+    protocol_detail_activity(activity);
+    std::uint16_t maximum = 1U;
+    for(const std::uint16_t count : activity) if(count > maximum) maximum = count;
+    for(std::size_t index = 0U; index < activity.size(); ++index) {
+        const lv_coord_t height = static_cast<lv_coord_t>(
+            (static_cast<std::uint32_t>(activity[index]) * 56U) / maximum);
+        if(height > 0) {
+            theme::rect(parent, 12 + static_cast<lv_coord_t>(index) * 10,
+                        169 - height, 6, height,
+                        selected == 5U ? theme::fault() : theme::lime());
+        }
+    }
+    char scale[8]{};
+    std::snprintf(scale, sizeof(scale), "%u", static_cast<unsigned>(maximum));
+    const lv_color_t count_ink = selected == 5U ? theme::fault() : theme::lime();
+    draw_axis_chip(parent, 8, 108, scale, count_ink);
+    draw_axis_chip(parent, 8, 158, "0", theme::text());
+    draw_axis_chip(parent, 8, 176, "-60S", theme::text_muted());
+    draw_axis_chip(parent, 284, 176, "NOW", theme::pink());
+    constexpr std::array<const char *, 6> explanations = {{
+        "HEADERS, ROUTES, HOPS, CHANNEL.",
+        "TRANSPORT, PATH, PROTECTED BODY.",
+        "HEADERS, CONTEXT, HOPS, IFAC.",
+        "APP DECODERS AND CAPTURE POINTERS.",
+        "RAW BYTES, NO MATCHING DECODER.",
+        "FAILED STRUCTURE OR CRC CHECK.",
+    }};
+    draw_back_strip(parent, explanations[selected]);
+}
+
+struct TimelineBucketView {
+    std::uint16_t frames = 0U;
+    std::uint16_t crc_bad = 0U;
+    std::int32_t snr_sum_x10 = 0;
+    std::uint16_t snr_samples = 0U;
+    bool event_marker = false;
+};
+
+bool timeline_protocol_matches(ProtocolId protocol) noexcept
+{
+    switch(timeline_filter_selection) {
+        case 1U: return protocol == ProtocolId::Meshtastic;
+        case 2U: return protocol == ProtocolId::MeshCore;
+        case 3U: return protocol == ProtocolId::Reticulum;
+        case 4U: return protocol == ProtocolId::Unknown || protocol == ProtocolId::Custom;
+        default: return true;
+    }
+}
+
+void current_timeline(std::array<TimelineBucketView, 60> &buckets) noexcept
+{
+#if defined(LILYSHARK_DEVICE)
+    for(std::size_t index = 0U; index < buckets.size(); ++index) {
+        const std::size_t older_age = buckets.size() - 1U - index;
+        for(std::size_t pair = 0U; pair < 1U; ++pair) {
+            const DiagnosticBucket *source = rolling_diagnostics.newest(older_age - pair);
+            if(source == nullptr) continue;
+            std::uint64_t frames = source->counters.total_frames;
+            std::uint64_t crc_bad = source->counters.crc_invalid_frames;
+            std::int64_t snr_sum = source->counters.snr_sum_db_x10;
+            std::uint64_t snr_samples = source->counters.snr_sample_count;
+            if(timeline_filter_selection != 0U) {
+                DiagnosticProtocolMetrics metrics{};
+                if(timeline_filter_selection == 1U) {
+                    metrics = source->protocolMetrics(ProtocolId::Meshtastic);
+                } else if(timeline_filter_selection == 2U) {
+                    metrics = source->protocolMetrics(ProtocolId::MeshCore);
+                } else if(timeline_filter_selection == 3U) {
+                    metrics = source->protocolMetrics(ProtocolId::Reticulum);
+                } else {
+                    const DiagnosticProtocolMetrics unknown =
+                        source->protocolMetrics(ProtocolId::Unknown);
+                    const DiagnosticProtocolMetrics custom =
+                        source->protocolMetrics(ProtocolId::Custom);
+                    metrics.frames = unknown.frames + custom.frames;
+                    metrics.crc_invalid_frames = unknown.crc_invalid_frames +
+                                                 custom.crc_invalid_frames;
+                    metrics.snr_sum_db_x10 = unknown.snr_sum_db_x10 + custom.snr_sum_db_x10;
+                    metrics.snr_sample_count = unknown.snr_sample_count +
+                                               custom.snr_sample_count;
+                }
+                frames = metrics.frames;
+                crc_bad = metrics.crc_invalid_frames;
+                snr_sum = metrics.snr_sum_db_x10;
+                snr_samples = metrics.snr_sample_count;
+            }
+            buckets[index].frames = static_cast<std::uint16_t>(
+                buckets[index].frames + frames);
+            buckets[index].crc_bad = static_cast<std::uint16_t>(
+                buckets[index].crc_bad + crc_bad);
+            buckets[index].snr_sum_x10 += static_cast<std::int32_t>(snr_sum);
+            buckets[index].snr_samples = static_cast<std::uint16_t>(
+                buckets[index].snr_samples + snr_samples);
+            buckets[index].event_marker = buckets[index].event_marker ||
+                                           source->counters.event_marker_count != 0U;
+        }
+    }
+#else
+    const simulator::RfTimelineSnapshot &timeline = simulator_live_telemetry.timeline();
+    for(std::size_t index = 0U; index < buckets.size(); ++index) {
+        const std::size_t older_age = buckets.size() - 1U - index;
+        for(std::size_t pair = 0U; pair < 1U; ++pair) {
+            const std::size_t age = older_age - pair;
+            const simulator::RfTimelineBucket *sample = timeline.newest(age);
+            if(sample == nullptr) continue;
+            if(timeline_filter_selection == 0U) {
+                buckets[index].frames = static_cast<std::uint16_t>(
+                    buckets[index].frames + sample->packets_per_second);
+                buckets[index].crc_bad = static_cast<std::uint16_t>(
+                    buckets[index].crc_bad + sample->crc_failures);
+                buckets[index].snr_sum_x10 += sample->snr_sum_db_x10;
+                buckets[index].snr_samples = static_cast<std::uint16_t>(
+                    buckets[index].snr_samples + sample->snr_sample_count);
+            } else {
+                const simulator::SimulatedProtocol protocol =
+                    timeline_filter_selection == 1U ? simulator::SimulatedProtocol::Meshtastic :
+                    (timeline_filter_selection == 2U ? simulator::SimulatedProtocol::MeshCore :
+                     (timeline_filter_selection == 3U ? simulator::SimulatedProtocol::Reticulum :
+                                                       simulator::SimulatedProtocol::Unknown));
+                const simulator::RfTimelineProtocolBucket filtered =
+                    simulator_live_telemetry.timelineProtocolBucket(protocol, age);
+                buckets[index].frames = static_cast<std::uint16_t>(
+                    buckets[index].frames + filtered.frames);
+                buckets[index].crc_bad = static_cast<std::uint16_t>(
+                    buckets[index].crc_bad + filtered.crc_failures);
+                buckets[index].snr_sum_x10 += filtered.snr_sum_db_x10;
+                buckets[index].snr_samples = static_cast<std::uint16_t>(
+                    buckets[index].snr_samples + filtered.snr_sample_count);
+            }
+            buckets[index].event_marker = buckets[index].event_marker ||
+                sample->markers != simulator::TimelineMarker::None;
+        }
+    }
+#endif
+}
+
+void build_timeline(lv_obj_t *parent)
+{
+#if defined(LILYSHARK_DEVICE)
+    add_status_bar(parent, "TIMELINE", "BAT 100%", "GPS LOCK", "60 SEC");
+#else
+    add_simulator_live_status_bar(parent, "TIMELINE");
+#endif
+    constexpr std::array<const char *, 5> filters = {{
+        // The filter is where a reader learns what the short tag in the traffic
+        // table means, so it spends its 58 px on the whole protocol name.
+        "ALL", "MESH", "MESHCORE", "RETICULUM", "RAW",
+    }};
+    for (std::size_t index = 0; index < filters.size(); ++index) {
+        const lv_coord_t x = kTlChipX0 + static_cast<lv_coord_t>(index) * kTlChipGap;
+        const bool selected = index == (timeline_filter_selection % filters.size());
+        if (selected) {
+            theme::rect(parent, x, kTlChipY, kTlChipW, kTlChipH, theme::pink());
+            const lv_coord_t text_w = static_cast<lv_coord_t>(std::strlen(filters[index]) * 6);
+            put_label(parent, filters[index], x + (kTlChipW - text_w) / 2, kTlChipY + 3,
+                      theme::on_accent(), &font_pixel_6x8);
+        } else {
+            draw_outline_rect(parent, x, kTlChipY, kTlChipW, kTlChipH, theme::pink());
+            const lv_coord_t text_w = static_cast<lv_coord_t>(std::strlen(filters[index]) * 6);
+            put_label(parent, filters[index], x + (kTlChipW - text_w) / 2, kTlChipY + 3,
+                      theme::pink(), &font_pixel_6x8);
+        }
+    }
+
+    std::array<TimelineBucketView, 60> buckets{};
+    current_timeline(buckets);
+    constexpr lv_coord_t chart_x = 8;
+    constexpr lv_coord_t chart_width = 300;
+    put_label(parent, "PKT", 10, 44, theme::cyan(), &font_pixel_6x8);
+    put_label(parent, "SNR", 10, 90, theme::lime(), &font_pixel_6x8);
+    put_label(parent, "CRC", 10, 136, theme::fault(), &font_pixel_6x8);
+
+    std::uint16_t max_frames = 1U;
+    std::uint32_t total_frames = 0U;
+    std::uint32_t total_crc = 0U;
+    std::int64_t total_snr = 0;
+    std::uint32_t total_snr_samples = 0U;
+    int snr_vals[60]{};
+    for(std::size_t index = 0; index < buckets.size(); ++index) {
+        if(buckets[index].frames > max_frames) max_frames = buckets[index].frames;
+        total_frames += buckets[index].frames;
+        total_crc += buckets[index].crc_bad;
+        total_snr += buckets[index].snr_sum_x10;
+        total_snr_samples += buckets[index].snr_samples;
+        if (buckets[index].snr_samples > 0U) {
+            snr_vals[index] = buckets[index].snr_sum_x10 /
+                              static_cast<int>(buckets[index].snr_samples);
+        }
+    }
+    theme::rect(parent, chart_x, 54, chart_width, 34, lv_color_hex(0x040C0B));
+    for (std::size_t index = 0; index < buckets.size(); ++index) {
+        const lv_coord_t bx = chart_x + static_cast<lv_coord_t>(index) * 5;
+        const lv_coord_t packet_height = static_cast<lv_coord_t>(
+            (static_cast<std::uint32_t>(buckets[index].frames) * 32U) / max_frames);
+        if (packet_height > 0) {
+            theme::rect(parent, bx, 88 - packet_height, 4, packet_height, theme::cyan());
+        }
+        if (buckets[index].event_marker) {
+            theme::rect(parent, bx + 1, 54, 2, 3, theme::amber());
+        }
+    }
+    draw_field_plot(parent, 0, chart_x, 98, chart_width, 36, snr_vals, buckets.size(),
+                    -250, 50, theme::lime(), theme::text(), true);
+    theme::rect(parent, chart_x, 138, chart_width, 32, lv_color_hex(0x040C0B));
+    std::uint16_t max_crc = 1U;
+    for (const TimelineBucketView &bucket : buckets) {
+        if (bucket.crc_bad > max_crc) max_crc = bucket.crc_bad;
+    }
+    for (std::size_t index = 0; index < buckets.size(); ++index) {
+        if (buckets[index].crc_bad == 0U) continue;
+        const lv_coord_t bx = chart_x + static_cast<lv_coord_t>(index) * 5;
+        const lv_coord_t crc_height = static_cast<lv_coord_t>(
+            2U + (static_cast<std::uint32_t>(buckets[index].crc_bad) * 28U) / max_crc);
+        theme::rect(parent, bx, 170 - crc_height, 4, crc_height, theme::fault());
+    }
+
+    char scale[12]{};
+    std::snprintf(scale, sizeof(scale), "%u", static_cast<unsigned>(max_frames));
+    draw_axis_chip(parent, chart_x + 2, 55, scale, theme::cyan());
+    draw_axis_chip(parent, chart_x + 2, 77, "0", theme::text());
+    draw_axis_chip(parent, chart_x + 2, 99, "+5", theme::lime());
+    draw_axis_chip(parent, chart_x + 2, 123, "-25", theme::text());
+    std::snprintf(scale, sizeof(scale), "%u", static_cast<unsigned>(max_crc));
+    draw_axis_chip(parent, chart_x + 2, 139, scale, theme::fault());
+    draw_axis_chip(parent, chart_x + 2, 159, "0", theme::text());
+    draw_axis_chip(parent, chart_x + 36, 160, "-60S", theme::text_muted());
+    draw_axis_chip(parent, chart_x + chart_width - 28, 160, "NOW", theme::pink());
+
+    char line[24]{};
+    theme::rect(parent, 0, 204, 320, 20, lv_color_hex(0x050808));
+    put_label(parent, "RATE", 8, 210, theme::pink(), &font_pixel_6x8);
+    std::snprintf(line, sizeof(line), "%lu/MIN", static_cast<unsigned long>(total_frames));
+    put_label(parent, line, 38, 209, theme::text(), &font_mono_10);
+    put_label(parent, "MEAN", 110, 210, theme::pink(), &font_pixel_6x8);
+    const double mean_snr = total_snr_samples == 0U ? 0.0 :
+        static_cast<double>(total_snr) / (10.0 * static_cast<double>(total_snr_samples));
+    std::snprintf(line, sizeof(line), "%+.1f DB", mean_snr);
+    put_label(parent, line, 140, 209, theme::lime(), &font_mono_10);
+    put_label(parent, "CRC", 230, 210, theme::pink(), &font_pixel_6x8);
+    const std::uint32_t crc_percent = total_frames == 0U ? 0U :
+        (total_crc * 100U) / total_frames;
+    std::snprintf(line, sizeof(line), "%lu%%", static_cast<unsigned long>(crc_percent));
+    put_label(parent, line, 254, 209,
+              crc_percent == 0U ? theme::cyan() : theme::fault(), &font_mono_10);
+}
+
+const RadioProfile &shell_active_profile() noexcept
+{
+#if defined(LILYSHARK_DEVICE)
+    return radio_service.activeProfile();
+#else
+    const std::size_t count = builtinProfileCount();
+    return builtinProfiles()[count == 0U ? 0U : simulator_active_profile_index % count];
+#endif
+}
+
+bool capture_session_active() noexcept
+{
+#if defined(LILYSHARK_DEVICE)
+    return native_capture_recording || pcap_recording;
+#else
+    return app_settings.capture_enabled;
+#endif
+}
+
+bool capture_data_recording() noexcept
+{
+#if defined(LILYSHARK_DEVICE)
+    if(app_settings.simulate_mode) return native_capture_recording;
+    const bool compatible_pcap = pcap_recording &&
+                                 last_pcap_result != PcapWriteResult::InvalidBandwidth;
+    return native_capture_recording || compatible_pcap;
+#else
+    return app_settings.capture_enabled;
+#endif
+}
+
+const char *capture_summary_value() noexcept
+{
+#if defined(LILYSHARK_DEVICE)
+    if(app_settings.simulate_mode) {
+        if(native_capture_recording) return "SIM LSCAP";
+        return app_settings.capture_enabled ? "SIM RETRY" : "OFF";
+    }
+    const bool compatible_pcap = pcap_recording &&
+                                 last_pcap_result != PcapWriteResult::InvalidBandwidth;
+    if(native_capture_recording && compatible_pcap) return "LSCAP + PCAP";
+    if(native_capture_recording) return "LSCAP ONLY";
+    if(compatible_pcap) return "PCAP ONLY";
+    if(pcap_recording) return "PCAP LIMIT";
+    return app_settings.capture_enabled ? "RETRY NEEDED" : "OFF";
+#else
+    return app_settings.capture_enabled ? "RECORDING" : "OFF";
+#endif
+}
+
+lv_color_t capture_summary_color() noexcept
+{
+#if defined(LILYSHARK_DEVICE)
+    if(app_settings.simulate_mode) {
+        return native_capture_recording ? theme::lime() :
+               (app_settings.capture_enabled ? theme::amber() : theme::text_muted());
+    }
+    const bool compatible_pcap = pcap_recording &&
+                                 last_pcap_result != PcapWriteResult::InvalidBandwidth;
+    if(native_capture_recording && compatible_pcap) return theme::lime();
+    if(native_capture_recording || compatible_pcap || pcap_recording ||
+       app_settings.capture_enabled) {
+        return theme::amber();
+    }
+    return theme::text_muted();
+#else
+    return app_settings.capture_enabled ? theme::lime() : theme::text_muted();
+#endif
+}
+
+const char *shell_protocol_name(ProtocolId protocol) noexcept
+{
+    switch(protocol) {
+        case ProtocolId::Meshtastic: return "MESHTASTIC";
+        case ProtocolId::MeshCore: return "MESHCORE";
+        case ProtocolId::Reticulum: return "RETICULUM / RNODE";
+        case ProtocolId::Custom: return "OTHER LORA";
+        case ProtocolId::Unknown: default: return "RAW LORA";
+    }
+}
+
+std::size_t onboarding_profile_count() noexcept
+{
+    switch(onboarding_network_selection) {
+        case 0: return 1;
+        case 1: return 2;
+        case 2: return 2;
+        default: return builtinProfileCount();
+    }
+}
+
+std::size_t onboarding_profile_index(std::size_t selection) noexcept
+{
+    constexpr std::array<std::size_t, 1> meshtastic = {{0}};
+    constexpr std::array<std::size_t, 2> meshcore = {{1, 2}};
+    constexpr std::array<std::size_t, 2> reticulum = {{4, 3}};
+    switch(onboarding_network_selection) {
+        case 0: return meshtastic[selection % meshtastic.size()];
+        case 1: return meshcore[selection % meshcore.size()];
+        case 2: return reticulum[selection % reticulum.size()];
+        default: {
+            const std::size_t count = builtinProfileCount();
+            return count == 0U ? 0U : selection % count;
+        }
+    }
+}
+
+void build_splash(lv_obj_t * parent)
+{
+    add_wordmark(parent, 28, 42);
+    put_centered_label(parent, "LORA FIELD DIAGNOSTICS", 176, theme::pink(),
+                       &font_pixel_6x8);
+    put_centered_label(parent, startup_services_complete ? "READY" : "STARTING HARDWARE",
+                       194, startup_services_complete ? theme::lime() : theme::text_muted(),
+                       &font_pixel_6x8);
+    put_centered_label(parent, firmware_version, 214, theme::text_muted(), &font_mono_10);
+}
+
+void build_onboarding_welcome(lv_obj_t * parent)
+{
+    add_setup_header(parent, "FIRST RUN", "1 / 6");
+    add_scaled_wordmark(parent, 70, 29, 180);
+    put_centered_label(parent, "LORA FIELD DIAGNOSTICS", 122, theme::pink(),
+                       &font_pixel_6x8);
+    put_centered_label(parent, "INSPECT PACKETS, SPECTRUM, NODES, ROUTES,", 146,
+                       theme::text_muted(), &font_pixel_6x8);
+    put_centered_label(parent, "AIRTIME, AND CAPTURE FILES ON ONE T-DECK.", 162,
+                       theme::text_muted(), &font_pixel_6x8);
+    add_action_strip(parent, "?  CONTROLS", "ENTER  CONTINUE");
+}
+
+void build_onboarding_capabilities(lv_obj_t * parent)
+{
+    add_setup_header(parent, "CAPABILITIES", "2 / 6");
+    put_label(parent, "A FIELD INSTRUMENT WITH RADIO, MAP, AND CHAT", 8, 28,
+              theme::text_muted(), &font_pixel_6x8);
+    struct CapabilityRow {
+        const char *label;
+        const char *value;
+        lv_color_t color;
+    };
+    const std::array<CapabilityRow, 4> rows = {{
+        {"PACKETS", "PROTOCOL / ROUTE / RAW BYTES", theme::lime()},
+        {"RADIO", "SPECTRUM / SNR / AIRTIME", theme::cyan()},
+        {"FIELD", "NODES / MAP / CHAT", theme::pink()},
+        {"CAPTURE", "LSCAP / WIRESHARK PCAP", theme::amber()},
+    }};
+    for(std::size_t index = 0; index < rows.size(); ++index) {
+        const lv_coord_t y = 48 + static_cast<lv_coord_t>(index) * 36;
+        theme::rect(parent, 6, y, 308, 31, theme::surface());
+        theme::rect(parent, 6, y, 3, 31, rows[index].color);
+        put_label(parent, rows[index].label, 15, y + 10, rows[index].color,
+                  &font_pixel_6x8);
+        put_label(parent, rows[index].value, 91, y + 10, theme::text(), &font_mono_10);
+    }
+    put_centered_label(parent, "ONE T-DECK IS ENOUGH TO INSPECT NEARBY TRAFFIC.", 190,
+                       theme::text_muted(), &font_pixel_6x8);
+    add_action_strip(parent, "BACK", "ENTER  CONTINUE");
+}
+
+void build_onboarding_network(lv_obj_t * parent)
+{
+    add_setup_header(parent, "NETWORK", "3 / 6");
+    put_label(parent, "WHAT WILL YOU INSPECT FIRST?", 8, 30, theme::text_muted(),
+              &font_pixel_6x8);
+    constexpr std::array<const char *, 4> choices = {{
+        "MESHTASTIC", "MESHCORE", "RETICULUM / RNODE", "BROWSE ALL PRESETS",
+    }};
+    for(std::size_t index = 0; index < choices.size(); ++index) {
+        add_pixel_list_row(parent, 48 + static_cast<lv_coord_t>(index) * 36, 36,
+                           choices[index], index < 3 ? "DECODER READY" : "ALL PRESETS",
+                           index == onboarding_network_selection,
+                           index < 3 ? theme::lime() : theme::text_muted());
+    }
+    add_action_strip(parent, "BACK", "ENTER  SELECT");
+}
+
+void build_onboarding_profile(lv_obj_t * parent)
+{
+    add_setup_header(parent, "PROFILE", "4 / 6");
+    const std::size_t count = onboarding_profile_count();
+    const std::size_t profile_index = onboarding_profile_index(onboarding_profile_selection);
+    const RadioProfile &profile = builtinProfiles()[profile_index];
+    char line[64]{};
+    put_centered_label(parent, shell_protocol_name(profile.protocol_hint), 28,
+                       theme::pink(), &font_pixel_6x8);
+    put_centered_label(parent, home_profile_tag(profile), 42, theme::text(),
+                       &font_pixel_6x8);
+    std::snprintf(line, sizeof(line), "%.3f",
+                  static_cast<double>(profile.center_frequency_hz) / 1000000.0);
+    put_centered_label(parent, line, 56, theme::cyan(), &font_pixel_18x24);
+    put_centered_label(parent, "MHZ", 82, theme::text_muted(), &font_pixel_6x8);
+    theme::rect(parent, 6, 98, 308, 40, theme::surface());
+    theme::rect(parent, 6, 98, 3, 40, theme::pink());
+    struct ProfileMetric {
+        const char *label;
+        const char *value;
+    };
+    char bw[12]{};
+    char sf[8]{};
+    char cr[8]{};
+    char sync[8]{};
+    std::snprintf(bw, sizeof(bw), "%uK",
+                  static_cast<unsigned>(profile.bandwidth_hz / 1000U));
+    std::snprintf(sf, sizeof(sf), "%u", profile.spreading_factor);
+    std::snprintf(cr, sizeof(cr), "4/%u", profile.coding_rate_denominator);
+    std::snprintf(sync, sizeof(sync), "%04X", profile.sync_word);
+    const std::array<ProfileMetric, 4> metrics = {{
+        {"BW", bw}, {"SF", sf}, {"CR", cr}, {"SYNC", sync},
+    }};
+    for (std::size_t index = 0; index < metrics.size(); ++index) {
+        const lv_coord_t x = 18 + static_cast<lv_coord_t>(index) * 76;
+        put_label(parent, metrics[index].label, x, 104, theme::pink(), &font_pixel_6x8);
+        put_label(parent, metrics[index].value, x, 118, theme::text(), &font_mono_10);
+    }
+    std::snprintf(line, sizeof(line), "PRESET %lu OF %lu   UP / DOWN",
+                  static_cast<unsigned long>(onboarding_profile_selection + 1U),
+                  static_cast<unsigned long>(count));
+    put_centered_label(parent, line, 148, theme::text_muted(), &font_pixel_6x8);
+    const bool profile_failed = std::strstr(shell_notice, "FAILED") != nullptr;
+    if(profile_failed) {
+        put_centered_label(parent, shell_notice, 168, theme::fault(), &font_pixel_6x8);
+        put_centered_label(parent, "CHOOSE AGAIN OR ENTER TO RETRY", 182,
+                           theme::text_muted(), &font_pixel_6x8);
+    } else {
+        put_centered_label(parent, "MATCH THE NEARBY NETWORK", 168,
+                           theme::text_muted(), &font_pixel_6x8);
+        put_centered_label(parent, "AND THE RADIO RULES WHERE YOU OPERATE", 182,
+                           theme::text_muted(), &font_pixel_6x8);
+    }
+    add_action_strip(parent, "BACK", profile_failed ? "ENTER  RETRY" : "ENTER  APPLY",
+                     profile_failed ? theme::fault() : theme::cyan());
+}
+
+void build_onboarding_controls(lv_obj_t * parent)
+{
+    add_setup_header(parent, "CONTROLS", "5 / 6");
+    put_centered_label(parent, "TRACKBALL", 31, theme::pink(), &font_pixel_6x8);
+    constexpr std::array<std::array<const char *, 2>, 4> rows = {{
+        {{"LEFT / RIGHT", "CHANGE LIVE VIEW"}},
+        {{"UP / DOWN", "SELECT / SCROLL"}},
+        {{"PRESS", "OPEN / RUN TOOL"}},
+        {{"BACKSPACE", "BACK / CANCEL"}},
+    }};
+    for(std::size_t index = 0; index < rows.size(); ++index) {
+        const lv_coord_t y = 51 + static_cast<lv_coord_t>(index) * 25;
+        put_label(parent, rows[index][0], 14, y, theme::text(), &font_pixel_6x8);
+        lv_obj_t *value = theme::label(parent, rows[index][1], theme::cyan(), &font_mono_10);
+        lv_obj_align_to(value, parent, LV_ALIGN_TOP_RIGHT, -14, y);
+        theme::rule_line(parent, 10, y + 19, 300, 1, theme::grid());
+    }
+    put_label(parent, "M", 16, 158, theme::lime(), &font_pixel_6x8);
+    put_label(parent, "HOME", 38, 159, theme::text_muted(), &font_pixel_6x8);
+    put_label(parent, "P", 91, 158, theme::lime(), &font_pixel_6x8);
+    put_label(parent, "PROFILE", 113, 159, theme::text_muted(), &font_pixel_6x8);
+    put_label(parent, "S", 185, 158, theme::lime(), &font_pixel_6x8);
+#if defined(LILYSHARK_DEVICE)
+    put_label(parent, "SCREENSHOT", 207, 159, theme::text_muted(), &font_pixel_6x8);
+#else
+    put_label(parent, "DEVICE SHOT", 207, 159, theme::text_muted(), &font_pixel_6x8);
+#endif
+    put_centered_label(parent, "CAPTURE CONTINUES WHILE YOU INSPECT THE UI.", 187,
+                       theme::text_muted(), &font_pixel_6x8);
+    add_action_strip(parent, "BACK", "ENTER  DEVICE CHECK");
+}
+
+void build_onboarding_readiness(lv_obj_t * parent)
+{
+    add_setup_header(parent, "CHECK", "6 / 6");
+    const RadioProfile &profile = shell_active_profile();
+    struct StatusRow { const char *label; const char *value; lv_color_t color; };
+#if defined(LILYSHARK_DEVICE)
+    const RadioStatus &radio = radio_service.status();
+    const HardwareStatusSnapshot &hardware = hardware_status.snapshot();
+    const bool touch_ready = touch_input_ready();
+    const char *input_state = keyboard_ready
+        ? (touch_ready ? "KB / BALL / TOUCH" : "KB / BALL")
+        : (touch_ready ? "BALL / TOUCH" : "BALL ONLY");
+    const char *sd_state = sd_io_error ? "I/O ERROR" : (sd_mounted ? "READY" : "NO CARD");
+    const char *gps_state = hardware.gps.state == GpsState::Fix ? "FIX" :
+                            (hardware.gps.state == GpsState::Searching ? "SEARCHING" : "OPTIONAL / N/A");
+    const char *radio_state = app_settings.simulate_mode ? "SIMULATED" :
+                              (radio.receiving ? "LISTENING" :
+                               (radio.initialized ? "RECOVERING" : "OFFLINE"));
+    const char *capture_state = capture_summary_value();
+    const std::array<StatusRow, 6> rows = {{
+        {"PROFILE", home_profile_tag(profile), theme::cyan()},
+        {"INPUT", input_state, keyboard_ready ? theme::lime() : theme::amber()},
+        {"MICROSD", sd_state, sd_mounted && !sd_io_error ? theme::lime() : theme::amber()},
+        {"GPS", gps_state, hardware.gps.state == GpsState::Fix ? theme::lime() : theme::text_muted()},
+        {"RADIO", radio_state, app_settings.simulate_mode ? theme::amber() :
+                                (radio.receiving ? theme::lime() : theme::fault())},
+        {"CAPTURE", capture_state, capture_summary_color()},
+    }};
+#else
+    const std::array<StatusRow, 6> rows = {{
+        {"PROFILE", home_profile_tag(profile), theme::cyan()},
+        {"INPUT", "KB / BALL / TOUCH", theme::lime()},
+        {"MICROSD", "READY", theme::lime()},
+        {"GPS", app_settings.gps_enabled ? "SIMULATED FIX" : "OFF",
+         app_settings.gps_enabled ? theme::lime() : theme::text_muted()},
+        {"RADIO", "LISTENING", theme::lime()},
+        {"CAPTURE", "RECORDING", theme::lime()},
+    }};
+#endif
+    for(std::size_t index = 0; index < rows.size(); ++index) {
+        const lv_coord_t y = 28 + static_cast<lv_coord_t>(index) * 27;
+        put_label(parent, rows[index].label, 8, y + 6, theme::pink(), &font_pixel_6x8);
+        lv_obj_t * value = theme::label(parent, rows[index].value, rows[index].color,
+                                        &font_mono_10);
+        lv_obj_align_to(value, parent, LV_ALIGN_TOP_RIGHT, -8, y + 4);
+        theme::rule_line(parent, 6, y + 21, 308, 1, theme::grid());
+    }
+    put_centered_label(parent,
+                       onboarding_save_failed
+                           ? "SETTINGS SAVE FAILED - ENTER TO RETRY"
+                           : "OPTIONAL HARDWARE CAN STAY UNAVAILABLE.",
+                       190, onboarding_save_failed ? theme::fault() : theme::text_muted(),
+                       &font_pixel_6x8);
+    add_action_strip(parent, "BACK",
+                     onboarding_save_failed ? "ENTER  RETRY SAVE"
+                                            : "ENTER  START LILYSHARK",
+                     onboarding_save_failed ? theme::fault() : theme::cyan());
+}
+
+void draw_home_signal_bars(lv_obj_t *parent, lv_coord_t x, lv_coord_t y,
+                           int rssi_dbm) noexcept
+{
+    const int filled = plot_scale(rssi_dbm, -130, -70, 13);
+    for (int index = 0; index < 12; ++index) {
+        const lv_coord_t height = static_cast<lv_coord_t>(4 + index * 2);
+        theme::rect(parent, x + static_cast<lv_coord_t>(index) * 4, y + 26 - height, 3, height,
+                    index < filled ? theme::pink() : lv_color_hex(0x1A1216));
+    }
+}
+
+void draw_home_meter(lv_obj_t *parent, lv_coord_t x, lv_coord_t y, int rssi_dbm) noexcept
+{
+    constexpr int kH = 60;
+    theme::rect(parent, x, y, 12, kH, lv_color_hex(0x040C0B));
+    const int fill = plot_scale(rssi_dbm, -130, -70, kH);
+    if (fill > 0) {
+        theme::rect(parent, x + 2, y + kH - fill, 8, static_cast<lv_coord_t>(fill),
+                    theme::pink());
+        theme::rect(parent, x + 2, y + kH - fill, 8, 1, theme::text());
+    }
+    for (int tick = 1; tick < 6; ++tick) {
+        theme::rect(parent, x, y + (tick * kH) / 6, 12, 1, lv_color_hex(0x142826));
+    }
+}
+
+void draw_home_compass(lv_obj_t *parent, lv_coord_t cx, lv_coord_t cy,
+                       bool have_heading, double bearing_deg) noexcept
+{
+    constexpr lv_coord_t radius = 18;
+    draw_map_ring(parent, cx, cy, radius, theme::pink());
+    draw_map_ring(parent, cx, cy, radius - 1, lv_color_hex(0x180810));
+    for (int tick = 0; tick < 8; ++tick) {
+        const double rad = static_cast<double>(tick) * 0.7853981633974483;
+        const bool major = (tick % 2) == 0;
+        const double inner = major ? 13.0 : 16.0;
+        const lv_coord_t x0 = cx + static_cast<lv_coord_t>(std::lround(std::sin(rad) * inner));
+        const lv_coord_t y0 = cy - static_cast<lv_coord_t>(std::lround(std::cos(rad) * inner));
+        const lv_coord_t x1 = cx + static_cast<lv_coord_t>(std::lround(std::sin(rad) * radius));
+        const lv_coord_t y1 = cy - static_cast<lv_coord_t>(std::lround(std::cos(rad) * radius));
+        draw_map_segment(parent, x0, y0, x1, y1, major ? theme::text() : theme::grid());
+    }
+    put_label(parent, "N", cx - 3, cy - radius - 8, theme::text(), &font_pixel_6x8);
+    if (!have_heading) {
+        theme::rect(parent, cx - 1, cy - 6, 3, 8, theme::grid());
+        return;
+    }
+    const double rad = bearing_deg * 0.017453292519943295;
+    const double east = std::sin(rad);
+    const double north = std::cos(rad);
+    const lv_coord_t tip_x = cx + static_cast<lv_coord_t>(std::lround(east * 12.0));
+    const lv_coord_t tip_y = cy - static_cast<lv_coord_t>(std::lround(north * 12.0));
+    const lv_coord_t tail_x = cx - static_cast<lv_coord_t>(std::lround(east * 6.0));
+    const lv_coord_t tail_y = cy + static_cast<lv_coord_t>(std::lround(north * 6.0));
+    draw_map_segment(parent, tail_x, tail_y, tip_x, tip_y, theme::pink());
+    // Scaled to the needle's own length before the chevron sees it. The
+    // chevron refuses vectors shorter than one unit -- a sensible guard on the
+    // map, where the units are metres and two nodes a metre apart have no
+    // meaningful direction -- but the compass was handing it a unit vector,
+    // whose length is mathematically exactly 1.0 and therefore lands on the
+    // comparison itself. hypot(sin, cos) returns 1.0 under glibc and a hair
+    // under it on Apple's libm, so the arrowhead drew on Linux and silently
+    // did not on macOS. The chevron normalises what it is given, so scaling
+    // changes nothing it draws -- only which side of the guard it starts on.
+    draw_map_chevron(parent, tip_x, tip_y, east * 12.0, north * 12.0);
+    char brg[6]{};
+    std::snprintf(brg, sizeof(brg), "%03.0f", bearing_deg);
+    put_label(parent, brg, cx - 9, cy + radius + 2, theme::pink(), &font_pixel_6x8);
+}
+
+void draw_home_rx_spark(lv_obj_t *parent, lv_coord_t x, lv_coord_t y,
+                        lv_coord_t width, lv_coord_t height) noexcept
+{
+    int values[64]{};
+    std::size_t count = 0;
+#if defined(LILYSHARK_DEVICE)
+    const auto &store = capture_runtime.frames();
+    const std::size_t available = store.size() < 64U ? store.size() : 64U;
+    for (std::size_t age = available; age > 0U && count < 64U; --age) {
+        const FrameRecord *record = store.newest(age - 1U);
+        values[count++] = record == nullptr ? -130 : record->raw.rf.rssi_dbm_x10 / 10;
+    }
+#else
+    const simulator::TrafficSnapshot &traffic = simulator_live_telemetry.traffic();
+    const std::size_t available = traffic.size < 64U ? traffic.size : 64U;
+    for (std::size_t age = available; age > 0U && count < 64U; --age) {
+        const simulator::TrafficSample *sample = traffic.newest(age - 1U);
+        values[count++] = sample == nullptr ? -130 : sample->rssi_dbm_x10 / 10;
+    }
+#endif
+    draw_field_plot(parent, 0, x, y, width, height, values, count, -130, -70,
+                    theme::pink(), theme::text(), false);
+}
+
+const char *home_protocol_tag(ProtocolId protocol) noexcept
+{
+    switch (protocol) {
+    case ProtocolId::Meshtastic: return "MESH";
+    case ProtocolId::MeshCore: return "MCORE";
+    case ProtocolId::Reticulum: return "RNS";
+    case ProtocolId::Custom:
+    case ProtocolId::Unknown:
+    default: return "RF";
+    }
+}
+
+const char *home_profile_tag(const RadioProfile &profile) noexcept
+{
+    // These short forms exist because a 320 px row cannot afford the full
+    // profile name. They duplicate knowledge builtin_profiles.cpp owns, and
+    // that duplication already bit once: profile 4 became the Bay Area
+    // preset while this table kept saying RNODE EU, so the picker showed a
+    // profile that no longer existed and hid one that did.
+    switch (profile.id) {
+    case 1: return "US LF";
+    case 2: return "MCORE US";
+    case 3: return "MCORE LEG";
+    case 4: return "BAY MF";
+    case 5: return "RNODE US";
+    default: return profile.name;
+    }
+}
+
+void build_home(lv_obj_t * parent)
+{
+#if defined(LILYSHARK_DEVICE)
+    add_status_bar(parent, "HOME");
+#else
+    add_simulator_live_status_bar(parent, "HOME");
+#endif
+    const RadioProfile &profile = shell_active_profile();
+    char line[48]{};
+    char rssi_text[12]{};
+    char snr_text[12]{};
+    char rx_name[16]{};
+    char rx_age[16]{};
+    char rx_proto[8]{};
+    char rx_hops[12]{};
+    char heard_text[12]{};
+    char heard_names[4][12]{};
+    char gps_text[12]{};
+    char gps_lat[16]{};
+    char gps_lon[16]{};
+    char gps_sv[20]{};
+    bool heading_ok = false;
+    double heading_deg = 0.0;
+    bool rx_fix_ok = false;
+    double rx_range_m = 0.0;
+    double rx_bearing_deg = 0.0;
+    std::size_t heard_listed = 0;
+    int rssi_dbm = -120;
+    std::snprintf(rx_name, sizeof(rx_name), "--");
+    std::snprintf(rx_age, sizeof(rx_age), "--");
+    std::snprintf(rx_proto, sizeof(rx_proto), "--");
+    std::snprintf(rx_hops, sizeof(rx_hops), "HOPS --");
+    std::snprintf(rssi_text, sizeof(rssi_text), "--");
+    std::snprintf(snr_text, sizeof(snr_text), "--");
+    std::snprintf(gps_lat, sizeof(gps_lat), "--");
+    std::snprintf(gps_lon, sizeof(gps_lon), "--");
+
+#if defined(LILYSHARK_DEVICE)
+    const bool listening = radio_service.status().receiving;
+    const char *listen_label = app_settings.simulate_mode ? "SIMULATED" :
+                               (listening ? "LISTENING" : "OFFLINE");
+    const lv_color_t listen_color = app_settings.simulate_mode ? theme::amber() :
+                                    (listening ? theme::pink() : theme::fault());
+    std::array<LiveNodeSummary, 8> live_nodes{};
+    const std::size_t node_count = collect_live_nodes(live_nodes);
+    const auto &store = capture_runtime.frames();
+    const FrameRecord *newest = store.newest(0);
+    const FrameRecord *rx = nullptr;
+    for (std::size_t age = 0; age < store.size(); ++age) {
+        const FrameRecord *sample = store.newest(age);
+        if (sample == nullptr) continue;
+        if (sample->decoded.state == DecodeState::Unknown ||
+            sample->decoded.state == DecodeState::Malformed) {
+            continue;
+        }
+        if (!sample->decoded.hasField(FieldSource) ||
+            sample->decoded.source == 0xffffffffU) {
+            continue;
+        }
+        rx = sample;
+        break;
+    }
+    if (rx == nullptr) rx = newest;
+    if (rx != nullptr) {
+        rssi_dbm = rx->raw.rf.rssi_dbm_x10 / 10;
+        std::snprintf(rssi_text, sizeof(rssi_text), "%d", rssi_dbm);
+        std::snprintf(snr_text, sizeof(snr_text), "%d", rx->raw.rf.snr_db_x10 / 10);
+        std::snprintf(rx_proto, sizeof(rx_proto), "%s",
+                      home_protocol_tag(rx->decoded.protocol));
+        if (rx->decoded.hasField(FieldHopStart) &&
+            rx->decoded.hop_start >= rx->decoded.hop_limit) {
+            std::snprintf(rx_hops, sizeof(rx_hops), "HOPS %u",
+                          static_cast<unsigned>(rx->decoded.hop_start -
+                                                rx->decoded.hop_limit));
+        }
+        std::snprintf(rx_age, sizeof(rx_age), "NOW");
+        for (std::size_t index = 0; index < node_count; ++index) {
+            if (live_nodes[index].id != rx->decoded.source) continue;
+            if (live_nodes[index].label[0] != '\0') {
+                std::snprintf(rx_name, sizeof(rx_name), "%s", live_nodes[index].label);
+            } else {
+                std::snprintf(rx_name, sizeof(rx_name), "%08lX",
+                              static_cast<unsigned long>(live_nodes[index].id));
+            }
+            format_age(rx_age, sizeof(rx_age), live_nodes[index].last_seen_us);
+            break;
+        }
+        if (std::strcmp(rx_name, "--") == 0) {
+            if (rx->decoded.hasField(FieldSource) &&
+                rx->decoded.source != 0xffffffffU) {
+                std::snprintf(rx_name, sizeof(rx_name), "%08lX",
+                              static_cast<unsigned long>(rx->decoded.source));
+            } else {
+                std::snprintf(rx_name, sizeof(rx_name), "%s", rx_proto);
+            }
+        }
+    }
+    for (std::size_t index = 0; index < node_count && heard_listed < 4U; ++index) {
+        if (live_nodes[index].label[0] != '\0') {
+            std::snprintf(heard_names[heard_listed], sizeof(heard_names[heard_listed]),
+                          "%s", live_nodes[index].label);
+        } else {
+            std::snprintf(heard_names[heard_listed], sizeof(heard_names[heard_listed]),
+                          "%04lX", static_cast<unsigned long>(live_nodes[index].id & 0xffffU));
+        }
+        ++heard_listed;
+    }
+    const GpsStatus &gps = hardware_status.snapshot().gps;
+    const char *gps_value = gps.state == GpsState::Fix ? "ON" :
+                            (gps.state == GpsState::Searching ? "FINDING" : "OFF");
+    std::snprintf(gps_text, sizeof(gps_text), "%s", gps_value);
+    if (gps.state == GpsState::Fix && gps.position_valid) {
+        std::snprintf(gps_lat, sizeof(gps_lat), "%.4f %c",
+                      std::abs(gps.latitude_degrees),
+                      gps.latitude_degrees >= 0.0 ? 'N' : 'S');
+        std::snprintf(gps_lon, sizeof(gps_lon), "%.3f %c",
+                      std::abs(gps.longitude_degrees),
+                      gps.longitude_degrees >= 0.0 ? 'E' : 'W');
+        if (gps.hdop > 0.05f) {
+            char accuracy[12]{};
+            format_map_range(accuracy, sizeof(accuracy),
+                             map_fix_accuracy_m(gps.hdop, gps.satellites));
+            std::snprintf(gps_sv, sizeof(gps_sv), "SAT %u  +/-%s",
+                          static_cast<unsigned>(gps.satellites), accuracy);
+        } else {
+            std::snprintf(gps_sv, sizeof(gps_sv), "SAT %u",
+                          static_cast<unsigned>(gps.satellites));
+        }
+        if (rx != nullptr) {
+            for (std::size_t index = 0; index < node_count; ++index) {
+                if (live_nodes[index].id != rx->decoded.source) continue;
+                if (!live_nodes[index].has_position) break;
+                double east_m = 0.0;
+                double north_m = 0.0;
+                field_local_meters(gps.latitude_degrees, gps.longitude_degrees,
+                                   live_nodes[index].latitude_degrees,
+                                   live_nodes[index].longitude_degrees,
+                                   east_m, north_m);
+                if (std::hypot(east_m, north_m) < 0.5) break;
+                heading_ok = true;
+                heading_deg = map_bearing_deg(east_m, north_m);
+                rx_fix_ok = true;
+                rx_range_m = std::hypot(east_m, north_m);
+                rx_bearing_deg = heading_deg;
+                break;
+            }
+        }
+        if (!heading_ok && node_count > 0U) {
+            const LiveNodeSummary &sel = live_nodes[resolve_node_selection(live_nodes, node_count)];
+            if (sel.has_position) {
+                double east_m = 0.0;
+                double north_m = 0.0;
+                field_local_meters(gps.latitude_degrees, gps.longitude_degrees,
+                                   sel.latitude_degrees, sel.longitude_degrees,
+                                   east_m, north_m);
+                if (std::hypot(east_m, north_m) >= 0.5) {
+                    heading_ok = true;
+                    heading_deg = map_bearing_deg(east_m, north_m);
+                }
+            }
+        }
+    }
+#else
+    const char *listen_label = "LISTENING";
+    const lv_color_t listen_color = theme::pink();
+    const simulator::TrafficSnapshot &traffic = simulator_live_telemetry.traffic();
+    const simulator::TrafficSample *newest = traffic.newest(0);
+    const simulator::TrafficSample *rx = nullptr;
+    for (std::size_t age = 0; age < traffic.size; ++age) {
+        const simulator::TrafficSample *sample = traffic.newest(age);
+        if (sample == nullptr) continue;
+        if (sample->source_node == simulator::kNoNode) continue;
+        if (sample->decode_outcome == simulator::SimulatedDecodeOutcome::Raw ||
+            sample->decode_outcome == simulator::SimulatedDecodeOutcome::Malformed) {
+            continue;
+        }
+        rx = sample;
+        break;
+    }
+    if (rx == nullptr) rx = newest;
+    const std::size_t node_count = simulator_established_node_count();
+    if (rx != nullptr && traffic.size != 0U) {
+        rssi_dbm = rx->rssi_dbm_x10 / 10;
+        std::snprintf(rssi_text, sizeof(rssi_text), "%d", rssi_dbm);
+        std::snprintf(snr_text, sizeof(snr_text), "%d", rx->snr_db_x10 / 10);
+        const char *tag = "RF";
+        if (rx->protocol == simulator::SimulatedProtocol::Meshtastic) tag = "MESH";
+        else if (rx->protocol == simulator::SimulatedProtocol::MeshCore) tag = "MCORE";
+        else if (rx->protocol == simulator::SimulatedProtocol::Reticulum) tag = "RNS";
+        std::snprintf(rx_proto, sizeof(rx_proto), "%s", tag);
+        std::snprintf(rx_hops, sizeof(rx_hops), "HOPS %u",
+                      static_cast<unsigned>(rx->hops));
+        std::snprintf(rx_age, sizeof(rx_age), "NOW");
+        if (rx->source_node != simulator::kNoNode) {
+            std::snprintf(rx_name, sizeof(rx_name), "%s",
+                          simulator_node_name(rx->source_node));
+            const simulator::NodeSnapshot &heard =
+                simulator_live_telemetry.nodes().nodes[
+                    rx->source_node % simulator::kNodeCount];
+            format_simulator_age(rx_age, sizeof(rx_age), heard.last_seen_seconds);
+        } else if (node_count > 0U) {
+            const simulator::NodeSnapshot *node = simulator_established_node(0);
+            if (node != nullptr) {
+                std::snprintf(rx_name, sizeof(rx_name), "%s",
+                              simulator_node_name(static_cast<std::uint8_t>(
+                                  node->id % simulator::kNodeCount)));
+            }
+        }
+    }
+    for (std::size_t age = 0; age < traffic.size && heard_listed < 4U; ++age) {
+        const simulator::TrafficSample *sample = traffic.newest(age);
+        if (sample == nullptr || sample->source_node == simulator::kNoNode) continue;
+        if (sample->decode_outcome == simulator::SimulatedDecodeOutcome::Raw ||
+            sample->decode_outcome == simulator::SimulatedDecodeOutcome::Malformed) {
+            continue;
+        }
+        const char *call = simulator_node_name(sample->source_node);
+        bool seen = false;
+        for (std::size_t prior = 0; prior < heard_listed; ++prior) {
+            if (std::strcmp(heard_names[prior], call) == 0) {
+                seen = true;
+                break;
+            }
+        }
+        if (seen) continue;
+        std::snprintf(heard_names[heard_listed], sizeof(heard_names[heard_listed]),
+                      "%s", call);
+        ++heard_listed;
+    }
+    const char *gps_value = app_settings.gps_enabled ? "ON" : "OFF";
+    std::snprintf(gps_text, sizeof(gps_text), "%s", gps_value);
+    if (app_settings.gps_enabled) {
+        std::snprintf(gps_lat, sizeof(gps_lat), "37.7749 N");
+        std::snprintf(gps_lon, sizeof(gps_lon), "122.419 W");
+        std::snprintf(gps_sv, sizeof(gps_sv), "SAT 11  +/-3M");
+        if (rx != nullptr && rx->source_node != simulator::kNoNode) {
+            double you_lat = 0.0;
+            double you_lon = 0.0;
+            double peer_lat = 0.0;
+            double peer_lon = 0.0;
+            simulator_you_latlon(you_lat, you_lon);
+            if (field_peer_fix(rx->source_node % simulator::kNodeCount, peer_lat,
+                               peer_lon)) {
+                double east_m = 0.0;
+                double north_m = 0.0;
+                field_local_meters(you_lat, you_lon, peer_lat, peer_lon, east_m, north_m);
+                if (std::hypot(east_m, north_m) >= 0.5) {
+                    heading_ok = true;
+                    heading_deg = map_bearing_deg(east_m, north_m);
+                    rx_fix_ok = true;
+                    rx_range_m = std::hypot(east_m, north_m);
+                    rx_bearing_deg = heading_deg;
+                }
+            }
+        }
+        if (!heading_ok) {
+            std::size_t raw_index = 0;
+            const simulator::NodeSnapshot *sel =
+                simulator_established_node(resolve_simulator_node_selection(), &raw_index);
+            double peer_lat = 0.0;
+            double peer_lon = 0.0;
+            if (sel != nullptr && field_peer_fix(raw_index, peer_lat, peer_lon)) {
+                double you_lat = 0.0;
+                double you_lon = 0.0;
+                simulator_you_latlon(you_lat, you_lon);
+                double east_m = 0.0;
+                double north_m = 0.0;
+                field_local_meters(you_lat, you_lon, peer_lat, peer_lon, east_m, north_m);
+                if (std::hypot(east_m, north_m) >= 0.5) {
+                    heading_ok = true;
+                    heading_deg = map_bearing_deg(east_m, north_m);
+                }
+            }
+        }
+    }
+#endif
+
+    add_scaled_wordmark(parent, 4, 24, 100);
+    {
+        const lv_coord_t listen_w =
+            static_cast<lv_coord_t>(std::strlen(listen_label) * 6 + 8);
+        draw_outline_rect(parent, 112, 28, listen_w, 14, listen_color);
+        put_label(parent, listen_label, 116, 31, listen_color, &font_pixel_6x8);
+    }
+    put_clipped_label(parent, home_profile_tag(profile), 120, 48, 76, theme::text(),
+                      &font_pixel_6x8);
+    {
+        char short_name[8]{};
+        formatLocalMeshtasticShortName(short_name, sizeof(short_name));
+        // "906.875  LORA" measured 78 px in a 76 px slot and clipped mid-glyph
+        // to "LORf". Every frequency on this device is LoRa; the unit is the
+        // part worth the pixels.
+        std::snprintf(line, sizeof(line), "%.3f MHZ",
+                      static_cast<double>(profile.center_frequency_hz) / 1000000.0);
+        put_clipped_label(parent, line, 120, 60, 76, theme::text_muted(), &font_pixel_6x8);
+        // Without this caption the button is four hex digits in a box, which
+        // is exactly the kind of control nobody can guess the purpose of.
+        put_label(parent, "CALL SIGN", 128, kHomeIdY + 6, theme::pink(), &font_pixel_6x8);
+        draw_outline_rect(parent, kHomeIdX, kHomeIdY, kHomeIdW, kHomeIdH, theme::pink());
+        const lv_coord_t id_w = static_cast<lv_coord_t>(std::strlen(short_name) * 6);
+        put_label(parent, short_name, kHomeIdX + (kHomeIdW - id_w) / 2, kHomeIdY + 6,
+                  theme::pink(), &font_pixel_6x8);
+    }
+    draw_outline_rect(parent, kHomeGearX, kHomeGearY, kHomeGearW, kHomeGearH, theme::pink());
+    put_label(parent, "SETUP", kHomeGearX + 7, kHomeGearY + 6, theme::pink(), &font_pixel_6x8);
+    draw_outline_rect(parent, kHomeHelpX, kHomeHelpY, kHomeHelpW, kHomeHelpH, theme::pink());
+    put_label(parent, "HELP", kHomeHelpX + 4, kHomeHelpY + 6, theme::pink(), &font_pixel_6x8);
+
+    draw_outline_rect(parent, 248, 24, 68, 68, theme::pink());
+    put_label(parent, "RSSI", 252, 27, theme::pink(), &font_pixel_6x8);
+    put_label(parent, rssi_text, 252, 36, theme::text(), &font_pixel_6x8);
+    put_label(parent, "SNR", 252, 47, theme::pink(), &font_pixel_6x8);
+    put_label(parent, snr_text, 252, 56, theme::text(), &font_pixel_6x8);
+    std::snprintf(line, sizeof(line), "SF%u", profile.spreading_factor);
+    put_label(parent, line, 252, 68, theme::text_muted(), &font_pixel_6x8);
+    std::snprintf(line, sizeof(line), "%uK",
+                  static_cast<unsigned>(profile.bandwidth_hz / 1000U));
+    put_label(parent, line, 252, 78, theme::text_muted(), &font_pixel_6x8);
+    draw_home_meter(parent, 302, 28, rssi_dbm);
+
+    draw_outline_rect(parent, 4, 94, 312, 42, theme::pink());
+    put_label(parent, "RX", 8, 96, theme::pink(), &font_pixel_6x8);
+    draw_home_rx_spark(parent, 28, 96, 280, 38);
+    draw_home_rx_axis_chips(parent);
+
+    draw_outline_rect(parent, 4, 140, 102, 82, theme::pink());
+    put_label(parent, "LAST RX", 8, 144, theme::pink(), &font_pixel_6x8);
+    put_clipped_label(parent, rx_name, 8, 156, 92, theme::text(), &font_pixel_6x8);
+    std::snprintf(line, sizeof(line), "%s  %s", rx_proto, rx_hops);
+    put_clipped_label(parent, line, 8, 170, 92, theme::lime(), &font_pixel_6x8);
+    if (rx_fix_ok) {
+        char range[12]{};
+        format_map_range(range, sizeof(range), rx_range_m);
+        std::snprintf(line, sizeof(line), "%s  %03.0f", range, rx_bearing_deg);
+        put_clipped_label(parent, line, 8, 184, 92, theme::pink(), &font_pixel_6x8);
+    } else if (std::strcmp(rx_age, "NOW") == 0 || std::strcmp(rx_age, "--") == 0) {
+        put_label(parent, rx_age, 8, 184, theme::text_muted(), &font_pixel_6x8);
+    } else {
+        std::snprintf(line, sizeof(line), "%s AGO", rx_age);
+        put_label(parent, line, 8, 184, theme::text_muted(), &font_pixel_6x8);
+    }
+    draw_home_signal_bars(parent, 8, 196, rssi_dbm);
+
+    draw_outline_rect(parent, 110, 140, 70, 82, theme::pink());
+    std::snprintf(heard_text, sizeof(heard_text), "HEARD  %u",
+                  static_cast<unsigned>(node_count));
+    put_label(parent, heard_text, 114, 144, theme::pink(), &font_pixel_6x8);
+    if (heard_listed == 0U) {
+        put_label(parent, "NONE", 114, 168, theme::text_muted(), &font_pixel_6x8);
+    } else {
+        for (std::size_t index = 0; index < heard_listed; ++index) {
+            put_clipped_label(parent, heard_names[index], 114,
+                              156 + static_cast<lv_coord_t>(index) * 13, 62,
+                              theme::text(), &font_pixel_6x8);
+        }
+        if (node_count > heard_listed) {
+            std::snprintf(line, sizeof(line), "+%u",
+                          static_cast<unsigned>(node_count - heard_listed));
+            put_label(parent, line, 114, 208, theme::text_muted(), &font_pixel_6x8);
+        }
+    }
+
+    draw_outline_rect(parent, 184, 140, 132, 82, theme::pink());
+    put_label(parent, "GPS", 188, 144, theme::pink(), &font_pixel_6x8);
+    put_label(parent, gps_text, 188, 154,
+              std::strcmp(gps_text, "ON") == 0 ? theme::lime() :
+                  (std::strcmp(gps_text, "FINDING") == 0 ? theme::amber() : theme::fault()),
+              &font_pixel_18x24);
+    put_label(parent, gps_lat, 188, 180, theme::text(), &font_pixel_6x8);
+    put_label(parent, gps_lon, 188, 190, theme::text(), &font_pixel_6x8);
+    if (gps_sv[0] != '\0') {
+        // 13 characters at 6 px needs 78, and the panel has room to 316.
+        put_clipped_label(parent, gps_sv, 188, 208, 100, theme::text_muted(),
+                          &font_pixel_6x8);
+    }
+    draw_home_compass(parent, 294, 174, heading_ok, heading_deg);
+}
+
+void build_radio_profiles(lv_obj_t * parent)
+{
+    add_gear_status(parent, "PROFILE");
+    const std::size_t selected = app_shell.profileSelection();
+    const std::size_t count = builtinProfileCount();
+    const RadioProfile &active = shell_active_profile();
+    for(std::size_t index = 0; index < count; ++index) {
+        const RadioProfile &profile = builtinProfiles()[index];
+        char value[24]{};
+        std::snprintf(value, sizeof(value), "%.3f  %uK  SF%u",
+                      static_cast<double>(profile.center_frequency_hz) / 1000000.0,
+                      static_cast<unsigned>(profile.bandwidth_hz / 1000U),
+                      profile.spreading_factor);
+        const bool is_active = profile.id == active.id;
+        char label[16]{};
+        std::snprintf(label, sizeof(label), "%s%s", is_active ? "* " : "",
+                      home_profile_tag(profile));
+        add_pixel_list_row(parent,
+                           kSettingsFirstY + static_cast<lv_coord_t>(index) * kSettingsRowH,
+                           kSettingsRowH, label, value, index == selected,
+                           is_active ? theme::lime() : theme::text_muted());
+    }
+    draw_back_strip(parent, shell_notice[0] != '\0' ? shell_notice : nullptr);
+}
+
+// ── Channel keys ────────────────────────────────────────────────────────────
+// A channel key is the one thing an operator brings to the deck that the deck
+// cannot work out for itself: the shared secret of a channel somebody let them
+// read. Without one the analyzer sees only the channel every radio ships with.
+//
+// The manager is a second page of the Settings screen rather than a route of
+// its own. ShellRoute and SettingsItem belong to the shell model
+// (firmware/include/lilyshark/ui/app_shell.h), and the seven-row menu already runs down
+// to the BACK strip at y=204, so there is neither a spare route nor a spare
+// row. The page is reached by the CHANNEL KEYS chip in that strip, or by
+// pressing right on the menu.
+//
+// Nothing on these pages ever draws key bytes. A stored key is identified by
+// its name and by the one-way fingerprint ChannelKeyStore computes, and the
+// digits being typed are masked, so a screenshot of any of them is safe to
+// hand to somebody. The reasoning is docs/security/channel-key-security.md.
+
+enum class ChannelKeyPage : std::uint8_t {
+    List,
+    Actions,
+    EnterKey,
+    EnterName,
+    ConfirmRemove,
+};
+
+constexpr lv_coord_t kChannelKeyRowH = 20;
+constexpr lv_coord_t kChannelKeyChipX = 190;
+constexpr lv_coord_t kChannelKeyChipW = 122;
+constexpr lv_coord_t kChannelKeyActionsFirstY = 76;
+constexpr lv_coord_t kChannelKeyConfirmFirstY = 84;
+constexpr lv_coord_t kChannelKeyActionRowH = 26;
+constexpr std::size_t kChannelKeyDigitCount = kChannelKeySize * 2U;
+
+ChannelKeyStore channel_keys{};
+bool channel_keys_open = false;
+/// True once a key record is known to exist in flash, so a setup reset knows
+/// whether there is anything to erase and never writes over a namespace that
+/// has never held keys.
+bool channel_keys_stored = false;
+ChannelKeyPage channel_key_page = ChannelKeyPage::List;
+std::size_t channel_key_selection = 0U;
+std::size_t channel_key_action_slot = 0U;
+std::size_t channel_key_action_selection = 0U;
+bool channel_key_remove_confirmed = false;
+bool channel_key_renaming = false;
+char channel_key_digits[kChannelKeyDigitCount + 1U]{};
+std::size_t channel_key_digit_count = 0U;
+char channel_key_name[kChannelKeyNameCapacity]{};
+std::size_t channel_key_name_length = 0U;
+char channel_key_notice[40]{};
+
+void set_channel_key_notice(const char *text) noexcept
+{
+    std::snprintf(channel_key_notice, sizeof(channel_key_notice), "%s", text);
+}
+
+/// The half-typed key is secret too. A volatile write is used because the
+/// compiler is entitled to drop a plain store to a buffer nothing reads again.
+void wipe_channel_key_digits() noexcept
+{
+    volatile char *target = channel_key_digits;
+    for (std::size_t index = 0; index < sizeof(channel_key_digits); ++index) {
+        target[index] = '\0';
+    }
+    channel_key_digit_count = 0U;
+}
+
+std::size_t channel_key_row_count() noexcept
+{
+    // One row per key, plus the row that adds another.
+    return channel_keys.size() + 1U;
+}
+
+// ── The chat threads a key list implies ─────────────────────────────────────
+// A stored key is a channel the operator was let into, and a channel with no
+// conversation attached is a channel you can only overhear. These two calls
+// are the whole bridge between the key store and Chat, and they are the only
+// place either one reads the other.
+
+bool channel_key_for_fingerprint(const char *fingerprint, const std::uint8_t *&key,
+                                 const char *&name) noexcept
+{
+    key = nullptr;
+    name = nullptr;
+    if (fingerprint == nullptr || fingerprint[0] == '\0') return false;
+    for (std::size_t slot = 0; slot < channel_keys.size(); ++slot) {
+        char print[kChannelKeyFingerprintDigits + 1]{};
+        if (!channel_keys.fingerprint(slot, print, sizeof(print))) continue;
+        if (std::strcmp(print, fingerprint) != 0) continue;
+        key = channel_keys.channelKeyBytes(slot);
+        name = channel_keys.name(slot);
+        return key != nullptr && name != nullptr;
+    }
+    return false;
+}
+
+/// The seal for a channel the PHONE selected, by index into the list the
+/// config dump advertised.
+///
+/// Index 0 is the primary -- the default-PSK channel every Meshtastic radio
+/// shares -- and is returned as an empty seal, which is how the transmit path
+/// already spells "use the default". Indices above that are this deck's own
+/// stored keys in slot order, matching writeApiChannelList.
+///
+/// The phone chooses by index and never holds a key. The deck has them and
+/// the deck seals; a key that never leaves the radio cannot leak from a
+/// phone, and the phone being the user's own does not make it a good place to
+/// keep one.
+///
+/// An index past the end returns false rather than silently falling back to
+/// the default channel. Sending a message in the clear because the channel
+/// the operator picked no longer exists is the kind of quiet downgrade that
+/// this file has had to be corrected for before.
+/// `fingerprint_out` must outlive the seal: MeshtasticChannelSeal holds a
+/// pointer, not a copy, and a buffer local to this function would dangle the
+/// moment it returned.
+bool channel_seal_for_api_index(std::uint32_t index, MeshtasticChannelSeal &seal,
+                                char *fingerprint_out,
+                                std::size_t fingerprint_capacity) noexcept
+{
+    seal = MeshtasticChannelSeal{};
+    if (index == 0U) return true;
+    const std::size_t slot = static_cast<std::size_t>(index - 1U);
+    if (slot >= channel_keys.size()) return false;
+    const std::uint8_t *key = channel_keys.channelKeyBytes(slot);
+    const char *name = channel_keys.name(slot);
+    if (key == nullptr || name == nullptr) return false;
+    seal.key = key;
+    seal.name = name;
+    if (fingerprint_out != nullptr && fingerprint_capacity > 0U &&
+        channel_keys.fingerprint(slot, fingerprint_out, fingerprint_capacity)) {
+        seal.fingerprint = fingerprint_out;
+    }
+    return true;
+}
+
+/// Revision of the key list the thread tabs were last built from. Rebuilding
+/// on every redraw would mean eight SHA-256 fingerprints per keystroke while a
+/// message is being typed, and Chat redraws on every keystroke.
+std::uint32_t chat_key_threads_revision = 0U;
+bool chat_key_threads_built = false;
+
+void chat_sync_key_threads() noexcept
+{
+    if (chat_key_threads_built && chat_key_threads_revision == channel_keys.revision()) {
+        return;
+    }
+    chat_key_threads_revision = channel_keys.revision();
+    chat_key_threads_built = true;
+
+    // Remember which thread the operator was reading before the tabs move
+    // under them, by identity rather than by index.
+    const ChatPeer previous = chat_active_thread();
+
+    ChatPeer rebuilt[kChatPeerCapacity]{};
+    std::size_t count = 0U;
+    rebuilt[count] = chat_peer_count > 0U ? chat_peers[0] : ChatPeer{};
+    // Slot zero is EVERYONE and stays the public thread whatever else happens
+    // to the key list. Nothing below can write a fingerprint into it.
+    rebuilt[count].node = 0xffffffffU;
+    rebuilt[count].key_fp[0] = '\0';
+    std::snprintf(rebuilt[count].name, sizeof(rebuilt[count].name), "EVERYONE");
+    ++count;
+
+    for (std::size_t slot = 0; slot < channel_keys.size() && count < kChatPeerCapacity;
+         ++slot) {
+        char print[kChannelKeyFingerprintDigits + 1]{};
+        const char *name = channel_keys.name(slot);
+        if (name == nullptr || !channel_keys.fingerprint(slot, print, sizeof(print))) {
+            continue;
+        }
+        ChatPeer &thread = rebuilt[count];
+        thread = ChatPeer{};
+        // A keyed thread addresses the channel, not a person: everyone holding
+        // the key can already read anything sealed with it, so there is no
+        // narrower audience for the deck to pretend to offer.
+        thread.node = 0xffffffffU;
+        std::snprintf(thread.name, sizeof(thread.name), "%s", name);
+        std::snprintf(thread.key_fp, sizeof(thread.key_fp), "%s", print);
+        // Carry the unread count across a rename or a reorder. Matched on the
+        // fingerprint, so it follows the key material and not the label.
+        for (std::size_t index = 0; index < chat_peer_count; ++index) {
+            if (std::strcmp(chat_peers[index].key_fp, print) != 0) continue;
+            thread.unread = chat_peers[index].unread;
+            break;
+        }
+        ++count;
+    }
+
+    for (std::size_t index = 1; index < chat_peer_count && count < kChatPeerCapacity;
+         ++index) {
+        if (chat_peers[index].key_fp[0] != '\0') continue;
+        rebuilt[count++] = chat_peers[index];
+    }
+
+    for (std::size_t index = 0; index < count; ++index) chat_peers[index] = rebuilt[index];
+    for (std::size_t index = count; index < kChatPeerCapacity; ++index) {
+        chat_peers[index] = ChatPeer{};
+    }
+    chat_peer_count = count;
+
+    // Put the operator back on the thread they were reading, found by
+    // identity. When it is gone -- its key was just removed -- they land on
+    // EVERYONE rather than on whichever thread inherited its index. Landing
+    // silently in a different conversation with a draft already typed is how a
+    // message ends up on the wrong channel.
+    chat_peer_index = 0U;
+    for (std::size_t index = 0; index < chat_peer_count; ++index) {
+        if (chat_peers[index].node != previous.node) continue;
+        if (std::strcmp(chat_peers[index].key_fp, previous.key_fp) != 0) continue;
+        chat_peer_index = index;
+        break;
+    }
+    chat_sync_unread();
+}
+
+#if defined(LILYSHARK_DEVICE)
+// ── Reading a frame with the operator's keys ────────────────────────────────
+// The frame store only exists on the device build, so these live behind the
+// same guard as the ingest path they serve.
+
+bool read_frame_payload(const FrameRecord &record, MeshtasticPayload &payload,
+                        MeshtasticKeyState &key_state) noexcept
+{
+    if(record.decoded.protocol != ProtocolId::Meshtastic) return false;
+    if(record.decoded.payload_length == 0U) return false;
+    if(record.raw.captured_length <
+       static_cast<std::uint16_t>(record.decoded.payload_offset +
+                                  record.decoded.payload_length)) {
+        return false;
+    }
+    // The decoder already tried the published default key on this frame, and
+    // AttributeDefaultKeyReadable is the record of what happened. When it
+    // failed and the operator has stored nothing, there is no key left to try,
+    // so the frame stays opaque without spending a second decryption on a key
+    // already known not to fit. With keys stored the answer is recomputed from
+    // the frame every time rather than cached, because it is a function of the
+    // key list and changes the instant a key is added or taken away -- a cache
+    // would be a second copy of that fact, and a stale one.
+    if(!record.decoded.hasAttribute(AttributeDefaultKeyReadable) && channel_keys.empty()) {
+        return false;
+    }
+    return readMeshtasticPayloadWithKeys(
+        record.raw.bytes + record.decoded.payload_offset, record.decoded.payload_length,
+        record.decoded.source, record.decoded.packet_id, &channel_keys, payload, key_state);
+}
+
+bool read_frame_lxmf(const FrameRecord &record, LxmfMessage &message) noexcept
+{
+    const auto &packet = record.decoded;
+    if(packet.protocol != ProtocolId::Reticulum || packet.state == DecodeState::Malformed ||
+       packet.hasAttribute(AttributeEncrypted) || record.raw.wasTruncated() ||
+       ReticulumDecoder::headerLength(packet) == 0U ||
+       ReticulumDecoder::isRNodeSplitFrame(packet) || ReticulumDecoder::isIfacProtected(packet) ||
+       ReticulumDecoder::packetType(packet) != ReticulumPacketType::Data ||
+       ReticulumDecoder::destinationType(packet) != ReticulumDestinationType::Plain ||
+       ReticulumDecoder::context(packet) != 0U ||
+       static_cast<std::size_t>(packet.payload_offset) + packet.payload_length >
+           record.raw.captured_length) {
+        return false;
+    }
+    return readLxmfMessage(record.raw.bytes + packet.payload_offset, packet.payload_length,
+                           message, LxmfFraming::Opportunistic);
+}
+
+/// The operator's name for the key that opened a payload, or nullptr when the
+/// published default key did -- which is the answer every screen needs, since
+/// a decode result carries a slot index and never key material. A slot whose
+/// key has gone reads as REMOVED rather than as no key at all, because the
+/// message did arrive under one.
+const char *stored_key_name(const MeshtasticKeyState &key_state) noexcept
+{
+    if(key_state.source != MeshtasticKeySource::StoredKey) return nullptr;
+    const char *name = channel_keys.name(key_state.slot);
+    return name != nullptr ? name : "REMOVED";
+}
+
+/// The same fact as a phrase, for a screen with room to say it in full.
+void format_key_provenance(char *out, std::size_t capacity,
+                           const MeshtasticKeyState &key_state) noexcept
+{
+    if(out == nullptr || capacity == 0U) return;
+    out[0] = '\0';
+    const char *name = stored_key_name(key_state);
+    if(name != nullptr) {
+        std::snprintf(out, capacity, "KEY %s", name);
+    } else if(key_state.source == MeshtasticKeySource::DefaultKey) {
+        std::snprintf(out, capacity, "DEFAULT KEY");
+    }
+}
+
+bool ensure_preferences_ready() noexcept;
+
+bool write_channel_keys() noexcept
+{
+    if(!ensure_preferences_ready()) return false;
+    std::uint8_t bytes[kChannelKeyStoreRecordSize]{};
+    if(!channel_keys.encode(bytes, sizeof(bytes))) return false;
+    const bool ok =
+        profile_preferences.putBytes("keys", bytes, sizeof(bytes)) == sizeof(bytes);
+    volatile std::uint8_t *scrub = bytes;
+    for(std::size_t index = 0; index < sizeof(bytes); ++index) scrub[index] = 0U;
+    if(ok) channel_keys_stored = true;
+    return ok;
+}
+
+bool load_channel_keys() noexcept
+{
+    if(!ensure_preferences_ready()) return false;
+    if(profile_preferences.getBytesLength("keys") != kChannelKeyStoreRecordSize) return false;
+    std::uint8_t bytes[kChannelKeyStoreRecordSize]{};
+    if(profile_preferences.getBytes("keys", bytes, sizeof(bytes)) != sizeof(bytes)) return false;
+    const ChannelKeyDecodeResult result = channel_keys.decode(bytes, sizeof(bytes));
+    volatile std::uint8_t *scrub = bytes;
+    for(std::size_t index = 0; index < sizeof(bytes); ++index) scrub[index] = 0U;
+    if(result != ChannelKeyDecodeResult::LoadedV1) {
+        Serial.println("Lilyshark channel key record invalid; stored keys were not loaded");
+        return false;
+    }
+    channel_keys_stored = true;
+    return true;
+}
+#endif
+
+/// Saves the key list. The simulator has no NVS, so it reports success and
+/// keeps the list for the session -- the same shape the capture and display
+/// settings already take there.
+bool save_channel_keys() noexcept
+{
+#if defined(LILYSHARK_DEVICE)
+    return write_channel_keys();
+#else
+    return true;
+#endif
+}
+
+/// Setup reset. Unlike every other preference this does not roll back: if the
+/// erase fails the in-memory keys stay gone, so nothing on this deck can use
+/// them for the rest of the session, and the event says plainly that a copy
+/// may still be in flash. Putting secrets back because a write failed would be
+/// the wrong way round.
+void reset_channel_keys() noexcept
+{
+    const bool had_keys = !channel_keys.empty() || channel_keys_stored;
+    channel_keys.clear();
+    channel_keys_open = false;
+    channel_key_page = ChannelKeyPage::List;
+    channel_key_selection = 0U;
+    wipe_channel_key_digits();
+    channel_key_notice[0] = '\0';
+    if(!had_keys) return;
+    const bool erased = save_channel_keys();
+    if(erased) channel_keys_stored = false;
+#if defined(LILYSHARK_DEVICE)
+    record_runtime_event(erased ? RuntimeEventSeverity::Info : RuntimeEventSeverity::Error,
+                         RuntimeEventType::System,
+                         erased ? "Stored channel keys erased by setup reset"
+                                : "Channel keys cleared but the erase failed; a copy may "
+                                  "remain in flash");
+#endif
+}
+
+void open_channel_keys() noexcept
+{
+    channel_keys_open = true;
+    channel_key_page = ChannelKeyPage::List;
+    channel_key_selection = 0U;
+    channel_key_renaming = false;
+    wipe_channel_key_digits();
+    channel_key_name[0] = '\0';
+    channel_key_name_length = 0U;
+    channel_key_notice[0] = '\0';
+    build_current_screen();
+}
+
+void close_channel_keys() noexcept
+{
+    channel_keys_open = false;
+    channel_key_page = ChannelKeyPage::List;
+    wipe_channel_key_digits();
+    channel_key_notice[0] = '\0';
+    build_current_screen();
+}
+
+void build_channel_key_list(lv_obj_t *parent)
+{
+    const std::size_t rows = channel_key_row_count();
+    for(std::size_t index = 0; index < rows; ++index) {
+        const lv_coord_t y =
+            kSettingsFirstY + static_cast<lv_coord_t>(index) * kChannelKeyRowH;
+        const bool selected = index == channel_key_selection;
+        if(index < channel_keys.size()) {
+            char print[kChannelKeyFingerprintDigits + 1]{};
+            (void)channel_keys.fingerprint(index, print, sizeof(print));
+            add_pixel_list_row(parent, y, kChannelKeyRowH, channel_keys.name(index), print,
+                               selected, theme::cyan());
+        } else {
+            char held[12]{};
+            std::snprintf(held, sizeof(held), "%u OF %u",
+                          static_cast<unsigned>(channel_keys.size()),
+                          static_cast<unsigned>(channel_keys.capacity()));
+            add_pixel_list_row(parent, y, kChannelKeyRowH,
+                               channel_keys.full() ? "NO ROOM FOR ANOTHER KEY" : "ADD A KEY",
+                               held, selected,
+                               channel_keys.full() ? theme::amber() : theme::lime());
+        }
+    }
+    if(channel_keys.empty()) {
+        put_label(parent, "THE ANALYZER ALWAYS READS THE CHANNEL EVERY", 10, 60,
+                  theme::text_muted(), &font_pixel_6x8);
+        put_label(parent, "RADIO SHIPS WITH. A KEY ADDED HERE LETS IT", 10, 72,
+                  theme::text_muted(), &font_pixel_6x8);
+        put_label(parent, "READ ONE MORE CHANNEL AS WELL.", 10, 84,
+                  theme::text_muted(), &font_pixel_6x8);
+    }
+}
+
+void build_channel_key_actions(lv_obj_t *parent)
+{
+    const char *name = channel_keys.name(channel_key_action_slot);
+    put_clipped_label(parent, name != nullptr ? name : "", 10, 32, 200, theme::pink(),
+                      &font_pixel_6x8);
+    char print[kChannelKeyFingerprintDigits + 1]{};
+    if(channel_keys.fingerprint(channel_key_action_slot, print, sizeof(print))) {
+        char line[32]{};
+        std::snprintf(line, sizeof(line), "FINGERPRINT %s", print);
+        put_label(parent, line, 10, 48, theme::text_muted(), &font_pixel_6x8);
+    }
+    const char *rows[] = {"RENAME THIS KEY", "REMOVE THIS KEY"};
+    for(std::size_t index = 0; index < 2U; ++index) {
+        add_pixel_list_row(parent, kChannelKeyActionsFirstY +
+                                       static_cast<lv_coord_t>(index) * kChannelKeyActionRowH,
+                           kChannelKeyActionRowH, rows[index], "",
+                           index == channel_key_action_selection,
+                           index == 1U ? theme::fault() : theme::cyan());
+    }
+    put_label(parent, "THE KEY BYTES ARE NEVER SHOWN OR WRITTEN TO", 10, 150,
+              theme::text_muted(), &font_pixel_6x8);
+    put_label(parent, "A CAPTURE. THE FINGERPRINT ABOVE IDENTIFIES", 10, 162,
+              theme::text_muted(), &font_pixel_6x8);
+    put_label(parent, "THE KEY WITHOUT REVEALING IT.", 10, 174,
+              theme::text_muted(), &font_pixel_6x8);
+}
+
+void build_channel_key_entry(lv_obj_t *parent)
+{
+    put_label(parent, "TYPE THE CHANNEL KEY", 10, 32, theme::pink(), &font_pixel_6x8);
+    put_label(parent, "32 HEX DIGITS, FROM WHOEVER RUNS THE CHANNEL.", 10, 48,
+              theme::text_muted(), &font_pixel_6x8);
+    draw_outline_rect(parent, 10, 72, 300, 28, theme::pink());
+    // Masked: one star per digit entered, an underscore for each still to
+    // come. The length is fixed and public, so showing progress reveals
+    // nothing, and the digits themselves never reach the framebuffer.
+    char masked[kChannelKeyDigitCount + 1U]{};
+    for(std::size_t index = 0; index < kChannelKeyDigitCount; ++index) {
+        masked[index] = index < channel_key_digit_count ? '*' : '_';
+    }
+    masked[kChannelKeyDigitCount] = '\0';
+    put_label(parent, masked, 62, 82, theme::text(), &font_pixel_6x8);
+    char counter[16]{};
+    std::snprintf(counter, sizeof(counter), "%u OF 32",
+                  static_cast<unsigned>(channel_key_digit_count));
+    put_label(parent, counter, 10, 108,
+              channel_key_digit_count == kChannelKeyDigitCount ? theme::lime()
+                                                               : theme::text_muted(),
+              &font_pixel_6x8);
+    put_label(parent, "DIGITS 0 TO 9 AND LETTERS A TO F ONLY.", 10, 132,
+              theme::text_muted(), &font_pixel_6x8);
+    put_label(parent, "BACK DELETES THE LAST DIGIT.", 10, 144, theme::text_muted(),
+              &font_pixel_6x8);
+    put_label(parent, "ENTER MOVES ON TO NAMING THE KEY.", 10, 156, theme::text_muted(),
+              &font_pixel_6x8);
+}
+
+void build_channel_key_name_entry(lv_obj_t *parent)
+{
+    put_label(parent, channel_key_renaming ? "RENAME THIS KEY" : "NAME THIS KEY", 10, 32,
+              theme::pink(), &font_pixel_6x8);
+    put_label(parent, "USE THE CHANNEL'S OWN NAME.", 10, 48, theme::amber(),
+              &font_pixel_6x8);
+    draw_outline_rect(parent, 10, 72, 300, 28, theme::pink());
+    char shown[kChannelKeyNameCapacity + 1U]{};
+    std::snprintf(shown, sizeof(shown), "%s_", channel_key_name);
+    put_label(parent, shown, 20, 82, theme::text(), &font_pixel_6x8);
+    put_label(parent, "UP TO 15 LETTERS, DIGITS OR SPACES.", 10, 120, theme::text_muted(),
+              &font_pixel_6x8);
+    put_label(parent, channel_key_renaming ? "ENTER SAVES THE NEW NAME."
+                                           : "ENTER STORES THE KEY UNDER THIS NAME.",
+              10, 132, theme::text_muted(), &font_pixel_6x8);
+    // Not a preference. Meshtastic hashes the channel's name together with its
+    // key into a byte in every header, and stock radios drop a frame whose
+    // byte does not match a channel they hold. Reading the channel works under
+    // any name; sending on it works only under the right one.
+    put_label(parent, "THE NAME IS HASHED INTO EVERY FRAME YOU SEND", 10, 156,
+              theme::text_muted(), &font_pixel_6x8);
+    put_label(parent, "ON THIS CHANNEL. A WRONG NAME STILL READS THE", 10, 168,
+              theme::text_muted(), &font_pixel_6x8);
+    put_label(parent, "CHANNEL, BUT NOTHING YOU SEND REACHES IT.", 10, 180,
+              theme::text_muted(), &font_pixel_6x8);
+}
+
+void build_channel_key_confirm(lv_obj_t *parent)
+{
+    const char *name = channel_keys.name(channel_key_action_slot);
+    char question[48]{};
+    std::snprintf(question, sizeof(question), "REMOVE %s?", name != nullptr ? name : "");
+    put_label(parent, question, 10, 40, theme::pink(), &font_pixel_6x8);
+    const char *rows[] = {"KEEP THIS KEY", "REMOVE THIS KEY"};
+    for(std::size_t index = 0; index < 2U; ++index) {
+        add_pixel_list_row(parent, kChannelKeyConfirmFirstY +
+                                       static_cast<lv_coord_t>(index) * kChannelKeyActionRowH,
+                           kChannelKeyActionRowH, rows[index], "",
+                           channel_key_remove_confirmed == (index == 1U),
+                           index == 1U ? theme::fault() : theme::cyan());
+    }
+    put_label(parent, "THE DECK WILL STOP READING THAT CHANNEL AND", 10, 156,
+              theme::text_muted(), &font_pixel_6x8);
+    put_label(parent, "THE KEY WILL HAVE TO BE TYPED AGAIN.", 10, 168, theme::text_muted(),
+              &font_pixel_6x8);
+}
+
+void build_channel_keys(lv_obj_t *parent)
+{
+    add_gear_status(parent, "CHANNEL KEYS");
+    switch(channel_key_page) {
+        case ChannelKeyPage::List: build_channel_key_list(parent); break;
+        case ChannelKeyPage::Actions: build_channel_key_actions(parent); break;
+        case ChannelKeyPage::EnterKey: build_channel_key_entry(parent); break;
+        case ChannelKeyPage::EnterName: build_channel_key_name_entry(parent); break;
+        case ChannelKeyPage::ConfirmRemove: build_channel_key_confirm(parent); break;
+    }
+    draw_back_strip(parent, channel_key_notice[0] != '\0' ? channel_key_notice : nullptr);
+}
+
+/// Commits the name being typed: a rename of an existing key, or the new key
+/// whose digits are still held. Either way the store is asked first and the
+/// preference is written second, so a refused mutation never reaches flash.
+void commit_channel_key_name() noexcept
+{
+    if(channel_key_renaming) {
+        char previous[kChannelKeyNameCapacity]{};
+        const char *current = channel_keys.name(channel_key_action_slot);
+        if(current == nullptr) {
+            set_channel_key_notice("NO SUCH KEY");
+            channel_key_page = ChannelKeyPage::List;
+            return;
+        }
+        std::snprintf(previous, sizeof(previous), "%s", current);
+        const ChannelKeyResult result =
+            channel_keys.rename(channel_key_action_slot, channel_key_name);
+        if(result != ChannelKeyResult::Ok) {
+            set_channel_key_notice(channelKeyResultLabel(result));
+            return;
+        }
+        if(!save_channel_keys()) {
+            (void)channel_keys.rename(channel_key_action_slot, previous);
+            set_channel_key_notice("NAME NOT SAVED; UNCHANGED");
+            return;
+        }
+        set_channel_key_notice("NAME SAVED");
+        channel_key_page = ChannelKeyPage::List;
+        return;
+    }
+
+    std::uint8_t key[kChannelKeySize]{};
+    if(!parseChannelKeyHex(channel_key_digits, key, sizeof(key))) {
+        set_channel_key_notice("KEY MUST BE 32 HEX");
+        channel_key_page = ChannelKeyPage::EnterKey;
+        return;
+    }
+    std::size_t slot = 0U;
+    const ChannelKeyResult result =
+        channel_keys.add(channel_key_name, key, sizeof(key), slot);
+    volatile std::uint8_t *scrub = key;
+    for(std::size_t index = 0; index < sizeof(key); ++index) scrub[index] = 0U;
+    if(result != ChannelKeyResult::Ok) {
+        set_channel_key_notice(channelKeyResultLabel(result));
+        return;
+    }
+    if(!save_channel_keys()) {
+        (void)channel_keys.remove(slot);
+        set_channel_key_notice("KEY NOT SAVED; NOT ADDED");
+        channel_key_page = ChannelKeyPage::List;
+        wipe_channel_key_digits();
+        return;
+    }
+    wipe_channel_key_digits();
+    channel_key_selection = slot;
+    channel_key_page = ChannelKeyPage::List;
+    set_channel_key_notice("KEY STORED");
+}
+
+void remove_selected_channel_key() noexcept
+{
+    const ChannelKeyResult result = channel_keys.remove(channel_key_action_slot);
+    if(result != ChannelKeyResult::Ok) {
+        set_channel_key_notice(channelKeyResultLabel(result));
+    } else if(!save_channel_keys()) {
+        // The key is already gone from memory and it stays gone: a secret the
+        // operator asked to destroy must not come back because a write failed.
+        set_channel_key_notice("KEY REMOVED BUT NOT SAVED");
+    } else {
+        set_channel_key_notice("KEY REMOVED");
+    }
+    channel_key_page = ChannelKeyPage::List;
+    if(channel_key_selection >= channel_key_row_count()) {
+        channel_key_selection = channel_key_row_count() - 1U;
+    }
+}
+
+void begin_channel_key_rename() noexcept
+{
+    const char *current = channel_keys.name(channel_key_action_slot);
+    if(current == nullptr) {
+        channel_key_page = ChannelKeyPage::List;
+        return;
+    }
+    std::snprintf(channel_key_name, sizeof(channel_key_name), "%s", current);
+    channel_key_name_length = std::strlen(channel_key_name);
+    channel_key_renaming = true;
+    channel_key_page = ChannelKeyPage::EnterName;
+    channel_key_notice[0] = '\0';
+}
+
+bool handle_channel_keys_key(std::uint32_t key) noexcept
+{
+    const bool escape = key == LV_KEY_ESC;
+    const bool back = key == LV_KEY_BACKSPACE || key == 0x08U;
+    const bool enter = key == LV_KEY_ENTER || key == '\r';
+
+    switch(channel_key_page) {
+    case ChannelKeyPage::List:
+        if(escape || back || key == LV_KEY_LEFT || key == LV_KEY_PREV) {
+            close_channel_keys();
+            return true;
+        }
+        if(key == LV_KEY_UP || key == LV_KEY_DOWN) {
+            const std::size_t rows = channel_key_row_count();
+            channel_key_selection = key == LV_KEY_DOWN
+                ? (channel_key_selection + 1U) % rows
+                : (channel_key_selection + rows - 1U) % rows;
+            channel_key_notice[0] = '\0';
+            build_current_screen();
+            return true;
+        }
+        if(enter) {
+            if(channel_key_selection < channel_keys.size()) {
+                channel_key_action_slot = channel_key_selection;
+                channel_key_action_selection = 0U;
+                channel_key_page = ChannelKeyPage::Actions;
+                channel_key_notice[0] = '\0';
+            } else if(channel_keys.full()) {
+                set_channel_key_notice(channelKeyResultLabel(ChannelKeyResult::StoreFull));
+            } else {
+                channel_key_renaming = false;
+                channel_key_name[0] = '\0';
+                channel_key_name_length = 0U;
+                wipe_channel_key_digits();
+                channel_key_page = ChannelKeyPage::EnterKey;
+                channel_key_notice[0] = '\0';
+            }
+            build_current_screen();
+            return true;
+        }
+        return true;
+
+    case ChannelKeyPage::Actions:
+        if(escape || back) {
+            channel_key_page = ChannelKeyPage::List;
+            channel_key_notice[0] = '\0';
+            build_current_screen();
+            return true;
+        }
+        if(key == LV_KEY_UP || key == LV_KEY_DOWN) {
+            channel_key_action_selection = channel_key_action_selection == 0U ? 1U : 0U;
+            build_current_screen();
+            return true;
+        }
+        if(enter) {
+            if(channel_key_action_selection == 0U) {
+                begin_channel_key_rename();
+            } else {
+                channel_key_remove_confirmed = false;
+                channel_key_page = ChannelKeyPage::ConfirmRemove;
+            }
+            build_current_screen();
+            return true;
+        }
+        return true;
+
+    case ChannelKeyPage::ConfirmRemove:
+        if(escape || back) {
+            channel_key_page = ChannelKeyPage::Actions;
+            build_current_screen();
+            return true;
+        }
+        if(key == LV_KEY_UP || key == LV_KEY_DOWN) {
+            channel_key_remove_confirmed = !channel_key_remove_confirmed;
+            build_current_screen();
+            return true;
+        }
+        if(enter) {
+            if(channel_key_remove_confirmed) {
+                remove_selected_channel_key();
+            } else {
+                channel_key_page = ChannelKeyPage::Actions;
+            }
+            channel_key_remove_confirmed = false;
+            build_current_screen();
+            return true;
+        }
+        return true;
+
+    case ChannelKeyPage::EnterKey:
+        if(escape) {
+            wipe_channel_key_digits();
+            channel_key_page = ChannelKeyPage::List;
+            channel_key_notice[0] = '\0';
+            build_current_screen();
+            return true;
+        }
+        if(back) {
+            if(channel_key_digit_count == 0U) {
+                channel_key_page = ChannelKeyPage::List;
+            } else {
+                channel_key_digits[--channel_key_digit_count] = '\0';
+            }
+            channel_key_notice[0] = '\0';
+            build_current_screen();
+            return true;
+        }
+        if(enter) {
+            if(channel_key_digit_count != kChannelKeyDigitCount) {
+                set_channel_key_notice("THE KEY NEEDS ALL 32 DIGITS");
+            } else {
+                channel_key_renaming = false;
+                channel_key_name[0] = '\0';
+                channel_key_name_length = 0U;
+                channel_key_page = ChannelKeyPage::EnterName;
+                channel_key_notice[0] = '\0';
+            }
+            build_current_screen();
+            return true;
+        }
+        if(key >= 32U && key < 127U) {
+            const char typed = static_cast<char>(key);
+            const bool hex = (typed >= '0' && typed <= '9') ||
+                             (typed >= 'a' && typed <= 'f') ||
+                             (typed >= 'A' && typed <= 'F');
+            if(!hex) {
+                set_channel_key_notice("DIGITS 0 TO 9 AND A TO F ONLY");
+            } else if(channel_key_digit_count == kChannelKeyDigitCount) {
+                set_channel_key_notice("THAT IS ALL 32 DIGITS");
+            } else {
+                channel_key_digits[channel_key_digit_count++] = typed;
+                channel_key_digits[channel_key_digit_count] = '\0';
+                channel_key_notice[0] = '\0';
+            }
+            build_current_screen();
+            return true;
+        }
+        return true;
+
+    case ChannelKeyPage::EnterName:
+        if(escape) {
+            // Cancelling a name must not throw away digits that were typed
+            // correctly, so a new key goes back to its entry step.
+            channel_key_page = channel_key_renaming ? ChannelKeyPage::Actions
+                                                    : ChannelKeyPage::EnterKey;
+            channel_key_notice[0] = '\0';
+            build_current_screen();
+            return true;
+        }
+        if(back) {
+            if(channel_key_name_length == 0U) {
+                channel_key_page = channel_key_renaming ? ChannelKeyPage::Actions
+                                                        : ChannelKeyPage::EnterKey;
+            } else {
+                channel_key_name[--channel_key_name_length] = '\0';
+            }
+            channel_key_notice[0] = '\0';
+            build_current_screen();
+            return true;
+        }
+        if(enter) {
+            commit_channel_key_name();
+            build_current_screen();
+            return true;
+        }
+        if(key >= 32U && key < 127U) {
+            if(channel_key_name_length + 1U < sizeof(channel_key_name)) {
+                channel_key_name[channel_key_name_length++] = static_cast<char>(key);
+                channel_key_name[channel_key_name_length] = '\0';
+                channel_key_notice[0] = '\0';
+            } else {
+                set_channel_key_notice("NAMES STOP AT 15 CHARACTERS");
+            }
+            build_current_screen();
+            return true;
+        }
+        return true;
+    }
+    return true;
+}
+
+void handle_channel_keys_touch(std::uint16_t x, std::uint16_t y) noexcept
+{
+    (void)x;
+    if(channel_key_page == ChannelKeyPage::List) {
+        if(y < static_cast<std::uint16_t>(kSettingsFirstY)) return;
+        const std::size_t row = (y - static_cast<std::uint16_t>(kSettingsFirstY)) /
+                                static_cast<std::uint16_t>(kChannelKeyRowH);
+        if(row >= channel_key_row_count()) return;
+        channel_key_selection = row;
+        (void)handle_channel_keys_key(LV_KEY_ENTER);
+        return;
+    }
+    if(channel_key_page == ChannelKeyPage::Actions ||
+       channel_key_page == ChannelKeyPage::ConfirmRemove) {
+        const lv_coord_t first = channel_key_page == ChannelKeyPage::Actions
+            ? kChannelKeyActionsFirstY : kChannelKeyConfirmFirstY;
+        if(y < static_cast<std::uint16_t>(first)) return;
+        const std::size_t row = (y - static_cast<std::uint16_t>(first)) /
+                                static_cast<std::uint16_t>(kChannelKeyActionRowH);
+        if(row > 1U) return;
+        if(channel_key_page == ChannelKeyPage::Actions) {
+            channel_key_action_selection = row;
+        } else {
+            channel_key_remove_confirmed = row == 1U;
+        }
+        (void)handle_channel_keys_key(LV_KEY_ENTER);
+        return;
+    }
+    // The entry pages are typed, not tapped; a stray touch must not commit a
+    // half-entered key.
+}
+
+void build_settings(lv_obj_t * parent)
+{
+    if(channel_keys_open) {
+        build_channel_keys(parent);
+        return;
+    }
+#if defined(LILYSHARK_DEVICE)
+    add_status_bar(parent, "SETTINGS");
+#else
+    add_simulator_live_status_bar(parent, "SETTINGS");
+#endif
+    constexpr std::array<const char *, 7> labels = {{
+        "RADIO PROFILE", "CAPTURE", "DEVICE", "DISPLAY",
+        "HELP", "ABOUT", "RUN SETUP",
+    }};
+    const std::size_t selected = static_cast<std::size_t>(app_shell.settingsSelection());
+    for(std::size_t index = 0; index < labels.size(); ++index) {
+        const char *value = "";
+        if(index == 0) value = home_profile_tag(shell_active_profile());
+#if defined(LILYSHARK_DEVICE)
+        else if(index == 1) value = capture_summary_value();
+        else if(index == 2) value = app_settings.simulate_mode ? "SIM" :
+                                    (radio_service.status().receiving ? "READY" : "CHECK");
+#else
+        else if(index == 1) value = capture_summary_value();
+        else if(index == 2) value = "READY";
+#endif
+        else if(index == 3) value = "INPUT";
+        else if(index == 4) value = "KEYS";
+        else if(index == 5) value = "INFO";
+        else if(index == 6) value = "RESET";
+        const lv_coord_t y = kSettingsFirstY + static_cast<lv_coord_t>(index) * kSettingsRowH;
+        if (selected == index) {
+            theme::rect(parent, 0, y, 320, kSettingsRowH, lv_color_hex(0x0C1A18));
+            theme::rect(parent, 0, y, 3, kSettingsRowH, theme::pink());
+        }
+        put_label(parent, labels[index], 10, y + 8,
+                  selected == index ? theme::pink() : theme::text(), &font_pixel_6x8);
+        if (value[0] != '\0') {
+            lv_obj_t * value_label = theme::label(parent, value,
+                selected == index ? theme::lime() : theme::text_muted(), &font_mono_10);
+            lv_obj_align_to(value_label, parent, LV_ALIGN_TOP_RIGHT, -8, y + 8);
+        }
+        theme::rule_line(parent, 6, y + kSettingsRowH - 1, 308, 1, theme::grid());
+    }
+    draw_back_strip(parent);
+    // The seven rows above run to the BACK strip, so the way into the channel
+    // keys is a chip beside it rather than an eighth row. It carries the count
+    // so the menu says how many keys the deck is holding without opening.
+    char chip[24]{};
+    if(channel_keys.empty()) {
+        std::snprintf(chip, sizeof(chip), "CHANNEL KEYS");
+    } else {
+        std::snprintf(chip, sizeof(chip), "CHANNEL KEYS %u",
+                      static_cast<unsigned>(channel_keys.size()));
+    }
+    draw_outline_rect(parent, kChannelKeyChipX, kEventBackY, kChannelKeyChipW, kEventBackH,
+                      theme::pink());
+    const lv_coord_t chip_width = static_cast<lv_coord_t>(std::strlen(chip) * 6);
+    put_label(parent, chip, kChannelKeyChipX + (kChannelKeyChipW - chip_width) / 2,
+              kEventBackY + 5, theme::pink(), &font_pixel_6x8);
+}
+
+void build_storage(lv_obj_t * parent)
+{
+    add_gear_status(parent, "CAPTURE");
+#if defined(LILYSHARK_DEVICE)
+    // "I/O ERROR" stood for a full card, a write-protected card, a card
+    // pulled out of the slot, and a folder the card refused -- four different
+    // things to go and do about it, one label. The status now names which.
+    const char *sd_value = sd_io_error
+        ? lilyshark::captureStorageStatusLabel(capture_storage_status)
+        : (sd_mounted ? "READY" : "NO CARD");
+    const char *native_value = app_settings.simulate_mode
+        ? (native_capture_recording ? "SIM RECORDING" : "OFF")
+        : (native_capture_recording ? "RECORDING" : "OFF");
+    const bool pcap_limit = last_pcap_result == PcapWriteResult::InvalidBandwidth;
+    const char *pcap_value = app_settings.simulate_mode
+        ? (pcap_recording ? "SKIPS SIM" : "OFF") :
+                             (pcap_limit ? "UNSUPPORTED BW" :
+                              (pcap_recording ? "RECORDING" : "OFF"));
+    const lv_color_t native_color = native_capture_recording ? theme::lime() : theme::amber();
+#else
+    const char *sd_value = "READY";
+    const char *native_value = app_settings.capture_enabled ? "RECORDING" : "OFF";
+    const char *pcap_value = app_settings.capture_enabled ? "RECORDING" : "OFF";
+    const lv_color_t native_color = app_settings.capture_enabled
+        ? theme::lime() : theme::amber();
+#endif
+    const bool capture_active = capture_data_recording();
+    const bool capture_open = capture_session_active();
+#if defined(LILYSHARK_DEVICE)
+    const char *mode_value = app_settings.simulate_mode
+        ? (native_capture_recording ? "SYNTHETIC" :
+           (app_settings.capture_enabled ? "RETRY NEEDED" : "OFF")) :
+                             (capture_active ? "RECORDING" :
+                             (capture_open ? "NOT RECORDING" :
+                              (app_settings.capture_enabled ? "RETRY NEEDED" : "OFF")));
+#else
+    const char *mode_value = capture_active ? "RECORDING" :
+                             (capture_open ? "NOT RECORDING" :
+                              (app_settings.capture_enabled ? "RETRY NEEDED" : "OFF"));
+#endif
+    struct Row { const char *label; const char *value; lv_color_t color; bool selected; };
+    const std::array<Row, 4> rows = {{
+        {"CAPTURE MODE", mode_value,
+         capture_active ? theme::lime() :
+         (app_settings.capture_enabled ? theme::amber() : theme::text_muted()), true},
+        {"MICROSD", sd_value, std::strcmp(sd_value, "READY") == 0 ? theme::lime() : theme::amber()},
+        {"LILYSHARK CAPTURE", native_value, native_color, false},
+        {"WIRESHARK PCAP", pcap_value,
+         std::strcmp(pcap_value, "RECORDING") == 0 ? theme::lime() : theme::amber(), false},
+    }};
+    for(std::size_t index = 0; index < rows.size(); ++index) {
+        add_pixel_list_row(parent,
+                           kSettingsFirstY + static_cast<lv_coord_t>(index) * kSettingsRowH,
+                           kSettingsRowH, rows[index].label, rows[index].value,
+                           rows[index].selected, rows[index].color);
+    }
+#if defined(LILYSHARK_DEVICE)
+    put_label(parent, "LSCAP", 8, 148, theme::pink(), &font_pixel_6x8);
+    put_label(parent, native_capture_recording && native_capture_path[0]
+                  ? native_capture_path : "NO ACTIVE LILYSHARK FILE",
+              51, 148, theme::text(), &font_pixel_6x8);
+    put_label(parent, "PCAP", 8, 164, theme::pink(), &font_pixel_6x8);
+    put_label(parent, app_settings.simulate_mode
+                  ? (pcap_recording ? "HEADER ONLY - SYNTHETIC FRAMES EXCLUDED"
+                                    : "NO ACTIVE WIRESHARK FILE")
+                  : (pcap_recording && pcap_path[0]
+                         ? pcap_path : "NO ACTIVE WIRESHARK FILE"),
+              51, 164, theme::text(), &font_pixel_6x8);
+#else
+    // The simulator has no card slot and writes no capture file, and this
+    // screen used to print "/LILYSHARK/CAPTURE-0001.LSCAP" anyway -- an
+    // invented filename, in the build a person is most likely to be looking
+    // at, for a file that does not exist. The writer itself IS exercised on
+    // this build: run the simulator with --capture-test DIR and it puts real
+    // frames through the real encoder into a real file.
+    put_label(parent, app_settings.capture_enabled
+                          ? "LSCAP  SIMULATED - NO FILE ON THIS BUILD"
+                          : "LSCAP  NO ACTIVE FILE",
+              8, 148, theme::text(), &font_pixel_6x8);
+    put_label(parent, app_settings.capture_enabled
+                          ? "PCAP   SIMULATED - NO FILE ON THIS BUILD"
+                          : "PCAP   NO ACTIVE FILE",
+              8, 164, theme::text(), &font_pixel_6x8);
+#endif
+    const char *capture_note = "LSCAP KEEPS FULL RF METADATA AT EVERY BANDWIDTH.";
+    lv_color_t note_color = theme::text_muted();
+    if(app_settings.simulate_mode) {
+#if defined(LILYSHARK_DEVICE)
+        capture_note = native_capture_recording
+            ? "LSCAP MARKS SIMULATION; PCAP REMAINS OTA-ONLY."
+            : (app_settings.capture_enabled
+                   ? "LSCAP UNAVAILABLE; PCAP CANNOT STORE SIMULATION."
+                   : "CAPTURE IS OFF; ANALYSIS STAYS IN MEMORY.");
+#else
+        capture_note = app_settings.capture_enabled
+            ? "LSCAP MARKS SIMULATION; PCAP REMAINS OTA-ONLY."
+            : "CAPTURE IS OFF; ANALYSIS STAYS IN MEMORY.";
+#endif
+    }
+#if defined(LILYSHARK_DEVICE)
+    // Frames that no capture file received outrank every standing note on
+    // this line, simulate mode included. A count of missing evidence is the
+    // one thing the .lscap on the card cannot tell anybody later: it ends at
+    // a record boundary and reads back as a complete capture of a quiet band.
+    char unwritten_note[56]{};
+    if(capture_unwritten.total() != 0U) {
+        std::snprintf(unwritten_note, sizeof(unwritten_note), "%u FRAMES NOT WRITTEN - %s",
+                      static_cast<unsigned>(capture_unwritten.total()),
+                      lilyshark::captureStorageStatusLabel(capture_storage_status));
+        capture_note = unwritten_note;
+        note_color = theme::fault();
+    }
+#endif
+    put_label(parent, capture_note, 8, 183, note_color, &font_pixel_6x8);
+#if defined(LILYSHARK_DEVICE)
+    draw_back_strip(parent, capture_settings_save_failed ? "SAVE FAILED" : "SCREENSHOT");
+#else
+    draw_back_strip(parent, capture_settings_save_failed ? "SAVE FAILED" : nullptr);
+#endif
+}
+
+void build_device_status(lv_obj_t * parent)
+{
+    add_gear_status(parent, "DEVICE");
+    struct Row { const char *label; const char *value; lv_color_t color; };
+#if defined(LILYSHARK_DEVICE)
+    const HardwareStatusSnapshot &hardware = hardware_status.snapshot();
+    const RadioStatus &radio = radio_service.status();
+    char uptime[24]{};
+    std::snprintf(uptime, sizeof(uptime), "%luS", static_cast<unsigned long>(millis() / 1000U));
+    const bool touch_ready = touch_input_ready();
+    const char *input_state = keyboard_ready
+        ? (touch_ready ? "KB / BALL / TOUCH" : "KB / BALL")
+        : (touch_ready ? "BALL / TOUCH" : "BALL ONLY");
+    const std::array<Row, 7> rows = {{
+        {"SX1262", app_settings.simulate_mode ? "PAUSED / SIM" :
+                    (radio.receiving ? "LISTENING" :
+                     (radio.initialized ? "RECOVERING" : "OFFLINE")),
+         app_settings.simulate_mode ? theme::amber() :
+             (radio.receiving ? theme::lime() : theme::fault())},
+        {"MICROSD", sd_io_error
+                        ? lilyshark::captureStorageStatusLabel(capture_storage_status)
+                        : (sd_mounted ? "READY" : "NOT FOUND"),
+         sd_mounted && !sd_io_error ? theme::lime() : theme::amber()},
+        {"PSRAM SPECTRUM", spectrum_buffer != nullptr ? "READY" : "UNAVAILABLE",
+         spectrum_buffer != nullptr ? theme::lime() : theme::amber()},
+        {"INPUT", input_state, keyboard_ready ? theme::lime() : theme::amber()},
+        {"GPS", hardware.gps_label, hardware.gps.state == GpsState::Fix ? theme::lime() : theme::text_muted()},
+        {"BATTERY", hardware.battery_label, theme::text()},
+        {"UPTIME", uptime, theme::text()},
+    }};
+#else
+    const std::array<Row, 7> rows = {{
+        {"SX1262", "LISTENING", theme::lime()}, {"MICROSD", "READY", theme::lime()},
+        {"PSRAM SPECTRUM", "READY", theme::lime()}, {"TOUCH", "READY", theme::lime()},
+        {"GPS", app_settings.gps_enabled ? "SIMULATED FIX" : "GPS OFF",
+         app_settings.gps_enabled ? theme::lime() : theme::text_muted()},
+        {"BATTERY", "BAT 100%", theme::text()},
+        {"UPTIME", "142S", theme::text()},
+    }};
+#endif
+    for(std::size_t index = 0; index < rows.size(); ++index) {
+        add_pixel_list_row(parent,
+                           kSettingsFirstY + static_cast<lv_coord_t>(index) * kSettingsRowH,
+                           kSettingsRowH, rows[index].label, rows[index].value, false,
+                           rows[index].color);
+    }
+    draw_back_strip(parent);
+}
+
+void build_display_input(lv_obj_t * parent)
+{
+    add_gear_status(parent, "DISPLAY");
+    char display_value[16]{};
+    char keyboard_value[16]{};
+    std::snprintf(display_value, sizeof(display_value), "%u / 16", app_settings.display_brightness);
+    std::snprintf(keyboard_value, sizeof(keyboard_value), "%u / 255", app_settings.keyboard_brightness);
+#if defined(LILYSHARK_DEVICE)
+    const bool touch_ready = touch_input_ready();
+    const char *touch_value = touch_ready ? "READY" :
+                              (touch_service.present() ? "I2C ERROR" : "NOT FOUND");
+    const char *input_value = keyboard_ready
+        ? (touch_ready ? "KB / BALL / TOUCH" : "KB / BALL")
+        : (touch_ready ? "BALL / TOUCH" : "BALL ONLY");
+#else
+    const char *touch_value = "READY";
+    const char *input_value = "KB / BALL / TOUCH";
+#endif
+    add_pixel_list_row(parent, kSettingsFirstY, kSettingsRowH, "BRIGHTNESS",
+                       display_value, display_input_selection == 0, theme::cyan());
+    add_pixel_list_row(parent, kSettingsFirstY + kSettingsRowH, kSettingsRowH, "KEY LIGHT",
+                       keyboard_value, display_input_selection == 1, theme::cyan());
+    add_pixel_list_row(parent, kSettingsFirstY + kSettingsRowH * 2, kSettingsRowH, "GPS",
+                       app_settings.gps_enabled ? "ENABLED" : "OFF",
+                       display_input_selection == 2,
+                       app_settings.gps_enabled ? theme::lime() : theme::text_muted());
+    add_pixel_list_row(parent, kSettingsFirstY + kSettingsRowH * 3, kSettingsRowH, "STARTUP",
+                       app_settings.resume_last_view ? "LAST VIEW" : "HOME",
+                       display_input_selection == 3, theme::cyan());
+    add_pixel_list_row(parent, kSettingsFirstY + kSettingsRowH * 4, kSettingsRowH, "SIMULATE",
+                       app_settings.simulate_mode ? "SYNTHETIC" : "OFF",
+                       display_input_selection == 4,
+                       app_settings.simulate_mode ? theme::amber() : theme::text_muted());
+    add_pixel_list_row(parent, kSettingsFirstY + kSettingsRowH * 5, kSettingsRowH, "INPUTS",
+                       input_value, display_input_selection == 5,
+                       std::strcmp(touch_value, "READY") == 0 &&
+                           std::strstr(input_value, "KB") != nullptr
+                           ? theme::lime() : theme::amber());
+    draw_back_strip(parent, display_settings_save_failed
+                               ? "SAVE FAILED - VALUE RESTORED" : nullptr);
+}
+
+void build_help(lv_obj_t * parent)
+{
+    add_gear_status(parent, "HELP");
+#if defined(LILYSHARK_DEVICE)
+    constexpr const char *screenshot_help = "SCREENSHOT";
+#else
+    constexpr const char *screenshot_help = "SCREENSHOT";
+#endif
+    constexpr std::array<std::array<const char *, 2>, 3> nav = {{
+        {{"BALL L / R", "CHANGE VIEW"}},
+        {{"BALL U / D", "SELECT"}},
+        {{"BALL PRESS", "OPEN"}},
+    }};
+    // Two columns, because one could not hold the keys that matter. C opens
+    // Chat -- one of the two things this device exists to do -- and was not
+    // listed at all; nor were Settings, the map controls, or the timeline
+    // filters. Buttons no longer carry their shortcut, so this is where a
+    // reader comes to find one, and a gap here is the whole cost of that.
+    constexpr std::array<std::array<const char *, 2>, 10> keys = {{
+        {{"BACKSPACE", "BACK"}},
+        {{"C / E", "CHAT/MESSAGES"}},
+        {{"M OR 0", "HOME"}},
+        {{"W", "WATCH"}},
+        {{"1-7", "LIVE VIEWS"}},
+        {{"9 / T", "PROTO / TIME"}},
+        {{"8 / P", "SETUP/PROFILE"}},
+        {{"+ -", "MAP ZOOM"}},
+        {{"I D G", "MAP LAYER"}},
+        {{"S", screenshot_help}},
+    }};
+    put_label(parent, "NAV", 8, 26, theme::pink(), &font_pixel_6x8);
+    for (std::size_t index = 0; index < nav.size(); ++index) {
+        const lv_coord_t y = 38 + static_cast<lv_coord_t>(index) * 18;
+        put_label(parent, nav[index][0], 8, y, theme::text(), &font_pixel_6x8);
+        lv_obj_t *value = theme::label(parent, nav[index][1], theme::cyan(), &font_mono_10);
+        lv_obj_align_to(value, parent, LV_ALIGN_TOP_RIGHT, -8, y);
+    }
+    put_label(parent, "KEYS", 8, 96, theme::pink(), &font_pixel_6x8);
+    for (std::size_t index = 0; index < keys.size(); ++index) {
+        const lv_coord_t column = static_cast<lv_coord_t>(index / 5U);
+        const lv_coord_t row = static_cast<lv_coord_t>(index % 5U);
+        const lv_coord_t x = 8 + column * 158;
+        const lv_coord_t y = 110 + row * 17;
+        put_label(parent, keys[index][0], x, y, theme::text(), &font_pixel_6x8);
+        put_clipped_label(parent, keys[index][1], x + 68, y, 84, theme::cyan(),
+                          &font_pixel_6x8);
+    }
+    put_label(parent, "? OPENS THIS SCREEN FROM ANYWHERE.", 8, 190,
+              theme::text_muted(), &font_pixel_6x8);
+    draw_back_strip(parent, "ABOUT");
+}
+
+void build_about(lv_obj_t * parent)
+{
+    add_gear_status(parent, "ABOUT");
+    // 156 wide keeps the wordmark's 264x128 aspect, so it occupies 75 rows
+    // from 28 and its descender reaches about row 100. The tagline used to sit
+    // at exactly 100 and the shark's fin ran straight through DIAGNOSTICS.
+    add_scaled_wordmark(parent, 82, 28, 156);
+    put_centered_label(parent, "LORA FIELD DIAGNOSTICS", 106, theme::pink(),
+                       &font_pixel_6x8);
+    put_centered_label(parent, "FOR THE T-DECK", 118, theme::text_muted(),
+                       &font_pixel_6x8);
+    put_label(parent, "FIRMWARE", 34, 136, theme::pink(), &font_pixel_6x8);
+    put_label(parent, firmware_version, 112, 136, theme::text(), &font_mono_10);
+    put_label(parent, "PROTOCOLS", 34, 152, theme::pink(), &font_pixel_6x8);
+    put_label(parent, "MESH / MCORE / RNS / LXMF", 112, 152,
+              theme::cyan(), &font_mono_10);
+    put_label(parent, "LICENSE", 34, 168, theme::pink(), &font_pixel_6x8);
+    put_label(parent, "GPL-3.0", 112, 168, theme::text(), &font_mono_10);
+    put_centered_label(parent, "github.com/maxmoneycash/lilyshark", 188,
+                       theme::pink(), &font_mono_10);
+    draw_back_strip(parent, "HELP");
+}
+
+void build_spectrum_confirmation(lv_obj_t * parent)
+{
+    add_setup_header(parent, "SPECTRUM", "FIRST USE");
+    put_centered_label(parent, "PACKET CAPTURE PAUSES", 30,
+                       theme::amber(), &font_pixel_6x8);
+    put_centered_label(parent, "DURING A SCAN", 42,
+                       theme::amber(), &font_pixel_6x8);
+    put_centered_label(parent, "THE SX1262 CHANGES RADIO MODE WHILE SWEEPING.", 58,
+                       theme::text(), &font_pixel_6x8);
+    put_centered_label(parent, "LILYSHARK RESTORES YOUR ACTIVE PROFILE AND RX", 72,
+                       theme::text_muted(), &font_pixel_6x8);
+    put_centered_label(parent, "BEFORE REPORTING COMPLETION, CANCEL, OR FAILURE.", 86,
+                       theme::text_muted(), &font_pixel_6x8);
+    constexpr std::array<std::array<const char *, 2>, 3> choices = {{
+        {{"CANCEL", "KEEP RECEIVING"}},
+        {{"FAST NARROW", "11 BINS / ACTIVE CHANNEL"}},
+        {{"DEEP BAND", "REGIONAL / HIGH DETAIL"}},
+    }};
+    for(std::size_t index = 0; index < choices.size(); ++index) {
+        add_pixel_list_row(parent, 119 + static_cast<lv_coord_t>(index) * 27, 27,
+                           choices[index][0], choices[index][1],
+                           spectrum_confirmation_selection == index,
+                           index == 0U ? theme::text_muted() : theme::amber());
+    }
+    add_action_strip(parent, "BACK  CANCEL", "ENTER  CONFIRM",
+                     spectrum_confirmation_selection == 0U ? theme::cyan() : theme::amber());
+}
+
+void build_reset_confirmation(lv_obj_t * parent)
+{
+    add_setup_header(parent, "RESET", "SETUP");
+    put_centered_label(parent, "RUN FIRST-TIME SETUP AGAIN?", 36,
+                       theme::amber(), &font_pixel_6x8);
+    put_centered_label(parent, "SAVED RADIO PROFILE AND CAPTURE FILES REMAIN.", 56,
+                       theme::text(), &font_pixel_6x8);
+    put_centered_label(parent,
+                       reset_save_failed ? "SETTINGS SAVE FAILED - NOTHING WAS RESET"
+                                         : "DISPLAY AND INPUT PREFERENCES RESET.",
+                       74, reset_save_failed ? theme::fault() : theme::text_muted(),
+                       &font_pixel_6x8);
+    constexpr std::array<const char *, 2> choices = {{"NO  KEEP SETTINGS", "YES  RUN SETUP"}};
+    for(std::size_t index = 0; index < choices.size(); ++index) {
+        add_pixel_list_row(parent, 100 + static_cast<lv_coord_t>(index) * 32, 32,
+                           choices[index], "", reset_confirmation_yes == (index == 1),
+                           index == 1 ? theme::fault() : theme::text());
+    }
+    add_action_strip(parent, "BACK  CANCEL",
+                     reset_save_failed ? "ENTER  RETRY" : "ENTER  CONFIRM",
+                     reset_confirmation_yes ? theme::fault() : theme::cyan());
+}
+
+void build_shell_screen(lv_obj_t * parent)
+{
+    switch(app_shell.route()) {
+        case ShellRoute::Splash: build_splash(parent); break;
+        case ShellRoute::OnboardingWelcome: build_onboarding_welcome(parent); break;
+        case ShellRoute::OnboardingCapabilities: build_onboarding_capabilities(parent); break;
+        case ShellRoute::OnboardingNetwork: build_onboarding_network(parent); break;
+        case ShellRoute::OnboardingProfile: build_onboarding_profile(parent); break;
+        case ShellRoute::OnboardingControls: build_onboarding_controls(parent); break;
+        case ShellRoute::OnboardingReadiness: build_onboarding_readiness(parent); break;
+        case ShellRoute::Home: build_home(parent); break;
+        case ShellRoute::RadioProfiles: build_radio_profiles(parent); break;
+        case ShellRoute::Settings: build_settings(parent); break;
+        case ShellRoute::Storage: build_storage(parent); break;
+        case ShellRoute::DeviceStatus: build_device_status(parent); break;
+        case ShellRoute::DisplayInput: build_display_input(parent); break;
+        case ShellRoute::Help: build_help(parent); break;
+        case ShellRoute::About: build_about(parent); break;
+        case ShellRoute::SpectrumConfirmation: build_spectrum_confirmation(parent); break;
+        case ShellRoute::ResetConfirmation: build_reset_confirmation(parent); break;
+        case ShellRoute::Analyzer:
+        case ShellRoute::Count: break;
+    }
+}
+
+void build_current_screen();
+
+void build_chat(lv_obj_t * parent)
+{
+    chat_sync_key_threads();
+    chat_clear_active_unread();
+    const ChatPeer thread = chat_active_thread();
+    const std::uint32_t dest = thread.node;
+    const bool keyed_thread = thread.key_fp[0] != '\0';
+    const bool broadcast = dest == 0xffffffffU && !keyed_thread;
+#if defined(LILYSHARK_DEVICE)
+    add_status_bar(parent, "CHAT");
+#else
+    add_simulator_live_status_bar(parent, "CHAT");
+#endif
+    const std::size_t tab0 = chat_tab_first();
+    const std::size_t shown = chat_tab_shown();
+    const lv_coord_t tab_w = static_cast<lv_coord_t>(320 / shown);
+    for (std::size_t index = 0; index < shown; ++index) {
+        const std::size_t peer = tab0 + index;
+        const lv_coord_t x = static_cast<lv_coord_t>(index) * tab_w;
+        const bool selected = peer == chat_peer_index;
+        const bool keyed = chat_peers[peer].key_fp[0] != '\0';
+        const bool all = chat_peers[peer].node == 0xffffffffU && !keyed;
+        const std::uint8_t unread = chat_peers[peer].unread;
+        // Amber is this firmware's mark for a result with a caveat attached,
+        // and it is already what a keyed line wears. A keyed thread is drawn
+        // in it too, so the tab strip says which conversations are the public
+        // one and which are channels somebody had to let the operator into.
+        const lv_color_t accent = keyed ? theme::amber() : theme::pink();
+        if (selected) {
+            draw_outline_rect(parent, x + 2, kChatTabY, tab_w - 4, kChatTabH, accent);
+        }
+        const lv_coord_t name_w = (all && unread == 0U) ? tab_w - 12 : tab_w - 28;
+        put_clipped_label(parent, chat_peers[peer].name, x + 6, kChatTabY + 4,
+                          name_w > 24 ? name_w : 24,
+                          selected ? accent : theme::text_muted(), &font_pixel_6x8);
+        if (unread > 0U && !selected) {
+            const lv_coord_t badge_x = x + tab_w - 16;
+            theme::rect(parent, badge_x, kChatTabY + 3, 12, 10, accent);
+            char badge[4]{};
+            if (unread < 10U) {
+                std::snprintf(badge, sizeof(badge), "%u", static_cast<unsigned>(unread));
+            } else {
+                std::snprintf(badge, sizeof(badge), "+");
+            }
+            put_label(parent, badge, badge_x + 3, kChatTabY + 4, theme::on_accent(),
+                      &font_pixel_6x8);
+        } else if (keyed) {
+            put_label(parent, "KEY", x + tab_w - 24, kChatTabY + 4,
+                      selected ? accent : theme::text_muted(), &font_pixel_6x8);
+        } else if (!all) {
+            put_label(parent, "DM", x + tab_w - 20, kChatTabY + 4,
+                      selected ? accent : theme::text_muted(), &font_pixel_6x8);
+        }
+    }
+    theme::rule_line(parent, 0, kChatRuleY, 320, 1, theme::pink());
+
+    std::size_t match_slots[kChatLogCapacity]{};
+    std::size_t match_count = 0;
+    for (std::size_t index = 0; index < chat_log_count; ++index) {
+        const std::size_t slot = (chat_log_start + index) % kChatLogCapacity;
+        if (!chat_line_belongs_to(chat_log[slot], thread)) continue;
+        match_slots[match_count++] = slot;
+    }
+    const std::size_t visible = match_count < kChatVisible ? match_count : kChatVisible;
+    const std::size_t max_off = match_count > visible ? match_count - visible : 0U;
+    if (chat_scroll_offset > max_off) chat_scroll_offset = max_off;
+    const std::size_t first = match_count == 0U ? 0U :
+        match_count - visible - chat_scroll_offset;
+    theme::rect(parent, 0, kChatOlderY + 1, 320, kChatOlderH - 1, lv_color_hex(0x050808));
+    if (match_count > visible) {
+        char older[20]{};
+        std::snprintf(older, sizeof(older), "%u OLDER",
+                      static_cast<unsigned>(first));
+        put_label(parent, first > 0U ? older : "NEWEST", 8, kChatOlderY + 4,
+                  theme::text_muted(), &font_pixel_6x8);
+        // "UP"/"DOWN" described the key, not the result. These say where they
+        // take you, and the boxes are the actual tap targets.
+        draw_outline_rect(parent, kChatOlderBtnX, kChatOlderY + 1, kChatOlderBtnW,
+                          kChatOlderH - 2, theme::pink());
+        put_label(parent, "OLDER", kChatOlderBtnX + 7, kChatOlderY + 4, theme::pink(),
+                  &font_pixel_6x8);
+        draw_outline_rect(parent, kChatNewerBtnX, kChatOlderY + 1, kChatNewerBtnW,
+                          kChatOlderH - 2, theme::pink());
+        put_label(parent, "NEWER", kChatNewerBtnX + 7, kChatOlderY + 4, theme::pink(),
+                  &font_pixel_6x8);
+    }
+    if (chat_peer_count > shown) {
+        char extra[8]{};
+        std::snprintf(extra, sizeof(extra), "+%u",
+                      static_cast<unsigned>(chat_peer_count - shown));
+        put_label(parent, extra, 148, kChatOlderY + 4, theme::pink(), &font_pixel_6x8);
+    }
+    // "TO ALL" said what the selected tab already says -- EVERYONE means
+    // broadcast, a node name means direct. This row now carries the one thing
+    // the chat screen could not tell you: how well the last thing from this
+    // peer actually arrived. Home earns its density the same way.
+    //
+    // A keyed thread spends the same corner on something its operator needs
+    // more than signal strength: the fingerprint of the key that will seal
+    // what they type. Signal there would be a lie anyway -- the newest frame
+    // the radio heard is almost never one that channel's key opened, and no
+    // cheap walk can tell which were, because the answer costs a decryption
+    // per frame and this screen redraws on every keystroke.
+    char link[16]{};
+    if (keyed_thread) {
+        std::snprintf(link, sizeof(link), "KEY %s", thread.key_fp);
+    } else
+#if defined(LILYSHARK_DEVICE)
+    {
+        // Walked directly rather than through collect_live_nodes, which visits
+        // all 64 stored frames and AES-decrypts every default-key Meshtastic
+        // payload among them. This screen redraws on every keystroke while a
+        // message is being typed, and SNR lives in the RF metadata beside the
+        // frame -- no payload needs opening to read it.
+        const auto &store = capture_runtime.frames();
+        const FrameRecord *heard = nullptr;
+        for (std::size_t offset = 0; offset < store.size(); ++offset) {
+            const FrameRecord *record = store.newest(offset);
+            if (record == nullptr) continue;
+            if (!frameIsFromAnotherNode(*record)) continue;
+            if (!record->decoded.hasField(FieldSource)) continue;
+            if (!broadcast && record->decoded.source != dest) continue;
+            // newest() walks newest first, so the first match is the newest.
+            heard = record;
+            break;
+        }
+        if (heard != nullptr) {
+            std::snprintf(link, sizeof(link), "SNR %+.1f",
+                          static_cast<double>(heard->raw.rf.snr_db_x10) / 10.0);
+        } else {
+            std::snprintf(link, sizeof(link), "NO SIGNAL");
+        }
+    }
+#else
+    {
+        std::snprintf(link, sizeof(link), "SNR %s", broadcast ? "-8.6" : "-12.7");
+    }
+#endif
+    {
+        const lv_coord_t link_w = static_cast<lv_coord_t>(std::strlen(link) * 6);
+        put_label(parent, link, 314 - link_w, kChatOlderY + 4,
+                  keyed_thread ? theme::amber()
+                               : (std::strcmp(link, "NO SIGNAL") == 0 ? theme::text_muted()
+                                                                      : theme::lime()),
+                  &font_pixel_6x8);
+    }
+    theme::rule_line(parent, 0, kChatOlderY + kChatOlderH, 320, 1, theme::pink());
+
+    if (visible == 0U) {
+        const lv_color_t accent = keyed_thread ? theme::amber() : theme::pink();
+        draw_outline_rect(parent, 16, 78, 288, 86, accent);
+        put_label(parent, "NO MESSAGES YET", 28, 94, accent, &font_pixel_6x8);
+        // Who will see it, said in full. A keyed channel is private from the
+        // rest of the air and not private within itself, and an operator who
+        // reads "private" as "only this person" would be wrong in the
+        // direction that costs something.
+        char audience[48]{};
+        if (keyed_thread) {
+            std::snprintf(audience, sizeof(audience), "EVERYONE WITH THE %s KEY WILL SEE THIS.",
+                          thread.name);
+        } else {
+            std::snprintf(audience, sizeof(audience), "%s",
+                          broadcast ? "EVERYONE ON THIS CHANNEL WILL SEE THIS."
+                                    : "ONLY THIS NODE WILL SEE THIS.");
+        }
+        put_clipped_label(parent, audience, 28, 116, 268, theme::text_muted(),
+                          &font_pixel_6x8);
+        put_label(parent, "TYPE, THEN PRESS ENTER TO SEND.", 28, 132,
+                  theme::text_muted(), &font_pixel_6x8);
+    } else {
+        // A short conversation settles on the bottom of the log, against the
+        // box you type in, the way every messaging app puts it. Top-aligning
+        // left a band of dead space between the newest message and the cursor
+        // and made a live channel look abandoned.
+        const lv_coord_t settle =
+            visible < kChatVisible
+                ? static_cast<lv_coord_t>((kChatVisible - visible) *
+                                          static_cast<std::size_t>(kChatRowH))
+                : 0;
+        for (std::size_t index = 0; index < visible; ++index) {
+            const ChatLine &line = chat_log[match_slots[first + index]];
+            const lv_coord_t y = kChatMsgY + settle +
+                                 static_cast<lv_coord_t>(index) * kChatRowH;
+            // Your own lines are indented and edged in pink, theirs are flush
+            // left and edged in cyan. The only mark before was an 8 px bar at
+            // the far right, which reads as a scrollbar, so a conversation
+            // looked like one voice talking to itself.
+            const lv_coord_t text_x = line.mine ? 58 : 14;
+            const lv_coord_t text_w = line.mine ? 248 : 292;
+            // Both markers hug their own text now. The pink one sat at x=310,
+            // hard against the right edge -- exactly where a scrollbar lives --
+            // so a run of your own messages read as a scrollbar rather than as
+            // you speaking.
+            // Equal to keyed_thread for every line drawn here, because a
+            // thread is matched on its key fingerprint -- read it as the
+            // assertion that no unkeyed line can appear inside a keyed
+            // conversation, or the reverse.
+            const bool keyed = line.key_fp[0] != '\0';
+            theme::rect(parent, line.mine ? 46 : 4, y, 6, 24,
+                        keyed ? theme::amber()
+                              : (line.mine ? theme::pink()
+                                           : (line.via_net ? theme::amber() : theme::cyan())));
+            // The destination is already stated once above the log; repeating
+            // ALL or PRIVATE on every line was noise, and the operator's own
+            // call sign told them nothing they did not know.
+            // DELIVERED appears once the peer's radio confirms the exact
+            // packet; a pending direct message shows nothing extra, because
+            // absence of confirmation is not an error worth shouting about.
+            const char *delivery = line.mine && line.acked ? "  DELIVERED" : "";
+            // A message relayed over the internet is real traffic somebody
+            // else heard -- but it never crossed this radio, and the line has
+            // to say so where the eye already is.
+            const char *route = line.via_net ? "  VIA NET" : "";
+            // The key's name used to ride on every line's header, because a
+            // keyed message sat in the public thread and had to disown it
+            // there. It has its own thread now, titled by the key and stamped
+            // with that key's fingerprint above the log, so repeating the name
+            // on every row would cost the width of a message to say what the
+            // tab already says once.
+            // Consecutive messages from one speaker are a single turn, so the
+            // name belongs on the first of them only. Five rows each captioned
+            // YOU said nothing, five times over, and cost half the log's
+            // height to say it.
+            const ChatLine *previous =
+                index > 0U ? &chat_log[match_slots[first + index - 1U]] : nullptr;
+            const bool same_speaker =
+                previous != nullptr && previous->mine == line.mine &&
+                (line.mine || std::strcmp(previous->from, line.from) == 0);
+            const bool header = !same_speaker || delivery[0] != '\0' || route[0] != '\0';
+            if (header) {
+                char who[64]{};
+                if (line.when[0] != '\0') {
+                    std::snprintf(who, sizeof(who), "%s  %s%s%s", line.when,
+                                  line.mine ? "YOU" : line.from, delivery, route);
+                } else {
+                    std::snprintf(who, sizeof(who), "%s%s%s",
+                                  line.mine ? "YOU" : line.from, delivery, route);
+                }
+                if (keyed) {
+                    // A named key can outrun the row, so this header clips
+                    // instead of spilling across the message beside it.
+                    put_clipped_label(parent, who, text_x, y, text_w, theme::amber(),
+                                      &font_pixel_6x8);
+                } else {
+                    put_label(parent, who, text_x, y,
+                              line.mine ? theme::pink() : theme::cyan(), &font_pixel_6x8);
+                }
+            }
+            put_clipped_label(parent, line.text, text_x, header ? y + 11 : y + 5, text_w,
+                              theme::text(), &font_mono_semibold_12);
+        }
+    }
+    if (chat_tx_failed || std::strstr(shell_notice, "TX FAILED") != nullptr) {
+        theme::rect(parent, 4, 184, 312, 12, lv_color_hex(0x180808));
+        put_label(parent, "TX FAILED", 10, 185, theme::fault(), &font_pixel_6x8);
+    }
+    // The compose box wears the thread's colour, so the answer to "what will
+    // this go out under" is visible at the exact place the operator is
+    // looking while typing it.
+    const lv_color_t compose = keyed_thread ? theme::amber() : theme::pink();
+    draw_outline_rect(parent, 4, 196, 248, 26, compose);
+    put_label(parent, ">", 10, 203, compose, &font_pixel_6x8);
+    put_clipped_label(parent,
+                      chat_draft[0] == '\0' ? "TYPE A MESSAGE" : chat_draft,
+                      22, 203, 200,
+                      chat_draft[0] == '\0' ? theme::text_muted() : theme::text(),
+                      chat_draft[0] == '\0' ? &font_pixel_6x8 : &font_mono_semibold_12);
+    if (chat_draft_len > 0U) {
+        const unsigned left = static_cast<unsigned>(
+            (sizeof(chat_draft) > 1U ? sizeof(chat_draft) - 1U : 0U) - chat_draft_len);
+        char remain[4]{};
+        std::snprintf(remain, sizeof(remain), "%u", left);
+        const lv_coord_t remain_w = static_cast<lv_coord_t>(std::strlen(remain) * 6);
+        put_label(parent, remain, 244 - remain_w, 204,
+                  left < 10U ? theme::pink() : theme::text_muted(), &font_pixel_6x8);
+    }
+    draw_outline_rect(parent, kChatSendX, kChatSendY, kChatSendW, kChatSendH, compose);
+    put_label(parent, "SEND", kChatSendX + 16, kChatSendY + 9, compose, &font_pixel_6x8);
+}
+
+void send_chat_draft() noexcept
+{
+    if (chat_draft_len == 0) return;
+    chat_sync_key_threads();
+    const ChatPeer thread = chat_active_thread();
+    const std::uint32_t dest = thread.node;
+
+    // Resolve the thread's key before anything is transmitted or logged. A
+    // keyed thread whose key has been removed since it was opened cannot fall
+    // back to the default one: that is precisely the send that would put a
+    // private conversation on the public channel, which is why keyed text was
+    // kept out of Chat until this call existed.
+    MeshtasticChannelSeal seal{};
+    if (thread.key_fp[0] != '\0') {
+        if (!channel_key_for_fingerprint(thread.key_fp, seal.key, seal.name)) {
+            chat_tx_failed = true;
+            std::snprintf(shell_notice, sizeof(shell_notice), "KEY GONE; NOT SENT");
+            return;
+        }
+        seal.fingerprint = thread.key_fp;
+    }
+#if defined(LILYSHARK_DEVICE)
+    const bool ok = ::transmit_meshtastic(MeshtasticPort::TextMessage, chat_draft, dest, seal);
+    if (!ok) {
+        chat_tx_failed = true;
+        std::snprintf(shell_notice, sizeof(shell_notice), "TX FAILED");
+        return;
+    }
+#else
+    chat_push("ME", chat_draft, true, dest, nullptr, 0U, false, seal.name, seal.fingerprint);
+#endif
+    chat_tx_failed = false;
+    if (std::strstr(shell_notice, "TX FAILED") != nullptr) shell_notice[0] = '\0';
+    chat_draft[0] = '\0';
+    chat_draft_len = 0;
+    chat_scroll_offset = 0;
+}
+
+bool handle_chat_key(std::uint32_t key) noexcept
+{
+    if (key == LV_KEY_ESC ||
+        ((key == LV_KEY_BACKSPACE || key == 8U) && chat_draft_len == 0)) {
+        open_field_tab(FieldTab::Lily);
+        return true;
+    }
+    if (key == '\t') {
+        chat_cycle_dest(1);
+        build_current_screen();
+        return true;
+    }
+    if (key == LV_KEY_UP) {
+        ++chat_scroll_offset;
+        build_current_screen();
+        return true;
+    }
+    if (key == LV_KEY_DOWN) {
+        if (chat_scroll_offset > 0U) --chat_scroll_offset;
+        build_current_screen();
+        return true;
+    }
+    if (key == LV_KEY_LEFT || key == LV_KEY_PREV) {
+        open_field_tab(FieldTab::Map);
+        return true;
+    }
+    if (key == LV_KEY_RIGHT || key == LV_KEY_NEXT) {
+        open_field_tab(FieldTab::Radio);
+        return true;
+    }
+    if (key == LV_KEY_BACKSPACE || key == 8U) {
+        if (chat_draft_len > 0) {
+            chat_draft[--chat_draft_len] = '\0';
+            chat_tx_failed = false;
+            build_current_screen();
+        }
+        return true;
+    }
+    if (key == LV_KEY_ENTER || key == '\r') {
+        send_chat_draft();
+        build_current_screen();
+        return true;
+    }
+    if (key >= 32 && key < 127 && chat_draft_len + 1U < sizeof(chat_draft)) {
+        chat_draft[chat_draft_len++] = static_cast<char>(key);
+        chat_draft[chat_draft_len] = '\0';
+        chat_tx_failed = false;
+        build_current_screen();
+        return true;
+    }
+    return key < 256;
+}
+
+void build_current_screen()
+{
+    root = lv_screen_active();
+    lv_obj_clean(root);
+    theme::style_screen(root);
+    lv_obj_add_flag(root, LV_OBJ_FLAG_CLICKABLE);
+    trace_buffer_index = 0;
+
+    if (chat_open) {
+        build_chat(root);
+    } else if(app_shell.route() != ShellRoute::Analyzer) {
+        build_shell_screen(root);
+    } else {
+        switch(current_screen) {
+            case Screen::traffic: build_traffic(root); break;
+            case Screen::traffic_filter: build_traffic_filter(root); break;
+            case Screen::protocols: build_protocols(root); break;
+            case Screen::protocol_detail: build_protocol_detail(root); break;
+            case Screen::spectrum: build_spectrum(root); break;
+            case Screen::nodes: build_nodes(root); break;
+            case Screen::node_detail: build_node_detail(root); break;
+            case Screen::packet_detail: build_packet_detail(root); break;
+            case Screen::map: build_map(root); break;
+            case Screen::survey: build_survey(root); break;
+            case Screen::utilization: build_utilization(root); break;
+            case Screen::timeline: build_timeline(root); break;
+            case Screen::events: build_events(root); break;
+            case Screen::messages: build_messages(root); break;
+            case Screen::identity: build_identity(root); break;
+            case Screen::count: break;
+        }
+    }
+    if (field_chrome_active()) {
+        FieldTab nav = FieldTab::Count;
+        const ShellRoute route = app_shell.route();
+        if (chat_open) nav = FieldTab::Chat;
+        else if (route == ShellRoute::Home) nav = FieldTab::Lily;
+        else if (route == ShellRoute::Analyzer) nav = field_tab;
+        add_field_nav(root, nav);
+    }
+}
+
+#if defined(LILYSHARK_DEVICE)
+void take_device_screenshot() noexcept;
+void set_backlight(uint8_t value);
+bool set_keyboard_brightness(uint8_t value);
+bool start_capture_session() noexcept;
+void stop_capture_session() noexcept;
+
+const char *protocol_abbreviation(ProtocolId protocol) noexcept
+{
+    switch(protocol) {
+        case ProtocolId::Meshtastic: return "MT";
+        case ProtocolId::MeshCore: return "MC";
+        case ProtocolId::Reticulum: return "RN";
+        case ProtocolId::Custom: return "CU";
+        case ProtocolId::Unknown: default: return "RF";
+    }
+}
+
+bool update_live_radio_label() noexcept
+{
+    char next_label[sizeof(live_radio_label)]{};
+    const RadioStatus &status = radio_service.status();
+    if(app_settings.simulate_mode) {
+        std::snprintf(next_label, sizeof(next_label), "SIM %lu",
+                      static_cast<unsigned long>(simulate_source.emitted()));
+    } else if(!status.initialized) {
+        std::snprintf(next_label, sizeof(next_label), "RF ERR %d", status.last_error);
+    } else if(!status.receiving) {
+        std::snprintf(next_label, sizeof(next_label), "RX STOP %d", status.last_error);
+    } else {
+        std::snprintf(next_label, sizeof(next_label), "%s %lu",
+                      protocol_abbreviation(radio_service.activeProfile().protocol_hint),
+                      static_cast<unsigned long>(status.received_frames));
+    }
+    const bool changed = std::strcmp(live_radio_label, next_label) != 0;
+    std::snprintf(live_radio_label, sizeof(live_radio_label), "%s", next_label);
+    return changed;
+}
+
+/// Calendar date from a Unix timestamp (civil-from-days), for lease expiries.
+/// The device has no timezone; UTC is the only honest rendering.
+void format_unix_date(std::uint32_t unix_seconds, char *out, std::size_t capacity) noexcept
+{
+    const std::int64_t z = static_cast<std::int64_t>(unix_seconds / 86400U) + 719468;
+    const std::int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    const std::uint64_t doe = static_cast<std::uint64_t>(z - era * 146097);
+    const std::uint64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    const std::int64_t y = static_cast<std::int64_t>(yoe) + era * 400;
+    const std::uint64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const std::uint64_t mp = (5 * doy + 2) / 153;
+    const std::uint64_t d = doy - (153 * mp + 2) / 5 + 1;
+    const std::uint64_t m = mp < 10 ? mp + 3 : mp - 9;
+    std::snprintf(out, capacity, "%04lld-%02llu-%02llu",
+                  static_cast<long long>(y + (m <= 2 ? 1 : 0)),
+                  static_cast<unsigned long long>(m), static_cast<unsigned long long>(d));
+}
+
+/// Decode the Shelby pointer riding inside a stored frame, wherever the
+/// enclosing protocol put it. False when the frame carries none.
+bool decode_frame_shelby_pointer(const FrameRecord &record, ShelbyPointer &out) noexcept
+{
+    if(!record.decoded.hasAttribute(AttributeShelbyPointer)) return false;
+    const std::size_t offset = findShelbyPointer(record.raw.bytes, record.raw.captured_length);
+    if(offset >= record.raw.captured_length) return false;
+    return decodeShelbyPointer(record.raw.bytes + offset, record.raw.captured_length - offset,
+                               out) == ShelbyPointerResult::Ok;
+}
+
+#if defined(LILYSHARK_DEVICE)
+void json_copy_ascii(char *out, std::size_t cap, const char *in) noexcept
+{
+    if (cap == 0) return;
+    std::size_t o = 0;
+    for (std::size_t i = 0; in[i] != '\0' && o + 1U < cap; ++i) {
+        const char c = in[i];
+        if (c == '"' || c == '\\' || static_cast<unsigned char>(c) < 0x20U) continue;
+        out[o++] = c;
+    }
+    out[o] = '\0';
+}
+
+void emit_lsk_print(const char *str) noexcept
+{
+    if (str == nullptr) return;
+    Serial.print(str);
+#if defined(ESP_PLATFORM)
+    if (analyzer_ble_link_active) {
+        (void)::lilyshark::queueLskBleTx(str);
+    }
+#endif
+}
+
+void emit_lsk_println(const char *str) noexcept
+{
+    if (str == nullptr) return;
+    Serial.println(str);
+#if defined(ESP_PLATFORM)
+    if (analyzer_ble_link_active) {
+        (void)::lilyshark::queueLskBleTx(str);
+        (void)::lilyshark::queueLskBleTx("\n");
+    }
+#endif
+}
+
+void emit_lsk_printf(const char *fmt, ...) noexcept
+{
+    if (fmt == nullptr) return;
+    char buf[1024];
+    va_list args;
+    va_start(args, fmt);
+    const int len = std::vsnprintf(buf, sizeof(buf), fmt, args);
+    va_end(args);
+    if (len > 0) {
+        Serial.print(buf);
+#if defined(ESP_PLATFORM)
+        if (analyzer_ble_link_active) {
+            const std::size_t written = static_cast<std::size_t>(len) < sizeof(buf)
+                ? static_cast<std::size_t>(len) : sizeof(buf) - 1U;
+            (void)::lilyshark::queueLskBleTx(reinterpret_cast<const std::uint8_t *>(buf), written);
+        }
+#endif
+    }
+}
+
+void emit_analyzer_heard_frame(const FrameRecord &record) noexcept
+{
+    if (!analyzer_link_active) return;
+    if (!contributesToNodeSummary(record)) {
+        // Say WHY, so a quiet analyzer can be told apart from a quiet band.
+        if (record.raw.rf.crc == CrcStatus::Invalid) {
+            ++heard_but_unreported.crc_failed;
+        } else if (record.decoded.state == DecodeState::Malformed) {
+            ++heard_but_unreported.malformed;
+        } else {
+            ++heard_but_unreported.no_source;
+        }
+        return;
+    }
+    const DecodedPacket &packet = record.decoded;
+    char text[88]{};
+    char long_name[40]{};
+    char short_name[8]{};
+    bool have_pos = false;
+    double lat = 0.0;
+    double lon = 0.0;
+    // Deliberately the default key alone, not the operator's stored keys. The
+    // link's JSON has no field for which key opened a payload, so a borrowed
+    // key's plaintext sent down it would arrive at lilyshark.com looking
+    // exactly like traffic anybody within earshot could read -- the one thing
+    // this whole feature exists to prevent. The raw frame still goes over the
+    // link in "hex", so nothing is being hidden from the analyzer; it simply
+    // does not get a decode it cannot label.
+    if (packet.protocol == ProtocolId::Meshtastic &&
+        packet.hasAttribute(AttributeDefaultKeyReadable) && packet.payload_length > 0U &&
+        record.raw.captured_length >=
+            static_cast<std::uint16_t>(packet.payload_offset + packet.payload_length)) {
+        MeshtasticPayload payload{};
+        if (readMeshtasticPayload(record.raw.bytes + packet.payload_offset, packet.payload_length,
+                                  packet.source, packet.packet_id, payload)) {
+            if (payload.has_text) json_copy_ascii(text, sizeof(text), payload.text);
+            if (payload.has_names) {
+                json_copy_ascii(long_name, sizeof(long_name), payload.long_name);
+                json_copy_ascii(short_name, sizeof(short_name), payload.short_name);
+            }
+            if (payload.has_position) {
+                have_pos = true;
+                lat = payload.latitude_degrees;
+                lon = payload.longitude_degrees;
+            }
+        }
+    }
+    const int hops = packet.hasField(FieldHopStart) && packet.hop_start >= packet.hop_limit
+                         ? static_cast<int>(packet.hop_start - packet.hop_limit)
+                         : -1;
+    emit_lsk_printf(
+        "LSK F {\"src\":%lu,\"dst\":%lu,\"proto\":\"%s\",\"port\":%u,\"hops\":%d,"
+        "\"rssi_x10\":%d,\"snr_x10\":%d,\"kind\":\"%s\",\"sim\":%s",
+        static_cast<unsigned long>(packet.source), static_cast<unsigned long>(packet.destination),
+        protocolName(packet.protocol), static_cast<unsigned>(packet.application_port), hops,
+        static_cast<int>(record.raw.rf.rssi_dbm_x10), static_cast<int>(record.raw.rf.snr_db_x10),
+        packetKindLabel(packet),
+        record.raw.rf.origin == FrameOrigin::Synthetic ? "true" : "false");
+    if (have_pos) emit_lsk_printf(",\"lat\":%.6f,\"lon\":%.6f", lat, lon);
+    if (long_name[0] != '\0') emit_lsk_printf(",\"name\":\"%s\"", long_name);
+    if (short_name[0] != '\0') emit_lsk_printf(",\"short\":\"%s\"", short_name);
+    if (text[0] != '\0') emit_lsk_printf(",\"text\":\"%s\"", text);
+    // Everything a faithful .lscap record needs, so the analyzer can rebuild a
+    // capture from the link rather than from a summary. Without the payload and
+    // these measurements a browser-side capture would be a decoded listing
+    // wearing a capture format's name.
+    const RfMetadata &lsk_rf = record.raw.rf;
+    emit_lsk_printf(",\"seq\":%lu,\"ts\":%llu,\"pf\":%lu,\"freq\":%lu,\"bw\":%lu"
+                  ",\"br\":%lu,\"fdev\":%lu,\"air\":%lu,\"ferr\":%ld"
+                  ",\"pre\":%u,\"sync\":%u,\"prof\":%u,\"rstat\":%d,\"txp\":%d"
+                  ",\"sf\":%u,\"cr\":%u,\"ch\":%u,\"ridx\":%u"
+                  ",\"mod\":%u,\"dir\":%u,\"crc\":%u,\"mflags\":%u,\"olen\":%u",
+                  static_cast<unsigned long>(record.sequence),
+                  static_cast<unsigned long long>(lsk_rf.timestamp_us),
+                  static_cast<unsigned long>(lsk_rf.present_fields),
+                  static_cast<unsigned long>(lsk_rf.center_frequency_hz),
+                  static_cast<unsigned long>(lsk_rf.bandwidth_hz),
+                  static_cast<unsigned long>(lsk_rf.bit_rate_bps),
+                  static_cast<unsigned long>(lsk_rf.frequency_deviation_hz),
+                  static_cast<unsigned long>(lsk_rf.airtime_us),
+                  static_cast<long>(lsk_rf.frequency_error_hz),
+                  static_cast<unsigned>(lsk_rf.preamble_symbols),
+                  static_cast<unsigned>(lsk_rf.sync_word),
+                  static_cast<unsigned>(lsk_rf.profile_id),
+                  static_cast<int>(lsk_rf.radio_status),
+                  static_cast<int>(lsk_rf.tx_power_dbm),
+                  static_cast<unsigned>(lsk_rf.spreading_factor),
+                  static_cast<unsigned>(lsk_rf.coding_rate_denominator),
+                  static_cast<unsigned>(lsk_rf.channel_index),
+                  static_cast<unsigned>(lsk_rf.radio_index),
+                  static_cast<unsigned>(lsk_rf.modulation),
+                  static_cast<unsigned>(lsk_rf.direction),
+                  static_cast<unsigned>(lsk_rf.crc),
+                  static_cast<unsigned>((lsk_rf.implicit_header ? 1U : 0U) |
+                                        (lsk_rf.inverted_iq ? 2U : 0U) |
+                                        (lsk_rf.origin == FrameOrigin::Synthetic ? 4U : 0U) |
+                                        (lsk_rf.origin == FrameOrigin::Net ? 8U : 0U)),
+                  static_cast<unsigned>(record.raw.original_length));
+    emit_lsk_print(",\"hex\":\"");
+    for (std::uint16_t i = 0; i < record.raw.captured_length; ++i) {
+        emit_lsk_printf("%02x", record.raw.bytes[i]);
+    }
+    emit_lsk_print("\"");
+    emit_lsk_println("}");
+}
+#endif
+
+#if defined(LILYSHARK_DEVICE)
+/// True the first time a given node is heard. Someone arriving on the mesh is
+/// the event an operator is waiting for, and it was only ever visible by
+/// happening to be on the Nodes screen when it landed.
+bool announce_new_node(std::uint32_t id, const char *name) noexcept
+{
+    if (id == 0U || id == 0xffffffffU || id == localMeshtasticNodeNum()) return false;
+    for (std::size_t index = 0; index < announced_node_count; ++index) {
+        if (announced_nodes[index] == id) return false;
+    }
+    if (announced_node_count < announced_nodes.size()) {
+        announced_nodes[announced_node_count++] = id;
+    } else {
+        // Oldest out. Sixteen neighbours is far past what one channel carries.
+        for (std::size_t index = 1; index < announced_nodes.size(); ++index) {
+            announced_nodes[index - 1] = announced_nodes[index];
+        }
+        announced_nodes[announced_nodes.size() - 1] = id;
+    }
+    if (name != nullptr && name[0] != '\0') {
+        std::snprintf(shell_notice, sizeof(shell_notice), "%s IS ON THE MESH", name);
+    } else {
+        std::snprintf(shell_notice, sizeof(shell_notice), "NODE !%08lx IS ON THE MESH",
+                      static_cast<unsigned long>(id));
+    }
+    chat_notice_until_ms = millis() + 12000U;
+    live_data_dirty = true;
+    ::lilyshark::playNodeChime();
+    record_runtime_event(RuntimeEventSeverity::Success, RuntimeEventType::System,
+                         "New node heard");
+    return true;
+}
+#endif
+
+/// Tell the operator, once per finding and again if it becomes certain.
+void report_identity_alert() noexcept
+{
+#if defined(LILYSHARK_DEVICE)
+    const IdentityAlert *alert = identity_watch() == nullptr ? nullptr : identity_watch()->latest();
+    if (alert == nullptr) return;
+    char who[24]{};
+    format_identity_node(who, sizeof(who), *alert);
+    if(identityFindingInterrupts(*alert)) {
+        std::snprintf(shell_notice, sizeof(shell_notice), "%s: %s  W TO SEE", who,
+                      identityFindingTitle(alert->finding));
+        chat_notice_until_ms = millis() + 20000U;
+        live_data_dirty = true;
+        ::lilyshark::playNodeChime();
+    }
+    char message[kRuntimeEventMessageCapacity]{};
+    std::snprintf(message, sizeof(message), "%s: %s", who, identityFindingTitle(alert->finding));
+    record_runtime_event(alert->weight == IdentityWeight::Alert ? RuntimeEventSeverity::Error
+                                                                : RuntimeEventSeverity::Warning,
+                         RuntimeEventType::Security, message);
+    Serial.printf("Lilyshark watch: %s %s\n",
+                  alert->weight == IdentityWeight::Alert ? "alert" : "check", message);
+#endif
+}
+
+void ingest_analyzer_frame(const RawFrame &frame, const RadioProfile &profile,
+                           bool allow_capture) noexcept
+{
+    const bool synthetic = frame.rf.origin == FrameOrigin::Synthetic;
+    const FrameRecord *previous_newest = newestMatchingFrame(
+        capture_runtime.frames(), traffic_filter, 0U);
+    const bool follow_newest = traffic_selected_sequence == 0 ||
+                               (previous_newest != nullptr &&
+                                traffic_selected_sequence == previous_newest->sequence);
+    (void)capture_runtime.ingest(frame, profile);
+    if(follow_newest) {
+        const FrameRecord *newest_filtered = newestMatchingFrame(
+            capture_runtime.frames(), traffic_filter, 0U);
+        traffic_selected_sequence = newest_filtered == nullptr ? 0U
+                                                                : newest_filtered->sequence;
+    }
+    const FrameRecord *stored = capture_runtime.frames().newest();
+    if(stored != nullptr) (void)rolling_diagnostics.ingest(*stored);
+    // Before anything below acts on what the frame claims: this is also where
+    // a peer's key is learned, and where a second one is refused.
+    if(stored != nullptr && identity_watch() != nullptr &&
+       identity_watch()->observe(*stored, &channel_keys, localMeshtasticNodeNum())) {
+        report_identity_alert();
+    }
+    // A message sealed to us alone arrives with a zero channel byte and a
+    // body no channel key opens. If we hold the sender's public key, this is
+    // the only place it can be read -- and once read it joins the same
+    // pipeline as everything else, so being private changes who can see a
+    // message, never how the deck treats it.
+    bool pkc_opened = false;
+    static std::uint8_t pkc_plain[256];
+    std::size_t pkc_plain_length = 0;
+    if(stored != nullptr && stored->decoded.protocol == ProtocolId::Meshtastic &&
+       !stored->decoded.hasAttribute(AttributeDefaultKeyReadable) &&
+       stored->raw.rf.direction != FrameDirection::Transmit &&
+       stored->decoded.channel == 0U && pkc_identity_ready &&
+       stored->decoded.destination == localMeshtasticNodeNum() &&
+       stored->decoded.payload_length > ::lilyshark::kMeshtasticPkcOverhead) {
+        const std::uint8_t *peer = peer_public_key_for(stored->decoded.source);
+        if(peer != nullptr) {
+            pkc_opened = ::lilyshark::meshtasticPkcDecryptDm(
+                pkc_identity, peer, stored->decoded.source, stored->decoded.packet_id,
+                stored->raw.bytes + stored->decoded.payload_offset,
+                stored->decoded.payload_length, pkc_plain, sizeof(pkc_plain),
+                &pkc_plain_length);
+        }
+    }
+    // A channel the operator was given the key for joins the same pipeline as
+    // the default channel: heard, decoded, chimed, chatted, acknowledged. What
+    // does not join it is the anonymity of a public message -- `chat_key` is
+    // carried to the chat line so the screen can say which key opened it.
+    if(stored != nullptr && stored->decoded.protocol == ProtocolId::Meshtastic &&
+       stored->raw.rf.direction != FrameDirection::Transmit) {
+        MeshtasticPayload chat_payload{};
+        MeshtasticKeyState chat_key{};
+        const bool readable =
+            pkc_opened
+                ? ::lilyshark::parseMeshtasticData(pkc_plain, pkc_plain_length, chat_payload)
+                : read_frame_payload(*stored, chat_payload, chat_key);
+        if(readable) {
+            const bool keyed = chat_key.source == MeshtasticKeySource::StoredKey;
+            const char *chat_key_name = stored_key_name(chat_key);
+            // Which conversation this belongs to, and -- separately -- whether
+            // this deck can answer in it.
+            //
+            // The fingerprint is the thread's identity and is filled in for
+            // any keyed frame, because a message that was read can always be
+            // shown in the channel it was read on.
+            //
+            // The seal is stricter, and the strictness is the proof requested
+            // of any keyed transmission: it is filled in only when the header
+            // byte this deck WOULD stamp -- the XOR of the operator's name for
+            // the key with the key itself -- equals the header byte the frame
+            // actually carried. That equality is the only evidence available
+            // on the air that the operator's name for this key is the name the
+            // channel goes by. Without it a reply would be sealed correctly
+            // and addressed to a channel hash nobody uses, which is a frame
+            // that announces a keyholder and delivers nothing.
+            char chat_key_fp[kChannelKeyFingerprintDigits + 1]{};
+            MeshtasticChannelSeal reply_seal{};
+            if (keyed) {
+                (void)channel_keys.fingerprint(chat_key.slot, chat_key_fp,
+                                               sizeof(chat_key_fp));
+                const std::uint8_t *key = channel_keys.channelKeyBytes(chat_key.slot);
+                const char *name = channel_keys.name(chat_key.slot);
+                if (key != nullptr && name != nullptr &&
+                    ::lilyshark::meshtasticChannelHash(name, key, kChannelKeySize) ==
+                        stored->decoded.channel) {
+                    reply_seal.key = key;
+                    reply_seal.name = name;
+                    reply_seal.fingerprint = chat_key_fp;
+                }
+            }
+            char from[8]{};
+            if(chat_payload.has_names && chat_payload.short_name[0] != '\0') {
+                std::snprintf(from, sizeof(from), "%.7s", chat_payload.short_name);
+            } else {
+                std::snprintf(from, sizeof(from), "%04X",
+                              static_cast<unsigned>(stored->decoded.source & 0xffffU));
+            }
+            // A node heard only under a borrowed key gets no direct-message
+            // tab. A tab is a Send button, and this one would seal with the
+            // default PSK: it would answer a private-channel node in public,
+            // which is the exact mistake the keyed thread exists to prevent.
+            // Their traffic is reachable in the channel's own conversation.
+            if (chat_payload.has_names && !keyed &&
+                stored->decoded.source != localMeshtasticNodeNum()) {
+                chat_remember_peer(stored->decoded.source, chat_payload.short_name);
+            }
+#if defined(LILYSHARK_DEVICE)
+            if (stored->raw.rf.direction != FrameDirection::Transmit) {
+                const bool first_heard = announce_new_node(
+                    stored->decoded.source,
+                    chat_payload.has_names ? chat_payload.short_name : nullptr);
+#if defined(ESP_PLATFORM)
+                // The config dump told the phone who was here at connect
+                // time; an arrival after that has to be delivered, or the
+                // phone's node list is forever a photograph of one moment.
+                // Never for a node learned through a stored key: the phone
+                // API carries no channel field, so a private-channel node
+                // would arrive on the phone indistinguishable from public
+                // traffic. Until that API can say which key opened a frame,
+                // withholding it is the only honest option.
+                if (first_heard && chat_key.source != MeshtasticKeySource::StoredKey &&
+                    tdeckBleStatus().connected) {
+                    ApiNodeEntry entry{};
+                    entry.num = stored->decoded.source;
+                    if (chat_payload.has_names && chat_payload.short_name[0] != '\0') {
+                        std::snprintf(entry.label, sizeof(entry.label), "%.8s",
+                                      chat_payload.short_name);
+                    } else {
+                        std::snprintf(entry.label, sizeof(entry.label), "%08lX",
+                                      static_cast<unsigned long>(stored->decoded.source));
+                    }
+                    entry.has_snr = true;
+                    entry.snr_x10 = stored->raw.rf.snr_db_x10;
+                    std::uint8_t ble_frame[192]{};
+                    const std::size_t ble_length =
+                        encodeApiNodeInfo(entry, ble_frame, sizeof(ble_frame));
+                    if (ble_length > 0U) {
+                        (void)queueBleFromRadio(ble_frame, ble_length);
+                    }
+                }
+#else
+                (void)first_heard;
+#endif
+            }
+#endif
+            // Delivery confirmations, both directions.
+            //
+            // Inbound: a Routing message addressed to us whose request_id
+            // names a message we sent -- the peer's radio confirming receipt.
+            // Marked on the chat line so the sender can see "did it arrive"
+            // without asking, which in the field is the entire question.
+            if (chat_payload.portnum ==
+                    static_cast<std::uint16_t>(MeshtasticPort::Routing) &&
+                chat_payload.has_request_id &&
+                stored->decoded.destination == localMeshtasticNodeNum() &&
+                stored->decoded.source != localMeshtasticNodeNum()) {
+                for (std::size_t index = 0; index < chat_log_count; ++index) {
+                    ChatLine &line =
+                        chat_log[(chat_log_start + index) % kChatLogCapacity];
+                    if (line.mine && !line.acked &&
+                        line.pending_id == chat_payload.request_id) {
+                        line.acked = true;
+                        live_data_dirty = true;
+#if defined(LILYSHARK_DEVICE)
+                        chat_log_dirty = true;
+                        chat_log_save_due_ms = millis() + kChatSaveDebounceMs;
+#endif
+                        break;
+                    }
+                }
+            }
+#if defined(LILYSHARK_DEVICE)
+            // Outbound: a want-ack packet addressed to us gets the Routing
+            // acknowledgement official firmware would send, so a stock
+            // Meshtastic sender -- or another Lilyshark -- sees delivered.
+            // Only for frames that were really on some air (radio or the
+            // net bridge), and never for our own or for Routing itself,
+            // which would ack acks forever.
+            // For a frame a stored key opened, the acknowledgement goes out
+            // sealed under that same key, or it does not go out at all.
+            //
+            // A default-PSK ack would broadcast in the clear both that this
+            // deck holds that channel's key and which packet it just read;
+            // listening to a channel you were let into is not the same as
+            // announcing it to everyone who is not in it. A keyed ack says
+            // neither of those things to anyone outside the channel: the
+            // request_id is inside the ciphertext, and the header byte is the
+            // channel's own hash, which every member already stamps on every
+            // frame they send.
+            //
+            // `reply_seal` is set only when that header byte was proven to
+            // match the one this frame arrived carrying, so an ack that cannot
+            // be addressed to the channel it answers is simply not sent -- the
+            // withheld behaviour, kept for exactly the case that still cannot
+            // be done honestly.
+            if ((!keyed || reply_seal.key != nullptr) &&
+                stored->decoded.hasAttribute(AttributeAcknowledgementRequested) &&
+                stored->decoded.destination == localMeshtasticNodeNum() &&
+                stored->decoded.source != localMeshtasticNodeNum() &&
+                chat_payload.portnum !=
+                    static_cast<std::uint16_t>(MeshtasticPort::Routing) &&
+                stored->raw.rf.origin != FrameOrigin::Synthetic &&
+                !app_settings.simulate_mode) {
+                transmit_meshtastic_ack(stored->decoded.source,
+                                        stored->decoded.packet_id, reply_seal);
+            }
+#endif
+#if defined(ESP_PLATFORM)
+            // A heard position goes to the paired phone as the same
+            // POSITION_APP packet stock firmware would forward, which is what
+            // lets the app's map place the node instead of staying empty.
+            if (chat_payload.has_position &&
+                chat_key.source != MeshtasticKeySource::StoredKey &&
+                stored->decoded.source != localMeshtasticNodeNum() &&
+                tdeckBleStatus().connected) {
+                std::uint8_t ble_frame[128]{};
+                const std::size_t ble_length = encodeApiPositionPacket(
+                    stored->decoded.source, stored->decoded.packet_id,
+                    static_cast<std::int32_t>(
+                        std::llround(chat_payload.latitude_degrees * 1e7)),
+                    static_cast<std::int32_t>(
+                        std::llround(chat_payload.longitude_degrees * 1e7)),
+                    stored->raw.rf.rssi_dbm_x10, stored->raw.rf.snr_db_x10,
+                    ble_frame, sizeof(ble_frame));
+                if (ble_length > 0U) (void)queueBleFromRadio(ble_frame, ble_length);
+            }
+#endif
+            if (chat_payload.has_text) {
+                const std::uint32_t dest = stored->decoded.destination;
+                const bool broadcast = dest == 0xffffffffU;
+                const bool to_us = dest == localMeshtasticNodeNum();
+                const bool from_us = stored->decoded.source == localMeshtasticNodeNum();
+                // A borrowed-key message used to be readable but not
+                // answerable: transmit had no stored-key path, so anything
+                // composed in reply would have gone out under the default PSK
+                // -- publicly, to a conversation the operator believed was
+                // private -- and keyed text was kept out of Chat entirely
+                // rather than printed beside a Send button that would betray
+                // it. That transmit path exists now, so keyed text comes back
+                // into Chat, into a conversation of its own.
+                //
+                // Its own is the whole of the fix. The thread is identified by
+                // the fingerprint of the key that opened the message, the tab
+                // is titled with that key's name and drawn amber, and Send
+                // seals with that same key. A keyed message therefore cannot
+                // land in EVERYONE, and an EVERYONE message cannot land in a
+                // keyed thread: the two differ in a field that is compared on
+                // every line, in both directions.
+                //
+                // Keyed text stays on MESSAGES as well. That screen reads the
+                // frame store directly, so nothing was taken away from it.
+                //
+                // The thread addresses the channel even when the frame was
+                // addressed to this node alone. A channel key is shared by
+                // everyone holding it, so a direct message sealed with one was
+                // never private to its recipient -- offering a one-to-one
+                // reply thread for it would draw a privacy the key does not
+                // provide. The audience line above the log says so in words.
+                if (!from_us && (broadcast || to_us)) {
+                    const std::uint32_t peer =
+                        (broadcast || keyed) ? 0xffffffffU : stored->decoded.source;
+                    chat_push(from, chat_payload.text, false, peer, nullptr, 0U,
+                              stored->raw.rf.origin == FrameOrigin::Net, chat_key_name,
+                              keyed ? chat_key_fp : nullptr);
+                    if (!keyed) chat_remember_peer(stored->decoded.source, from);
+#if defined(ESP_PLATFORM)
+                    // A paired phone holds this same conversation, so a text
+                    // the deck hears is handed over as FromRadio{packet} and
+                    // FromNum tells the app to come read it.
+                    if (chat_key.source != MeshtasticKeySource::StoredKey &&
+                        tdeckBleStatus().connected) {
+                        std::uint8_t ble_frame[512]{};
+                        const std::size_t ble_length = encodeApiTextPacket(
+                            stored->decoded.source, dest, stored->decoded.packet_id,
+                            chat_payload.text, stored->raw.rf.rssi_dbm_x10,
+                            stored->raw.rf.snr_db_x10, ble_frame, sizeof(ble_frame));
+                        if (ble_length > 0U) {
+                            (void)queueBleFromRadio(ble_frame, ble_length);
+                        }
+                    }
+#endif
+                    // Announce it. An unread badge on a screen the operator is
+                    // not looking at is not a notification; this banner shows
+                    // wherever they are, and the next screen build picks it up.
+                    // Being on the right tab counts as looking; being on the
+                    // public tab while a keyed message lands does not, which
+                    // is why the key is part of this comparison too.
+                    const ChatPeer &viewing = chat_active_thread();
+                    const bool watched =
+                        chat_open && viewing.node == peer &&
+                        std::strcmp(viewing.key_fp, keyed ? chat_key_fp : "") == 0;
+                    if (!watched) {
+                        std::snprintf(shell_notice, sizeof(shell_notice),
+                                      "NEW MESSAGE FROM %s", from);
+                        chat_notice_until_ms = millis() + 12000U;
+                        // A banner only works if someone is looking. In the
+                        // field the deck is usually in a pocket.
+                        ::lilyshark::playMessageChime();
+                        // Redraw regardless of which screen is up. Settings,
+                        // Help and About are neither time-driven nor covered
+                        // by the live-data refresh, so without this the alert
+                        // would wait for the operator to touch something.
+                        live_data_dirty = true;
+                        record_runtime_event(RuntimeEventSeverity::Info,
+                                             RuntimeEventType::System,
+                                             "Meshtastic text received");
+                    }
+                }
+            }
+        }
+    }
+#if defined(LILYSHARK_DEVICE)
+    if(stored != nullptr) emit_analyzer_heard_frame(*stored);
+#endif
+    if(!first_frame_event_recorded) {
+        char message[80]{};
+        std::snprintf(message, sizeof(message), "First %s%s frame  RSSI %.1f  SNR %.1f",
+                      synthetic ? "simulated " : "",
+                      protocol_abbreviation(profile.protocol_hint),
+                      static_cast<double>(frame.rf.rssi_dbm_x10) / 10.0,
+                      static_cast<double>(frame.rf.snr_db_x10) / 10.0);
+        record_runtime_event(synthetic ? RuntimeEventSeverity::Warning
+                                       : RuntimeEventSeverity::Success,
+                             synthetic ? RuntimeEventType::System : RuntimeEventType::Radio,
+                             message);
+        first_frame_event_recorded = true;
+    }
+    if(survey_running && stored != nullptr) survey_accumulator.ingest(*stored);
+    // A pointer frame is the off-grid story arriving in real time; it earns a
+    // line in the event log the moment it lands, not just a detail-tab entry
+    // the user has to dig for.
+    if(stored != nullptr) {
+        ShelbyPointer pointer{};
+        if(decode_frame_shelby_pointer(*stored, pointer)) {
+            char message[kRuntimeEventMessageCapacity]{};
+            std::snprintf(message, sizeof(message),
+                          "Shelby pointer: %lu B blob, commit 0x%02x%02x..%02x%02x",
+                          static_cast<unsigned long>(pointer.size_bytes),
+                          pointer.commitment[0], pointer.commitment[1],
+                          pointer.commitment[30], pointer.commitment[31]);
+            record_runtime_event(RuntimeEventSeverity::Success, RuntimeEventType::Radio, message);
+#if defined(LILYSHARK_DEVICE)
+            // Full coordinates over the link: enough for the analyzer to
+            // resolve the blob from the storage network on its own.
+            if(analyzer_link_active) {
+                char owner_hex[2U * ShelbyPointer::kOwnerSize + 1U]{};
+                char commit_hex[2U * ShelbyPointer::kCommitmentSize + 1U]{};
+                for(unsigned index = 0; index < ShelbyPointer::kOwnerSize; ++index) {
+                    std::snprintf(owner_hex + index * 2U, 3U, "%02x", pointer.owner[index]);
+                }
+                for(unsigned index = 0; index < ShelbyPointer::kCommitmentSize; ++index) {
+                    std::snprintf(commit_hex + index * 2U, 3U, "%02x", pointer.commitment[index]);
+                }
+                emit_lsk_printf("LSK P {\"size\":%lu,\"expires\":%lu,\"owner\":\"0x%s\",\"commit\":\"0x%s\"}\n",
+                              static_cast<unsigned long>(pointer.size_bytes),
+                              static_cast<unsigned long>(pointer.expires_at_unix),
+                              owner_hex, commit_hex);
+            }
+#endif
+        }
+    }
+    if(allow_capture && native_capture_recording) {
+        last_native_capture_result = stored != nullptr
+            ? native_capture_writer.write(*stored)
+            : LilysharkCaptureWriteResult::InvalidFrame;
+        if(last_native_capture_result == LilysharkCaptureWriteResult::SinkError) {
+            native_capture_recording = false;
+            sd_io_error = true;
+            // Read the cause before close(), which clears the sink's status.
+            capture_storage_status = native_capture_sink.status();
+            native_capture_sink.close();
+            // The frame that hit the failure is the first one the file will
+            // not contain. Counting it here is what keeps the tally equal to
+            // the number of frames genuinely missing from the capture.
+            count_unwritten_frame();
+            char message[kRuntimeEventMessageCapacity]{};
+            std::snprintf(message, sizeof(message), "LSCAP recording stopped: %s",
+                          lilyshark::captureStorageStatusSentence(capture_storage_status));
+            record_runtime_event(RuntimeEventSeverity::Error, RuntimeEventType::Capture, message);
+        }
+    } else if(allow_capture && app_settings.capture_enabled) {
+        // Capture is switched on and no LSCAP file is taking frames. Every
+        // frame from here is evidence the capture does not contain, and the
+        // file cannot say so on its own: it ends at a clean record boundary
+        // and reads back as a complete capture of a quiet band.
+        count_unwritten_frame();
+    }
+    if(allow_capture && pcap_recording) {
+        last_pcap_result = pcap_writer.write(frame);
+        if(last_pcap_result == PcapWriteResult::SyntheticFrame &&
+           !pcap_synthetic_warning_recorded) {
+            record_runtime_event(native_capture_recording ? RuntimeEventSeverity::Info
+                                                          : RuntimeEventSeverity::Error,
+                                 RuntimeEventType::Capture,
+                                 native_capture_recording
+                                     ? "PCAP excludes simulated frames; marked LSCAP remains complete"
+                                     : "PCAP excludes simulated frames; no native capture is active");
+            pcap_synthetic_warning_recorded = true;
+        } else if(last_pcap_result == PcapWriteResult::InvalidBandwidth &&
+           !pcap_bandwidth_warning_recorded) {
+            record_runtime_event(native_capture_recording ? RuntimeEventSeverity::Warning
+                                                          : RuntimeEventSeverity::Error,
+                                 RuntimeEventType::Capture,
+                                 native_capture_recording
+                                     ? "PCAP skipped this bandwidth; native LSCAP remains complete"
+                                     : "PCAP skipped this bandwidth; no native capture is active");
+            pcap_bandwidth_warning_recorded = true;
+        } else if(last_pcap_result == PcapWriteResult::Ok) {
+            pcap_bandwidth_warning_recorded = false;
+            pcap_synthetic_warning_recorded = false;
+        }
+        if(last_pcap_result == PcapWriteResult::SinkError) {
+            pcap_recording = false;
+            sd_io_error = true;
+            pcap_sink.close();
+            record_runtime_event(RuntimeEventSeverity::Error, RuntimeEventType::Capture,
+                                 "PCAP write failed; recording stopped");
+        }
+    }
+    live_data_dirty = true;
+    update_live_radio_label();
+}
+
+void on_radio_frame(const RawFrame &frame, const RadioProfile &profile, void *) noexcept
+{
+    if(app_settings.simulate_mode) return;
+    ingest_analyzer_frame(frame, profile, true);
+}
+
+void reset_analysis_for_source_change() noexcept
+{
+    capture_runtime.frames().clear();
+    rolling_diagnostics.reset();
+    survey_accumulator.reset();
+    survey_running = false;
+    survey_has_result = false;
+    survey_elapsed_ms = 0U;
+    survey_last_accounted_ms = 0U;
+    traffic_selected_sequence = 0U;
+    packet_detail_sequence = 0U;
+    packet_detail_byte_offset = 0U;
+    packet_detail_tab = 0U;
+    node_selection_valid = false;
+    node_detail_selection_valid = false;
+    first_frame_event_recorded = false;
+    live_data_dirty = true;
+}
+
+void apply_simulate_mode_runtime(bool enabled) noexcept
+{
+    const RadioProfile profile = radio_service.activeProfile();
+    simulate_source.reset();
+    reset_analysis_for_source_change();
+    if(capture_session_active()) stop_capture_session();
+
+    bool radio_ready = radio_service.status().receiving;
+    if(enabled) {
+        radio_service.stop();
+        radio_service.clearSpectrumResult();
+        radio_ready = true;
+    } else {
+        radio_ready = radio_service.begin(profile, on_radio_frame, nullptr);
+    }
+
+    const bool capture_requested = app_settings.capture_enabled;
+    const bool capture_ready = !capture_requested ||
+        (start_capture_session() && (!enabled || native_capture_recording));
+    const char *capture_event = !capture_requested
+        ? (enabled ? "Simulate mode active; capture remains off"
+                   : "Simulate mode off; capture remains off")
+        : (enabled
+               ? (capture_ready
+                      ? "Synthetic LSCAP started; PCAP excludes simulated frames"
+                      : "Simulate mode active, but synthetic LSCAP could not start")
+               : (capture_ready
+                      ? "Radio-only capture restored after Simulate mode"
+                      : "Simulate mode off, but capture could not restart"));
+    record_runtime_event(capture_ready ? RuntimeEventSeverity::Info
+                                       : RuntimeEventSeverity::Error,
+                         RuntimeEventType::Capture, capture_event);
+    if(!enabled && !radio_ready) {
+        record_runtime_event(RuntimeEventSeverity::Warning, RuntimeEventType::Radio,
+                             "Simulate mode off; SX1262 receive is recovering");
+    }
+    observed_radio_initialized = radio_service.status().initialized;
+    observed_radio_receiving = radio_service.status().receiving;
+    update_live_radio_label();
+    if (!enabled) announce_local_mesh_identity();
+}
+
+bool update_live_hardware_labels() noexcept
+{
+    const HardwareStatusSnapshot &status = hardware_status.snapshot();
+    const bool changed = std::strcmp(live_battery_label, status.battery_label) != 0 ||
+                         std::strcmp(live_gps_label, status.gps_label) != 0;
+    std::snprintf(live_battery_label, sizeof(live_battery_label), "%s", status.battery_label);
+    std::snprintf(live_gps_label, sizeof(live_gps_label), "%s", status.gps_label);
+    return changed;
+}
+
+bool ensure_preferences_ready() noexcept
+{
+    if(profile_preferences_ready) return true;
+    profile_preferences_ready = profile_preferences.begin("lilyshark", false);
+    return profile_preferences_ready;
+}
+
+/// Our Curve25519 identity: loaded from NVS, or minted once from hardware
+/// randomness and kept forever after. The key IS the identity -- regenerating
+/// it every boot would mean every peer's stored copy goes stale and private
+/// replies silently stop arriving, so a failure to persist is a failure to
+/// have an identity at all.
+bool load_or_create_pkc_identity() noexcept
+{
+    if(!ensure_preferences_ready()) return false;
+    if(profile_preferences.getBytesLength("pkc") == sizeof(pkc_identity) &&
+       profile_preferences.getBytes("pkc", &pkc_identity, sizeof(pkc_identity)) ==
+           sizeof(pkc_identity)) {
+        pkc_identity_ready = true;
+        return true;
+    }
+    std::uint8_t entropy[32]{};
+#if defined(ESP_PLATFORM)
+    // esp_random is the hardware RNG; it is only properly seeded once the RF
+    // subsystem is up, which it is by the time settings load.
+    for(std::size_t index = 0; index < sizeof(entropy); index += 4U) {
+        const std::uint32_t word = esp_random();
+        entropy[index] = static_cast<std::uint8_t>(word);
+        entropy[index + 1U] = static_cast<std::uint8_t>(word >> 8U);
+        entropy[index + 2U] = static_cast<std::uint8_t>(word >> 16U);
+        entropy[index + 3U] = static_cast<std::uint8_t>(word >> 24U);
+    }
+#else
+    return false;
+#endif
+    if(!::lilyshark::meshtasticPkcGenerateKeypair(entropy, pkc_identity)) return false;
+    if(profile_preferences.putBytes("pkc", &pkc_identity, sizeof(pkc_identity)) !=
+       sizeof(pkc_identity)) {
+        // An identity that cannot be stored must not be used: peers would
+        // cache a key this deck forgets at the next power cycle.
+        pkc_identity = ::lilyshark::MeshtasticPkcKeypair{};
+        return false;
+    }
+    pkc_identity_ready = true;
+    return true;
+}
+
+/// MeshCore's own rule, from LocalIdentity::validatePrivateKey: a public key
+/// whose first byte is 0x00 or 0xff is unusable, because that byte is the
+/// node's path hash on the wire and both values are reserved there.
+bool usable_meshcore_public_key(const std::uint8_t *key) noexcept
+{
+    return key[0] != 0x00U && key[0] != 0xffU;
+}
+
+/// Our MeshCore identity: loaded from NVS, or minted once from hardware
+/// randomness and kept forever after. Same contract as the Curve25519 identity
+/// above — an identity that cannot be stored must not be used, because peers
+/// file us under the key they first heard and a key this deck forgets at the
+/// next power cycle turns every reconnection into a new stranger.
+bool load_or_create_meshcore_identity() noexcept
+{
+    if(!ensure_preferences_ready()) return false;
+    if(profile_preferences.getBytesLength("mcid") == sizeof(meshcore_private_key) &&
+       profile_preferences.getBytes("mcid", meshcore_private_key,
+                                    sizeof(meshcore_private_key)) ==
+           sizeof(meshcore_private_key)) {
+        ::lilyshark::crypto::ed25519DerivePublicKey(meshcore_public_key, meshcore_private_key);
+        if(usable_meshcore_public_key(meshcore_public_key)) {
+            meshcore_identity_ready = true;
+            return true;
+        }
+        // A stored key that derives a reserved path hash was never usable on
+        // the air, so it is not an identity worth keeping. Fall through and
+        // mint a replacement rather than advertising something stock nodes
+        // refuse to file.
+    }
+#if defined(ESP_PLATFORM)
+    // esp_random is the hardware RNG, properly seeded once the RF subsystem is
+    // up, which it is by the time settings load. Retry rather than accept a
+    // reserved first byte; two values out of 256 are excluded, so this
+    // effectively never runs twice.
+    for(int attempt = 0; attempt < 8; ++attempt) {
+        std::uint8_t seed[::lilyshark::crypto::kEd25519SeedSize]{};
+        for(std::size_t index = 0; index < sizeof(seed); index += 4U) {
+            const std::uint32_t word = esp_random();
+            seed[index] = static_cast<std::uint8_t>(word);
+            seed[index + 1U] = static_cast<std::uint8_t>(word >> 8U);
+            seed[index + 2U] = static_cast<std::uint8_t>(word >> 16U);
+            seed[index + 3U] = static_cast<std::uint8_t>(word >> 24U);
+        }
+        ::lilyshark::crypto::ed25519CreateKeypair(meshcore_public_key, meshcore_private_key, seed);
+        if(usable_meshcore_public_key(meshcore_public_key)) break;
+    }
+    if(!usable_meshcore_public_key(meshcore_public_key)) {
+        std::memset(meshcore_public_key, 0, sizeof(meshcore_public_key));
+        std::memset(meshcore_private_key, 0, sizeof(meshcore_private_key));
+        return false;
+    }
+#else
+    return false;
+#endif
+    if(profile_preferences.putBytes("mcid", meshcore_private_key,
+                                    sizeof(meshcore_private_key)) !=
+       sizeof(meshcore_private_key)) {
+        std::memset(meshcore_public_key, 0, sizeof(meshcore_public_key));
+        std::memset(meshcore_private_key, 0, sizeof(meshcore_private_key));
+        return false;
+    }
+    meshcore_identity_ready = true;
+    return true;
+}
+
+/// Read the persisted advert-clock floor. A deck that has never advertised
+/// starts at the constant floor; anything shorter or longer than four bytes is
+/// treated as absent rather than guessed at.
+void load_meshcore_advert_clock() noexcept
+{
+    std::uint32_t stored = kMeshCoreAdvertEpochFloor;
+    std::uint8_t bytes[4]{};
+    if(ensure_preferences_ready() &&
+       profile_preferences.getBytesLength("mcclock") == sizeof(bytes) &&
+       profile_preferences.getBytes("mcclock", bytes, sizeof(bytes)) == sizeof(bytes)) {
+        const std::uint32_t value = static_cast<std::uint32_t>(bytes[0]) |
+                                    (static_cast<std::uint32_t>(bytes[1]) << 8U) |
+                                    (static_cast<std::uint32_t>(bytes[2]) << 16U) |
+                                    (static_cast<std::uint32_t>(bytes[3]) << 24U);
+        // A stored floor below the built-in one can only come from a much
+        // older record; taking the later of the two keeps the clock moving
+        // forward, which is the whole contract.
+        if(value > stored) stored = value;
+    }
+    meshcore_clock_floor = stored;
+    meshcore_clock_reserved_through = stored;
+    meshcore_last_advert_timestamp = stored;
+}
+
+bool store_meshcore_advert_clock(std::uint32_t reserved_through) noexcept
+{
+    if(!ensure_preferences_ready()) return false;
+    const std::uint8_t bytes[4] = {
+        static_cast<std::uint8_t>(reserved_through & 0xffU),
+        static_cast<std::uint8_t>((reserved_through >> 8U) & 0xffU),
+        static_cast<std::uint8_t>((reserved_through >> 16U) & 0xffU),
+        static_cast<std::uint8_t>((reserved_through >> 24U) & 0xffU),
+    };
+    return profile_preferences.putBytes("mcclock", bytes, sizeof(bytes)) == sizeof(bytes);
+}
+
+/// Claim the next advert timestamp, extending the persisted reservation when
+/// this one would reach it. Returns false when the reservation could not be
+/// written, and the advert must then not be sent: a timestamp we cannot
+/// promise to stay below after a reboot is a timestamp that can make every
+/// future advert from this key look like a replay.
+bool reserve_meshcore_advert_timestamp(std::uint32_t &timestamp) noexcept
+{
+    const std::uint32_t seconds_since_boot = static_cast<std::uint32_t>(millis() / 1000UL);
+    const std::uint32_t candidate = ::lilyshark::meshCoreNextAdvertTimestamp(
+        meshcore_clock_floor, seconds_since_boot, meshcore_last_advert_timestamp);
+    if(candidate >= meshcore_clock_reserved_through) {
+        const std::uint32_t reserved = candidate > 0xffffffffU - kMeshCoreClockReserveSeconds
+                                           ? 0xffffffffU
+                                           : candidate + kMeshCoreClockReserveSeconds;
+        if(!store_meshcore_advert_clock(reserved)) return false;
+        meshcore_clock_reserved_through = reserved;
+    }
+    meshcore_last_advert_timestamp = candidate;
+    timestamp = candidate;
+    return true;
+}
+
+bool write_app_settings() noexcept
+{
+    if(!ensure_preferences_ready()) return false;
+    std::uint8_t bytes[kAppSettingsV1Size]{};
+    return encodeAppSettingsV1(app_settings, bytes, sizeof(bytes)) &&
+           profile_preferences.putBytes("app", bytes, sizeof(bytes)) == sizeof(bytes);
+}
+
+bool load_app_settings() noexcept
+{
+    app_settings = defaultAppSettings();
+    if(!ensure_preferences_ready()) return false;
+    const std::size_t stored_size = profile_preferences.getBytesLength("app");
+    if(stored_size != kAppSettingsV1Size) return false;
+    std::uint8_t bytes[kAppSettingsV1Size]{};
+    if(profile_preferences.getBytes("app", bytes, sizeof(bytes)) != sizeof(bytes)) return false;
+    AppSettings candidate{};
+    if(decodeAppSettings(bytes, sizeof(bytes), candidate) != AppSettingsDecodeResult::LoadedV1) {
+        Serial.println("Lilyshark app settings invalid; first-run setup required");
+        return false;
+    }
+    app_settings = candidate;
+    return true;
+}
+
+// ── Peer keys across a reboot ───────────────────────────────────────────────
+// Trust on first use is only as long as the memory of the first use. Without
+// this, switching the deck off and on would be all an impostor needed.
+
+std::uint32_t identity_pins_saved_revision = 0U;
+std::uint32_t identity_pins_next_save_ms = 0U;
+/// Anybody can announce a key, so anybody can change what is worth saving.
+/// This is what stands between them and the flash.
+constexpr std::uint32_t kIdentityPinSaveMs = 600000U;
+
+bool write_identity_pins() noexcept
+{
+    const IdentityWatch *watch = identity_watch();
+    if(watch == nullptr || !ensure_preferences_ready()) return false;
+    static std::uint8_t bytes[kIdentityPinRecordSize]{};
+    if(!watch->encodePins(bytes, sizeof(bytes))) return false;
+    if(profile_preferences.putBytes("pins", bytes, sizeof(bytes)) != sizeof(bytes)) return false;
+    identity_pins_saved_revision = watch->pinRevision();
+    return true;
+}
+
+bool load_identity_pins() noexcept
+{
+    IdentityWatch *watch = identity_watch();
+    if(watch == nullptr || !ensure_preferences_ready()) return false;
+    if(profile_preferences.getBytesLength("pins") != kIdentityPinRecordSize) return false;
+    static std::uint8_t bytes[kIdentityPinRecordSize]{};
+    if(profile_preferences.getBytes("pins", bytes, sizeof(bytes)) != sizeof(bytes) ||
+       !watch->decodePins(bytes, sizeof(bytes))) {
+        return false;
+    }
+    identity_pins_saved_revision = watch->pinRevision();
+    return true;
+}
+
+void service_identity_pins(std::uint32_t now_ms) noexcept
+{
+    const IdentityWatch *watch = identity_watch();
+    if(watch == nullptr || watch->pinRevision() == identity_pins_saved_revision ||
+       static_cast<std::int32_t>(now_ms - identity_pins_next_save_ms) < 0) {
+        return;
+    }
+    identity_pins_next_save_ms = now_ms + kIdentityPinSaveMs;
+    (void)write_identity_pins();
+}
+
+/// Forget everybody, here and in flash. Part of handing the deck on.
+void reset_identity_watch() noexcept
+{
+    if(identity_watch() == nullptr) return;
+    identity_watch()->clear();
+    identity_detail_open = false;
+    identity_accept_armed = false;
+    if(!write_identity_pins()) {
+        record_runtime_event(RuntimeEventSeverity::Error, RuntimeEventType::Security,
+                             "Peer keys cleared but not erased from flash");
+    }
+}
+
+bool write_chat_log() noexcept
+{
+    if(!ensure_preferences_ready()) return false;
+    // Static rather than automatic: two and a half kilobytes is more stack
+    // than the loop task has to spare.
+    static std::uint8_t bytes[kChatArchiveSize]{};
+    if(encode_chat_archive(bytes, sizeof(bytes)) != sizeof(bytes)) return false;
+    return profile_preferences.putBytes("chat", bytes, sizeof(bytes)) == sizeof(bytes);
+}
+
+bool load_chat_log() noexcept
+{
+    if(!ensure_preferences_ready()) return false;
+    if(profile_preferences.getBytesLength("chat") != kChatArchiveSize) return false;
+    static std::uint8_t bytes[kChatArchiveSize]{};
+    if(profile_preferences.getBytes("chat", bytes, sizeof(bytes)) != sizeof(bytes)) return false;
+    if(!decode_chat_archive(bytes, sizeof(bytes))) return false;
+    // The thread list is rebuilt from the lines rather than stored twice, so
+    // there is no second copy to fall out of step with them.
+    for(std::size_t index = 0; index < chat_log_count; ++index) {
+        const ChatLine &line = chat_log[(chat_log_start + index) % kChatLogCapacity];
+        if(!line.mine && line.peer != 0U && line.peer != 0xffffffffU) {
+            chat_remember_peer(line.peer, line.from);
+        }
+    }
+    chat_log_dirty = false;
+    return true;
+}
+
+bool write_saved_profile(const RadioProfile &profile) noexcept
+{
+    if(!ensure_preferences_ready()) return false;
+    std::uint8_t bytes[kSavedProfileV2Size]{};
+    return encodeSavedProfileV2(profile, bytes, sizeof(bytes)) &&
+           profile_preferences.putBytes("profile", bytes, sizeof(bytes)) == sizeof(bytes);
+}
+
+bool load_saved_profile(RadioProfile &profile) noexcept
+{
+    if(!ensure_preferences_ready()) return false;
+
+    const std::size_t stored_size = profile_preferences.getBytesLength("profile");
+    if(stored_size != kSavedProfileV1Size && stored_size != kSavedProfileV2Size) {
+        return false;
+    }
+
+    std::uint8_t bytes[kSavedProfileV2Size]{};
+    if(profile_preferences.getBytes("profile", bytes, stored_size) != stored_size) return false;
+    RadioProfile candidate{};
+    const SavedProfileDecodeResult result = decodeSavedProfile(bytes, stored_size, candidate);
+    if(result == SavedProfileDecodeResult::Invalid) return false;
+    if(result == SavedProfileDecodeResult::MigratedV1 && !write_saved_profile(candidate)) {
+        Serial.println("Lilyshark saved profile loaded but v2 migration was not saved");
+    }
+
+    for(std::size_t index = 0; index < builtinProfileCount(); ++index) {
+        if(builtinProfiles()[index].id == candidate.id) {
+            active_profile_index = index;
+            break;
+        }
+    }
+    profile = candidate;
+    return true;
+}
+
+bool save_active_profile() noexcept
+{
+    return write_saved_profile(radio_service.activeProfile());
+}
+
+bool apply_builtin_profile(std::size_t candidate_index) noexcept
+{
+    const std::size_t count = builtinProfileCount();
+    if(count == 0U) return false;
+    candidate_index %= count;
+    const RadioProfile &next = builtinProfiles()[candidate_index];
+    if(app_settings.simulate_mode) {
+        std::snprintf(shell_notice, sizeof(shell_notice), "TURN OFF SIM / PROFILE UNCHANGED");
+        record_runtime_event(RuntimeEventSeverity::Warning, RuntimeEventType::Profile,
+                             "Radio profile changes require Simulate mode off");
+        return false;
+    }
+    const bool ready = radio_service.setProfile(next);
+    if(ready) {
+        active_profile_index = candidate_index;
+        const bool saved = save_active_profile();
+        if(!saved) {
+            std::snprintf(shell_notice, sizeof(shell_notice), "PROFILE ACTIVE / SAVE FAILED");
+            Serial.println("Lilyshark profile settings were not saved");
+        } else {
+            std::snprintf(shell_notice, sizeof(shell_notice), "LISTENING / %s", next.name);
+        }
+        char message[80]{};
+        if(saved) {
+            std::snprintf(message, sizeof(message), "%s active at %.3f MHz", next.name,
+                          static_cast<double>(next.center_frequency_hz) / 1000000.0);
+        } else {
+            std::snprintf(message, sizeof(message), "%s active, but preset was not saved",
+                          next.name);
+        }
+        record_runtime_event(saved ? RuntimeEventSeverity::Success
+                                   : RuntimeEventSeverity::Error,
+                             RuntimeEventType::Profile, message);
+    } else {
+        std::snprintf(shell_notice, sizeof(shell_notice), "PROFILE FAILED / ERROR %d",
+                      radio_service.status().last_profile_error);
+        char message[80]{};
+        std::snprintf(message, sizeof(message), "%s failed with radio error %d", next.name,
+                      radio_service.status().last_profile_error);
+        record_runtime_event(RuntimeEventSeverity::Error, RuntimeEventType::Profile, message);
+    }
+    update_live_radio_label();
+    Serial.printf("Lilyshark profile: %s (%s, error %d)\n", next.name,
+                  ready ? "listening" : "failed",
+                  ready ? radio_service.status().last_error
+                        : radio_service.status().last_profile_error);
+    return ready;
+}
+
+void cycle_active_profile() noexcept
+{
+    const std::size_t count = builtinProfileCount();
+    if(count == 0) return;
+    const std::size_t candidate_index = (active_profile_index + 1) % count;
+    apply_builtin_profile(candidate_index);
+    build_current_screen();
+}
+
+void apply_tuned_profile(const RadioProfile &candidate, const char *action) noexcept
+{
+    if(app_settings.simulate_mode) {
+        Serial.printf("Lilyshark profile tune blocked in Simulate mode: %s\n", action);
+        record_runtime_event(RuntimeEventSeverity::Warning, RuntimeEventType::Profile,
+                             "Radio tuning requires Simulate mode off");
+        return;
+    }
+    const RadioProfile &current = radio_service.activeProfile();
+    if(candidate.center_frequency_hz == current.center_frequency_hz &&
+       candidate.bandwidth_hz == current.bandwidth_hz &&
+       candidate.spreading_factor == current.spreading_factor &&
+       candidate.coding_rate_denominator == current.coding_rate_denominator &&
+       candidate.preamble_symbols == current.preamble_symbols &&
+       candidate.frequency_tuning_policy == current.frequency_tuning_policy &&
+       candidate.frequency_slot == current.frequency_slot) {
+        Serial.printf("Lilyshark profile tune ignored: %s\n", action);
+        return;
+    }
+    if(!isSupportedTunedProfile(candidate)) {
+        Serial.printf("Lilyshark profile tune rejected: %s would leave supported limits\n", action);
+        return;
+    }
+
+    const bool ready = radio_service.setProfile(candidate);
+    const bool saved = ready && save_active_profile();
+    if(ready && !saved) {
+        Serial.println("Lilyshark profile settings were not saved");
+    }
+    char event_message[80]{};
+    const char *result = !ready ? "Tune failed" :
+                         (saved ? "Tune applied" : "Tune active / save failed");
+    std::snprintf(event_message, sizeof(event_message), "%s: %.3f MHz BW %.1f SF%u CR4/%u",
+                  result, static_cast<double>(candidate.center_frequency_hz) / 1000000.0,
+                  static_cast<double>(candidate.bandwidth_hz) / 1000.0,
+                  candidate.spreading_factor, candidate.coding_rate_denominator);
+    record_runtime_event(!ready ? RuntimeEventSeverity::Error :
+                         (saved ? RuntimeEventSeverity::Success : RuntimeEventSeverity::Warning),
+                         RuntimeEventType::Profile, event_message);
+    update_live_radio_label();
+    Serial.printf("Lilyshark profile %s: %.3f MHz, BW %.1f kHz, SF%u, CR 4/%u (%s, error %d)\n",
+                  action,
+                  static_cast<double>(candidate.center_frequency_hz) / 1000000.0,
+                  static_cast<double>(candidate.bandwidth_hz) / 1000.0,
+                  candidate.spreading_factor, candidate.coding_rate_denominator,
+                  ready ? "listening" : "failed",
+                  ready ? radio_service.status().last_error
+                        : radio_service.status().last_profile_error);
+    build_current_screen();
+}
+
+#endif
+
+constexpr std::array<Screen, 9> primary_screens = {{
+    Screen::traffic,
+    Screen::spectrum,
+    Screen::nodes,
+    Screen::map,
+    Screen::survey,
+    Screen::utilization,
+    Screen::events,
+    Screen::protocols,
+    Screen::timeline,
+}};
+
+void remember_primary_screen(Screen screen) noexcept
+{
+    for(std::size_t index = 0; index < primary_screens.size(); ++index) {
+        if(primary_screens[index] != screen) continue;
+        app_settings.last_primary_diagnostic_index = static_cast<std::uint8_t>(index);
+#if defined(LILYSHARK_DEVICE)
+        if(app_settings.resume_last_view && !write_app_settings()) {
+            record_runtime_event(RuntimeEventSeverity::Error, RuntimeEventType::System,
+                                 "Last-view preference could not be saved");
+        }
+#endif
+        return;
+    }
+}
+
+Screen primary_context(Screen screen) noexcept
+{
+    if(screen == Screen::traffic_filter) return Screen::traffic;
+    if(screen == Screen::packet_detail) return Screen::traffic;
+    if(screen == Screen::node_detail) return Screen::nodes;
+    if(screen == Screen::protocol_detail) return Screen::protocols;
+    return screen;
+}
+
+void move_primary_screen(int direction) noexcept
+{
+    const Screen context = primary_context(current_screen);
+    std::size_t current_index = 0;
+    for(std::size_t index = 0; index < primary_screens.size(); ++index) {
+        if(primary_screens[index] == context) {
+            current_index = index;
+            break;
+        }
+    }
+    if((direction < 0 && context == primary_screens.front()) ||
+       (direction > 0 && context == primary_screens.back())) {
+        (void)app_shell.open(ShellRoute::Home);
+        build_current_screen();
+        return;
+    }
+    if(direction > 0) {
+        current_index = (current_index + 1) % primary_screens.size();
+    } else {
+        current_index = current_index == 0 ? primary_screens.size() - 1 : current_index - 1;
+    }
+    current_screen = primary_screens[current_index];
+    if(current_screen == Screen::events) {
+        events_scroll_offset = 0U;
+        event_detail_open = false;
+    }
+    remember_primary_screen(current_screen);
+    build_current_screen();
+#if defined(LILYSHARK_DEVICE)
+    Serial.printf("Lilyshark view: %s\n", screen_names[static_cast<std::size_t>(current_screen)]);
+#else
+    std::fprintf(stderr, "Lilyshark view: %s\n",
+                 screen_names[static_cast<std::size_t>(current_screen)]);
+#endif
+}
+
+bool apply_shell_profile(std::size_t profile_index) noexcept
+{
+    const std::size_t count = builtinProfileCount();
+    if(count == 0U) return false;
+    profile_index %= count;
+#if defined(LILYSHARK_DEVICE)
+    return apply_builtin_profile(profile_index);
+#else
+    simulator_active_profile_index = profile_index;
+    simulator_live_telemetry.setActiveRfProfile(
+        simulator_rf_profile_for_profile(builtinProfiles()[profile_index]));
+    std::snprintf(shell_notice, sizeof(shell_notice), "LISTENING / %s",
+                  builtinProfiles()[profile_index].name);
+    return true;
+#endif
+}
+
+void open_field_tab(FieldTab tab) noexcept
+{
+    field_tab = tab;
+    chat_open = tab == FieldTab::Chat;
+    switch (tab) {
+    case FieldTab::Lily:
+        (void)app_shell.open(ShellRoute::Home);
+        break;
+    case FieldTab::Nodes:
+        current_screen = Screen::nodes;
+        app_shell.closeToAnalyzer();
+        break;
+    case FieldTab::Map:
+        current_screen = Screen::map;
+        app_shell.closeToAnalyzer();
+        break;
+    case FieldTab::Chat:
+        app_shell.closeToAnalyzer();
+        break;
+    case FieldTab::Radio:
+        current_screen = Screen::traffic;
+        app_shell.closeToAnalyzer();
+        remember_primary_screen(current_screen);
+        break;
+    case FieldTab::Count:
+        break;
+    }
+    build_current_screen();
+}
+
+bool field_nav_tap(std::uint16_t x, std::uint16_t y) noexcept
+{
+    if (y < static_cast<std::uint16_t>(theme::nav_top)) return false;
+    const std::size_t index = static_cast<std::size_t>(x / theme::tab_width);
+    if (index >= static_cast<std::size_t>(FieldTab::Count)) return false;
+    open_field_tab(static_cast<FieldTab>(index));
+    return true;
+}
+
+void open_home_item(HomeItem item) noexcept
+{
+    switch(item) {
+        case HomeItem::Traffic:
+            current_screen = Screen::traffic;
+            field_tab = FieldTab::Radio;
+            app_shell.closeToAnalyzer();
+            break;
+        case HomeItem::Spectrum: current_screen = Screen::spectrum; app_shell.closeToAnalyzer(); break;
+        case HomeItem::Nodes:
+            current_screen = Screen::nodes;
+            field_tab = FieldTab::Nodes;
+            app_shell.closeToAnalyzer();
+            break;
+        case HomeItem::Map:
+            current_screen = Screen::map;
+            field_tab = FieldTab::Map;
+            app_shell.closeToAnalyzer();
+            break;
+        case HomeItem::Survey: current_screen = Screen::survey; app_shell.closeToAnalyzer(); break;
+        case HomeItem::Utilization: current_screen = Screen::utilization; app_shell.closeToAnalyzer(); break;
+        case HomeItem::Events:
+            current_screen = Screen::events;
+            events_scroll_offset = 0U;
+            event_detail_open = false;
+            app_shell.closeToAnalyzer();
+            break;
+        case HomeItem::Settings: (void)app_shell.open(ShellRoute::Settings); break;
+        case HomeItem::Protocols:
+            current_screen = Screen::protocols;
+            app_shell.closeToAnalyzer();
+            break;
+        case HomeItem::Timeline:
+            current_screen = Screen::timeline;
+            app_shell.closeToAnalyzer();
+            break;
+        case HomeItem::Count: break;
+    }
+    if(app_shell.route() == ShellRoute::Analyzer) remember_primary_screen(current_screen);
+    build_current_screen();
+}
+
+void finish_first_run() noexcept
+{
+    app_settings.onboarding_version = kAppSettingsOnboardingVersion;
+    app_settings.onboarding_complete = true;
+#if defined(LILYSHARK_DEVICE)
+    if(!write_app_settings()) {
+        Serial.println("Lilyshark onboarding state was not saved");
+        record_runtime_event(RuntimeEventSeverity::Error, RuntimeEventType::System,
+                             "First-run settings could not be saved");
+        onboarding_complete = false;
+        onboarding_save_failed = true;
+        build_current_screen();
+        return;
+    }
+#endif
+    onboarding_complete = true;
+    onboarding_save_failed = false;
+#if defined(LILYSHARK_DEVICE)
+    announce_local_mesh_identity();
+#endif
+    (void)app_shell.advanceOnboarding();
+    build_current_screen();
+}
+
+bool handle_shell_navigation_key(std::uint32_t key)
+{
+    const ShellRoute route = app_shell.route();
+    if(route == ShellRoute::Analyzer) return false;
+
+    if(key == LV_KEY_ESC || key == 0x08U) {
+        if(isOnboardingRoute(route)) {
+            if(app_shell.retreatOnboarding()) build_current_screen();
+            return true;
+        }
+        if(route == ShellRoute::SpectrumConfirmation) spectrum_confirmation_selection = 0U;
+        if(route == ShellRoute::ResetConfirmation) {
+            reset_confirmation_yes = false;
+            reset_save_failed = false;
+        }
+        if(route == ShellRoute::DisplayInput) display_settings_save_failed = false;
+        if(route == ShellRoute::Storage) capture_settings_save_failed = false;
+        if(app_shell.goBack()) {
+            build_current_screen();
+        } else if(route != ShellRoute::Splash) {
+            app_shell.closeToAnalyzer();
+            build_current_screen();
+        }
+        return true;
+    }
+
+    if(key == LV_KEY_ENTER || key == '\r') {
+        switch(route) {
+            case ShellRoute::Splash:
+                if(startup_services_complete) {
+                    app_shell.finishSplash(onboarding_complete);
+                    build_current_screen();
+                }
+                break;
+            case ShellRoute::OnboardingWelcome:
+                (void)app_shell.advanceOnboarding();
+                build_current_screen();
+                break;
+            case ShellRoute::OnboardingCapabilities:
+                (void)app_shell.advanceOnboarding();
+                build_current_screen();
+                break;
+            case ShellRoute::OnboardingNetwork:
+                onboarding_profile_selection = 0;
+                shell_notice[0] = '\0';
+                (void)app_shell.advanceOnboarding();
+                build_current_screen();
+                break;
+            case ShellRoute::OnboardingProfile: {
+                const std::size_t profile_index =
+                    onboarding_profile_index(onboarding_profile_selection);
+                if(apply_shell_profile(profile_index) &&
+                   std::strstr(shell_notice, "FAILED") == nullptr) {
+                    onboarding_save_failed = false;
+                    (void)app_shell.advanceOnboarding();
+                }
+                build_current_screen();
+                break;
+            }
+            case ShellRoute::OnboardingControls:
+                (void)app_shell.advanceOnboarding();
+                build_current_screen();
+                break;
+            case ShellRoute::OnboardingReadiness:
+                finish_first_run();
+                break;
+            case ShellRoute::Home:
+                (void)app_shell.open(ShellRoute::Settings);
+                build_current_screen();
+                break;
+            case ShellRoute::RadioProfiles:
+                apply_shell_profile(app_shell.profileSelection());
+                build_current_screen();
+                break;
+            case ShellRoute::Settings:
+            {
+                const ShellRoute destination = routeForSettingsItem(app_shell.settingsSelection());
+                if(destination == ShellRoute::RadioProfiles) {
+#if defined(LILYSHARK_DEVICE)
+                    app_shell.setProfileSelection(active_profile_index, builtinProfileCount());
+#else
+                    app_shell.setProfileSelection(simulator_active_profile_index,
+                                                  builtinProfileCount());
+#endif
+                    shell_notice[0] = '\0';
+                } else if(destination == ShellRoute::ResetConfirmation) {
+                    reset_confirmation_yes = false;
+                    reset_save_failed = false;
+                } else if(destination == ShellRoute::DisplayInput) {
+                    display_settings_save_failed = false;
+                } else if(destination == ShellRoute::Storage) {
+                    capture_settings_save_failed = false;
+                }
+                (void)app_shell.open(destination);
+                build_current_screen();
+                break;
+            }
+            case ShellRoute::DeviceStatus:
+#if defined(LILYSHARK_DEVICE)
+                if(!app_settings.simulate_mode && !radio_service.status().receiving) {
+                    radio_service.setProfile(radio_service.activeProfile());
+                    update_live_radio_label();
+                }
+#endif
+                build_current_screen();
+                break;
+            case ShellRoute::SpectrumConfirmation: {
+                if(spectrum_confirmation_selection == 0U) {
+                    (void)app_shell.goBack();
+                    build_current_screen();
+                    break;
+                }
+                spectrum_scan_mode = spectrum_confirmation_selection == 1U
+                    ? SpectrumScanMode::FastNarrow : SpectrumScanMode::DeepBand;
+                app_settings.spectrum_warning_acknowledged = true;
+#if defined(LILYSHARK_DEVICE)
+                if(!write_app_settings()) {
+                    app_settings.spectrum_warning_acknowledged = false;
+                    record_runtime_event(RuntimeEventSeverity::Warning, RuntimeEventType::System,
+                                         "Spectrum notice acknowledgement was not saved");
+                }
+#endif
+                (void)app_shell.goBack();
+                spectrum_confirmation_selection = spectrum_scan_mode == SpectrumScanMode::FastNarrow
+                    ? 1U : 2U;
+#if defined(LILYSHARK_DEVICE)
+                if(app_settings.simulate_mode) {
+                    record_runtime_event(RuntimeEventSeverity::Warning,
+                                         RuntimeEventType::Spectrum,
+                                         "Spectrum requires live RF; turn off Simulate mode");
+                } else if(survey_running) {
+                    record_runtime_event(RuntimeEventSeverity::Warning,
+                                         RuntimeEventType::Spectrum,
+                                         "Spectrum scan blocked while survey is running");
+                } else if(spectrum_buffer != nullptr) {
+                    const SpectrumSweepRequest request =
+                        spectrum_request_for_profile(radio_service.activeProfile(),
+                                                     spectrum_scan_mode);
+                    if(radio_service.startSpectrumSweep(request)) {
+                        record_runtime_event(RuntimeEventSeverity::Info,
+                                             RuntimeEventType::Spectrum,
+                                             "Spectrum scan started; packet receive paused");
+                    } else {
+                        record_runtime_event(RuntimeEventSeverity::Error,
+                                             RuntimeEventType::Spectrum,
+                                             "Spectrum scan could not start");
+                    }
+                }
+#else
+                if(!simulator_survey_running && !simulator_live_telemetry.survey().running) {
+                    simulator_spectrum_scanning = true;
+                    simulator_spectrum_started_ms = simulator_live_telemetry.elapsedMilliseconds();
+                    simulator_spectrum_partial_points = 0U;
+                    simulator_spectrum_cancelled = false;
+                    simulator_live_telemetry.setCapturePaused(true);
+                }
+#endif
+                build_current_screen();
+                break;
+            }
+            case ShellRoute::ResetConfirmation:
+                if(reset_confirmation_yes) {
+                    const AppSettings previous = app_settings;
+                    app_settings = defaultAppSettings();
+#if defined(LILYSHARK_DEVICE)
+                    if(!write_app_settings()) {
+                        app_settings = previous;
+                        reset_save_failed = true;
+                        record_runtime_event(RuntimeEventSeverity::Error, RuntimeEventType::System,
+                                             "Setup reset was not saved; settings unchanged");
+                        build_current_screen();
+                        break;
+                    }
+#endif
+                    onboarding_complete = false;
+                    onboarding_save_failed = false;
+                    reset_save_failed = false;
+                    // A deck being handed back or reset is a deck that must
+                    // stop holding somebody else's channel secrets.
+                    reset_channel_keys();
+#if defined(LILYSHARK_DEVICE)
+                    reset_identity_watch();
+                    set_backlight(app_settings.display_brightness);
+                    keyboard_ready = set_keyboard_brightness(app_settings.keyboard_brightness);
+                    hardware_status.begin(app_settings.gps_enabled);
+                    if(previous.simulate_mode) {
+                        apply_simulate_mode_runtime(false);
+                    } else if(!capture_session_active()) {
+                        (void)start_capture_session();
+                    }
+                    record_runtime_event(RuntimeEventSeverity::Info, RuntimeEventType::System,
+                                         "First-run setup preferences reset");
+#endif
+                    reset_confirmation_yes = false;
+                    app_shell.beginOnboarding();
+                } else {
+                    (void)app_shell.goBack();
+                }
+                build_current_screen();
+                break;
+            case ShellRoute::Storage:
+#if defined(LILYSHARK_DEVICE)
+            {
+                if(app_settings.simulate_mode && app_settings.capture_enabled &&
+                   !native_capture_recording) {
+                    stop_capture_session();
+                    const bool restarted = start_capture_session();
+                    capture_settings_save_failed = false;
+                    record_runtime_event(restarted && native_capture_recording
+                                             ? RuntimeEventSeverity::Success
+                                             : RuntimeEventSeverity::Error,
+                                         RuntimeEventType::Capture,
+                                         restarted && native_capture_recording
+                                             ? "Synthetic LSCAP capture restarted"
+                                             : "Synthetic LSCAP capture could not restart");
+                    build_current_screen();
+                    break;
+                }
+                const AppSettings previous = app_settings;
+                const bool was_active = app_settings.simulate_mode
+                    ? native_capture_recording : capture_session_active();
+                if(was_active) {
+                    stop_capture_session();
+                    app_settings.capture_enabled = false;
+                } else {
+                    app_settings.capture_enabled = true;
+                    (void)start_capture_session();
+                }
+                if(!write_app_settings()) {
+                    app_settings = previous;
+                    bool runtime_restored = true;
+                    if(previous.capture_enabled && !capture_session_active()) {
+                        runtime_restored = start_capture_session();
+                    } else if(!previous.capture_enabled && capture_session_active()) {
+                        stop_capture_session();
+                    }
+                    capture_settings_save_failed = true;
+                    record_runtime_event(RuntimeEventSeverity::Error, RuntimeEventType::System,
+                                         runtime_restored
+                                             ? "Capture setting was not saved; prior state restored"
+                                             : "Capture setting save and session restart both failed");
+                } else {
+                    capture_settings_save_failed = false;
+                    if(was_active) {
+                        record_runtime_event(RuntimeEventSeverity::Warning,
+                                             RuntimeEventType::Capture,
+                                             "Capture stopped by operator");
+                    }
+                }
+            }
+#else
+                app_settings.capture_enabled = !app_settings.capture_enabled;
+                capture_settings_save_failed = false;
+#endif
+                build_current_screen();
+                break;
+            case ShellRoute::DisplayInput:
+            case ShellRoute::Help:
+            case ShellRoute::About:
+            case ShellRoute::Analyzer:
+            case ShellRoute::Count:
+                break;
+        }
+        return true;
+    }
+
+    if(key == LV_KEY_DOWN || key == LV_KEY_UP) {
+        const bool next = key == LV_KEY_DOWN;
+        switch(route) {
+            case ShellRoute::OnboardingNetwork:
+                onboarding_network_selection = next
+                    ? (onboarding_network_selection + 1U) % 4U
+                    : (onboarding_network_selection == 0U ? 3U : onboarding_network_selection - 1U);
+                break;
+            case ShellRoute::OnboardingProfile: {
+                const std::size_t count = onboarding_profile_count();
+                onboarding_profile_selection = next
+                    ? (onboarding_profile_selection + 1U) % count
+                    : (onboarding_profile_selection == 0U ? count - 1U
+                                                          : onboarding_profile_selection - 1U);
+                shell_notice[0] = '\0';
+                break;
+            }
+            case ShellRoute::Home:
+                break;
+            case ShellRoute::RadioProfiles:
+                app_shell.moveProfileSelection(next ? SelectionMove::Next : SelectionMove::Previous,
+                                               builtinProfileCount());
+                shell_notice[0] = '\0';
+                break;
+            case ShellRoute::Settings:
+                app_shell.moveSettingsSelection(next ? SelectionMove::Next : SelectionMove::Previous);
+                break;
+            case ShellRoute::DisplayInput:
+                display_input_selection = next
+                    ? (display_input_selection + 1U) % kDisplayInputRows
+                    : (display_input_selection + (kDisplayInputRows - 1U)) % kDisplayInputRows;
+                break;
+            case ShellRoute::SpectrumConfirmation:
+                spectrum_confirmation_selection = next
+                    ? (spectrum_confirmation_selection + 1U) % 3U
+                    : (spectrum_confirmation_selection + 2U) % 3U;
+                break;
+            case ShellRoute::ResetConfirmation:
+                reset_confirmation_yes = !reset_confirmation_yes;
+                break;
+            default:
+                return true;
+        }
+        build_current_screen();
+        return true;
+    }
+
+    if(key == LV_KEY_RIGHT || key == LV_KEY_NEXT || key == LV_KEY_LEFT || key == LV_KEY_PREV) {
+        const bool next = key == LV_KEY_RIGHT || key == LV_KEY_NEXT;
+        if(route == ShellRoute::Home) {
+            const int step = next ? 1 : -1;
+            const int raw = static_cast<int>(field_tab) + step;
+            const int wrapped = (raw + static_cast<int>(FieldTab::Count)) %
+                                static_cast<int>(FieldTab::Count);
+            open_field_tab(static_cast<FieldTab>(wrapped));
+            return true;
+        } else if(route == ShellRoute::Settings) {
+            // Right is the way onto the channel key page the CHANNEL KEYS chip
+            // names; left is how the trackball comes back off it.
+            if(next) open_channel_keys();
+            return true;
+        } else if(route == ShellRoute::OnboardingProfile) {
+            const std::size_t count = onboarding_profile_count();
+            onboarding_profile_selection = next
+                ? (onboarding_profile_selection + 1U) % count
+                : (onboarding_profile_selection == 0U ? count - 1U
+                                                      : onboarding_profile_selection - 1U);
+            shell_notice[0] = '\0';
+        } else if(route == ShellRoute::DisplayInput) {
+            if(display_input_selection >= 5U) {
+                return true;
+            }
+#if defined(LILYSHARK_DEVICE)
+            const AppSettings previous = app_settings;
+#endif
+            const int direction = next ? 1 : -1;
+            if(display_input_selection == 0U) {
+                int value = static_cast<int>(app_settings.display_brightness) + direction;
+                if(value < 1) value = 16;
+                if(value > 16) value = 1;
+                app_settings.display_brightness = static_cast<std::uint8_t>(value);
+#if defined(LILYSHARK_DEVICE)
+                set_backlight(app_settings.display_brightness);
+#endif
+            } else if(display_input_selection == 1U) {
+                int value = static_cast<int>(app_settings.keyboard_brightness) + direction * 16;
+                if(value < 0) value = 255;
+                if(value > 255) value = 0;
+                app_settings.keyboard_brightness = static_cast<std::uint8_t>(value);
+#if defined(LILYSHARK_DEVICE)
+                keyboard_ready = set_keyboard_brightness(app_settings.keyboard_brightness);
+#endif
+            } else if(display_input_selection == 2U) {
+                app_settings.gps_enabled = !app_settings.gps_enabled;
+#if defined(LILYSHARK_DEVICE)
+                hardware_status.begin(app_settings.gps_enabled);
+                update_live_hardware_labels();
+#endif
+            } else if(display_input_selection == 3U) {
+                app_settings.resume_last_view = !app_settings.resume_last_view;
+            } else {
+                app_settings.simulate_mode = !app_settings.simulate_mode;
+            }
+#if defined(LILYSHARK_DEVICE)
+            if(!write_app_settings()) {
+                app_settings = previous;
+                if(display_input_selection == 0U) {
+                    set_backlight(app_settings.display_brightness);
+                } else if(display_input_selection == 1U) {
+                    keyboard_ready = set_keyboard_brightness(app_settings.keyboard_brightness);
+                } else if(display_input_selection == 2U) {
+                    hardware_status.begin(app_settings.gps_enabled);
+                    update_live_hardware_labels();
+                }
+                display_settings_save_failed = true;
+                record_runtime_event(RuntimeEventSeverity::Error, RuntimeEventType::System,
+                                     "Display or input setting was not saved; value restored");
+            } else {
+                display_settings_save_failed = false;
+                if(display_input_selection == 2U) {
+                    record_runtime_event(RuntimeEventSeverity::Info, RuntimeEventType::Hardware,
+                                         app_settings.gps_enabled ? "Optional GPS polling enabled"
+                                                                  : "Optional GPS polling disabled");
+                } else if(display_input_selection == 3U) {
+                    record_runtime_event(RuntimeEventSeverity::Info, RuntimeEventType::System,
+                                         app_settings.resume_last_view
+                                             ? "Startup will resume the last live view"
+                                             : "Startup will open Home");
+                } else if(display_input_selection == 4U) {
+                    apply_simulate_mode_runtime(app_settings.simulate_mode);
+                    record_runtime_event(RuntimeEventSeverity::Warning, RuntimeEventType::System,
+                                         app_settings.simulate_mode
+                                             ? "Simulate mode ON - live RF ignored; frames are synthetic"
+                                             : "Simulate mode off - showing radio traffic only");
+                }
+            }
+#else
+            display_settings_save_failed = false;
+#endif
+        } else if(route == ShellRoute::Help && next) {
+            (void)app_shell.open(ShellRoute::About);
+        } else if(route == ShellRoute::About && !next) {
+            (void)app_shell.goBack();
+        } else {
+            return true;
+        }
+        build_current_screen();
+        return true;
+    }
+
+    return true;
+}
+
+void handle_navigation_key(uint32_t key);
+
+void handle_touch_tap(std::uint16_t x, std::uint16_t y)
+{
+    const ShellRoute route = app_shell.route();
+    if(y < theme::status_height && route != ShellRoute::Splash &&
+       !isOnboardingRoute(route)) {
+        handle_navigation_key('M');
+        return;
+    }
+    if (field_chrome_active() && field_nav_tap(x, y)) return;
+
+    if(route != ShellRoute::Analyzer && route != ShellRoute::Home &&
+       route != ShellRoute::Splash && y >= 204U && y < 240U) {
+        if(x < 72U) {
+            if(route == ShellRoute::OnboardingWelcome) {
+                handle_navigation_key('?');
+            } else {
+                handle_navigation_key(LV_KEY_ESC);
+            }
+        } else if(route == ShellRoute::Storage) {
+#if defined(LILYSHARK_DEVICE)
+            handle_navigation_key('S');
+#endif
+        } else if(route == ShellRoute::Help) {
+            handle_navigation_key(LV_KEY_RIGHT);
+        } else if(route == ShellRoute::About) {
+            handle_navigation_key(LV_KEY_LEFT);
+        } else if(route == ShellRoute::Settings) {
+            // Only the CHANNEL KEYS chip does anything down here. The rest of
+            // the strip stays inert rather than being an invisible ENTER.
+            if(!channel_keys_open && x >= static_cast<std::uint16_t>(kChannelKeyChipX)) {
+                open_channel_keys();
+            }
+        } else if(route != ShellRoute::DisplayInput) {
+            handle_navigation_key(LV_KEY_ENTER);
+        }
+        return;
+    }
+
+    if(route == ShellRoute::Splash) {
+        handle_navigation_key(LV_KEY_ENTER);
+        return;
+    }
+    if(chat_open) {
+        if (field_nav_tap(x, y)) return;
+        if (y >= static_cast<std::uint16_t>(kChatTabY) &&
+            y < static_cast<std::uint16_t>(kChatRuleY)) {
+            const std::size_t tab0 = chat_tab_first();
+            const std::size_t shown = chat_tab_shown();
+            const lv_coord_t tab_w = static_cast<lv_coord_t>(320 / shown);
+            const std::size_t index = static_cast<std::size_t>(x / tab_w);
+            const std::size_t peer = tab0 + index;
+            if (index < shown && peer < chat_peer_count) {
+                chat_peer_index = peer;
+                chat_scroll_offset = 0;
+                build_current_screen();
+            }
+            return;
+        }
+        if (y >= static_cast<std::uint16_t>(kChatOlderY) &&
+            y < static_cast<std::uint16_t>(kChatOlderY + kChatOlderH)) {
+            const bool hit_older = x >= static_cast<std::uint16_t>(kChatOlderBtnX) &&
+                                   x < static_cast<std::uint16_t>(kChatOlderBtnX + kChatOlderBtnW);
+            const bool hit_newer = x >= static_cast<std::uint16_t>(kChatNewerBtnX) &&
+                                   x < static_cast<std::uint16_t>(kChatNewerBtnX + kChatNewerBtnW);
+            if (!hit_older && !hit_newer) return;
+            if (hit_older) ++chat_scroll_offset;
+            else if (chat_scroll_offset > 0U) --chat_scroll_offset;
+            build_current_screen();
+            return;
+        }
+        if (x >= static_cast<std::uint16_t>(kChatSendX) &&
+            y >= static_cast<std::uint16_t>(kChatSendY) &&
+            x < static_cast<std::uint16_t>(kChatSendX + kChatSendW) &&
+            y < static_cast<std::uint16_t>(kChatSendY + kChatSendH)) {
+            send_chat_draft();
+            build_current_screen();
+            return;
+        }
+        return;
+    }
+    if(route == ShellRoute::Home) {
+        // The call-sign chip is drawn in the same pink outline as SET and HELP
+        // beside it, so it reads as a button. It now behaves like one: your own
+        // identity opens the device's own status.
+        if (x >= static_cast<std::uint16_t>(kHomeIdX) &&
+            y >= static_cast<std::uint16_t>(kHomeIdY) &&
+            x < static_cast<std::uint16_t>(kHomeIdX + kHomeIdW) &&
+            y < static_cast<std::uint16_t>(kHomeIdY + kHomeIdH)) {
+            (void)app_shell.open(ShellRoute::DeviceStatus);
+            build_current_screen();
+            return;
+        }
+        if (x >= static_cast<std::uint16_t>(kHomeGearX) &&
+            y >= static_cast<std::uint16_t>(kHomeGearY) &&
+            x < static_cast<std::uint16_t>(kHomeGearX + kHomeGearW) &&
+            y < static_cast<std::uint16_t>(kHomeGearY + kHomeGearH)) {
+            (void)app_shell.open(ShellRoute::Settings);
+            build_current_screen();
+            return;
+        }
+        if (x >= static_cast<std::uint16_t>(kHomeHelpX) &&
+            y >= static_cast<std::uint16_t>(kHomeHelpY) &&
+            x < static_cast<std::uint16_t>(kHomeHelpX + kHomeHelpW) &&
+            y < static_cast<std::uint16_t>(kHomeHelpY + kHomeHelpH)) {
+            (void)app_shell.open(ShellRoute::Help);
+            build_current_screen();
+            return;
+        }
+        if (y >= 140U && y < 222U) {
+            if (x >= 184U) open_field_tab(FieldTab::Map);
+            else if (x >= 110U) open_field_tab(FieldTab::Nodes);
+            else open_field_tab(FieldTab::Radio);
+            return;
+        }
+        return;
+    } else if(route == ShellRoute::OnboardingNetwork && y >= 48U && y < 192U) {
+        onboarding_network_selection = (y - 48U) / 36U;
+        handle_navigation_key(LV_KEY_ENTER);
+        return;
+    } else if(route == ShellRoute::RadioProfiles &&
+              y >= static_cast<std::uint16_t>(kSettingsFirstY) &&
+              y < static_cast<std::uint16_t>(kSettingsFirstY +
+                                             static_cast<lv_coord_t>(builtinProfileCount()) *
+                                                 kSettingsRowH)) {
+        app_shell.setProfileSelection(
+            (y - static_cast<std::uint16_t>(kSettingsFirstY)) /
+            static_cast<std::uint16_t>(kSettingsRowH),
+            builtinProfileCount());
+        handle_navigation_key(LV_KEY_ENTER);
+        return;
+    } else if(route == ShellRoute::Settings && channel_keys_open) {
+        handle_channel_keys_touch(x, y);
+        return;
+    } else if(route == ShellRoute::Settings &&
+              y >= static_cast<std::uint16_t>(kSettingsFirstY) &&
+              y < static_cast<std::uint16_t>(kSettingsFirstY + 7 * kSettingsRowH)) {
+        app_shell.setSettingsSelection(
+            (y - static_cast<std::uint16_t>(kSettingsFirstY)) /
+            static_cast<std::uint16_t>(kSettingsRowH));
+        handle_navigation_key(LV_KEY_ENTER);
+        return;
+    } else if(route == ShellRoute::DisplayInput &&
+              y >= static_cast<std::uint16_t>(kSettingsFirstY) &&
+              y < static_cast<std::uint16_t>(kSettingsFirstY +
+                                             static_cast<lv_coord_t>(kDisplayInputRows) *
+                                                 kSettingsRowH)) {
+        display_input_selection = (y - static_cast<std::uint16_t>(kSettingsFirstY)) /
+                                  static_cast<std::uint16_t>(kSettingsRowH);
+        build_current_screen();
+        return;
+    } else if(route == ShellRoute::SpectrumConfirmation && y >= 119U && y < 200U) {
+        spectrum_confirmation_selection = (y - 119U) / 27U;
+        handle_navigation_key(LV_KEY_ENTER);
+        return;
+    } else if(route == ShellRoute::ResetConfirmation && y >= 100U && y < 164U) {
+        reset_confirmation_yes = ((y - 100U) / 32U) == 1U;
+        handle_navigation_key(LV_KEY_ENTER);
+        return;
+    }
+
+    if(route != ShellRoute::Analyzer) return;
+    if(current_screen == Screen::traffic_filter &&
+       y >= static_cast<std::uint16_t>(kToolStripY) &&
+       y < static_cast<std::uint16_t>(theme::nav_top) && x < 72U) {
+        current_screen = Screen::traffic;
+        build_current_screen();
+        return;
+    }
+    if(current_screen == Screen::traffic_filter &&
+       y >= static_cast<std::uint16_t>(kToolStripY) &&
+       y < static_cast<std::uint16_t>(theme::nav_top) &&
+       x >= static_cast<std::uint16_t>(kToolChipX)) {
+        handle_navigation_key('R');
+        return;
+    }
+    if(current_screen == Screen::traffic_filter &&
+       y >= static_cast<std::uint16_t>(kFiltFirstY) &&
+       y < static_cast<std::uint16_t>(kFiltFirstY + kFiltRowH * 3)) {
+        traffic_filter_selection = (y - static_cast<std::uint16_t>(kFiltFirstY)) /
+                                   static_cast<std::uint16_t>(kFiltRowH);
+        build_current_screen();
+        return;
+    }
+    if(current_screen == Screen::traffic &&
+       y >= static_cast<std::uint16_t>(kRadioToolY) &&
+       y < static_cast<std::uint16_t>(theme::nav_top)) {
+        if (x < 64U) open_radio_tool(Screen::spectrum);
+        else if (x < 126U) open_radio_tool(Screen::survey);
+        else if (x < 188U) open_radio_tool(Screen::utilization);
+        else if (x < 250U) open_radio_tool(Screen::events);
+        else {
+            traffic_filter_selection = 0U;
+            current_screen = Screen::traffic_filter;
+            build_current_screen();
+        }
+        return;
+    }
+    if(current_screen == Screen::traffic &&
+       y >= static_cast<std::uint16_t>(kRadioFooterY) &&
+       y < static_cast<std::uint16_t>(kRadioToolY)) {
+#if defined(LILYSHARK_DEVICE)
+        const TrafficFilterSnapshot filtered =
+            trafficFilterSnapshot(capture_runtime.frames(), traffic_filter);
+        const std::size_t count = filtered.matching_frames;
+        const std::size_t selected_offset = resolve_traffic_selection();
+        const std::size_t maximum_visible = count < kRadioVisible ? count : kRadioVisible;
+        const std::size_t first_offset = selected_offset < maximum_visible
+            ? 0U : selected_offset - maximum_visible + 1U;
+        const std::size_t visible = (count - first_offset) < maximum_visible
+            ? count - first_offset : maximum_visible;
+        if (count > kRadioVisible) {
+            std::size_t next = selected_offset;
+            if (x >= 160U && first_offset + visible < count) next = first_offset + visible;
+            else if (x < 160U && first_offset > 0U) next = first_offset - 1U;
+            const FrameRecord *record = newestMatchingFrame(
+                capture_runtime.frames(), traffic_filter, next);
+            if (record != nullptr) traffic_selected_sequence = record->sequence;
+            build_current_screen();
+        }
+#else
+        const std::size_t count = simulator_matching_sample_count();
+        const std::size_t selected_offset = resolve_simulator_traffic_selection();
+        const std::size_t maximum_visible = count < kRadioVisible ? count : kRadioVisible;
+        const std::size_t first_offset = selected_offset < maximum_visible
+            ? 0U : selected_offset - maximum_visible + 1U;
+        const std::size_t visible = (count - first_offset) < maximum_visible
+            ? count - first_offset : maximum_visible;
+        if (count > kRadioVisible) {
+            if (x >= 160U && first_offset + visible < count) {
+                simulator_traffic_selection = first_offset + visible;
+            } else if (x < 160U && first_offset > 0U) {
+                simulator_traffic_selection = first_offset - 1U;
+            }
+            const simulator::TrafficSample *sample =
+                simulator_matching_sample(simulator_traffic_selection);
+            if (sample != nullptr) simulator_traffic_selected_sequence = sample->sequence;
+            build_current_screen();
+        }
+#endif
+        return;
+    }
+    if(current_screen == Screen::traffic && y >= static_cast<std::uint16_t>(kRadioFirstY) &&
+       y < static_cast<std::uint16_t>(kRadioFooterY)) {
+        const std::size_t row = (y - static_cast<std::uint16_t>(kRadioFirstY)) /
+                                static_cast<std::uint16_t>(kRadioRowH);
+#if defined(LILYSHARK_DEVICE)
+        const auto &store = capture_runtime.frames();
+        if(store.empty()) return;
+        const std::size_t selected_offset = resolve_traffic_selection();
+        const TrafficFilterSnapshot filtered = trafficFilterSnapshot(store, traffic_filter);
+        const std::size_t maximum_visible = filtered.matching_frames < kRadioVisible
+            ? filtered.matching_frames : kRadioVisible;
+        const std::size_t first_offset = selected_offset < maximum_visible
+            ? 0U : selected_offset - maximum_visible + 1U;
+        const std::size_t visible = (filtered.matching_frames - first_offset) < maximum_visible
+            ? filtered.matching_frames - first_offset : maximum_visible;
+        if(row >= visible) return;
+        const FrameRecord *record = newestMatchingFrame(store, traffic_filter, first_offset + row);
+        if(record == nullptr) return;
+        traffic_selected_sequence = record->sequence;
+#else
+        const std::size_t matching_count = simulator_matching_sample_count();
+        if(matching_count == 0U) return;
+        const std::size_t selected_offset = resolve_simulator_traffic_selection();
+        const std::size_t maximum_visible = matching_count < kRadioVisible ? matching_count : kRadioVisible;
+        const std::size_t first_offset = selected_offset < maximum_visible
+            ? 0U : selected_offset - maximum_visible + 1U;
+        const std::size_t visible = (matching_count - first_offset) < maximum_visible
+            ? matching_count - first_offset : maximum_visible;
+        if(row >= visible) return;
+        simulator_traffic_selection = first_offset + row;
+        const simulator::TrafficSample *sample =
+            simulator_matching_sample(simulator_traffic_selection);
+        if(sample == nullptr) return;
+        simulator_traffic_selected_sequence = sample->sequence;
+#endif
+        handle_navigation_key(LV_KEY_ENTER);
+        return;
+    }
+    if(current_screen == Screen::nodes) {
+        if (field_nav_tap(x, y)) return;
+#if defined(LILYSHARK_DEVICE)
+        std::array<LiveNodeSummary, 8> live_nodes{};
+        const std::size_t count = collect_live_nodes(live_nodes);
+        sync_nodes_scroll(count == 0U ? 0U : resolve_node_selection(live_nodes, count), count);
+        if (y >= static_cast<std::uint16_t>(kNodesFooterY) &&
+            y < static_cast<std::uint16_t>(theme::nav_top) && count > kNodesVisible) {
+            if (x >= 160U && nodes_scroll_offset + kNodesVisible < count) ++nodes_scroll_offset;
+            else if (x < 160U && nodes_scroll_offset > 0U) --nodes_scroll_offset;
+            build_current_screen();
+            return;
+        }
+        if(y < static_cast<std::uint16_t>(kNodesFirstY) ||
+           y >= static_cast<std::uint16_t>(kNodesFooterY)) return;
+        const std::size_t row = (y - static_cast<std::uint16_t>(kNodesFirstY)) /
+                                static_cast<std::uint16_t>(kNodesRowH);
+        const std::size_t node_index = nodes_scroll_offset + row;
+        if(node_index >= count) return;
+        node_selected_protocol = live_nodes[node_index].protocol;
+        node_selected_id = live_nodes[node_index].id;
+        node_selection_valid = true;
+#else
+        const std::size_t count = simulator_established_node_count();
+        sync_nodes_scroll(count == 0U ? 0U : resolve_simulator_node_selection(), count);
+        if (y >= static_cast<std::uint16_t>(kNodesFooterY) &&
+            y < static_cast<std::uint16_t>(theme::nav_top) && count > kNodesVisible) {
+            if (x >= 160U && nodes_scroll_offset + kNodesVisible < count) ++nodes_scroll_offset;
+            else if (x < 160U && nodes_scroll_offset > 0U) --nodes_scroll_offset;
+            build_current_screen();
+            return;
+        }
+        if(y < static_cast<std::uint16_t>(kNodesFirstY) ||
+           y >= static_cast<std::uint16_t>(kNodesFooterY)) return;
+        const std::size_t row = (y - static_cast<std::uint16_t>(kNodesFirstY)) /
+                                static_cast<std::uint16_t>(kNodesRowH);
+        const std::size_t node_index = nodes_scroll_offset + row;
+        if(node_index >= count) return;
+        simulator_node_selection = node_index;
+        const simulator::NodeSnapshot *selected_node = simulator_established_node(node_index);
+        simulator_node_selected_id = selected_node == nullptr ? 0U : selected_node->id;
+        simulator_node_selection_valid = selected_node != nullptr;
+#endif
+        handle_navigation_key(LV_KEY_ENTER);
+        return;
+    }
+    if(current_screen == Screen::node_detail) {
+        if (y >= static_cast<std::uint16_t>(kEventBackY) &&
+            y < static_cast<std::uint16_t>(theme::nav_top)) {
+            handle_navigation_key(LV_KEY_ESC);
+            return;
+        }
+        if (y >= static_cast<std::uint16_t>(kNodeActionY) &&
+            y < static_cast<std::uint16_t>(kNodeActionY + kNodeActionH)) {
+#if defined(LILYSHARK_DEVICE)
+            std::array<LiveNodeSummary, 8> live_nodes{};
+            const std::size_t count = collect_live_nodes(live_nodes);
+            const LiveNodeSummary *node = nullptr;
+            for (std::size_t index = 0; index < count; ++index) {
+                if (!live_node_matches(live_nodes[index], node_detail_protocol, node_detail_id)) {
+                    continue;
+                }
+                node = &live_nodes[index];
+                break;
+            }
+            if (node != nullptr &&
+                x >= static_cast<std::uint16_t>(kNodeChatX) &&
+                x < static_cast<std::uint16_t>(kNodeChatX + kNodeActionW)) {
+                open_chat_with_node(node->id, node->label);
+                return;
+            }
+            if (node != nullptr &&
+                x >= static_cast<std::uint16_t>(kNodeMapX) &&
+                x < static_cast<std::uint16_t>(kNodeMapX + kNodeActionW)) {
+                node_selected_protocol = node->protocol;
+                node_selected_id = node->id;
+                node_selection_valid = true;
+                open_field_tab(FieldTab::Map);
+                return;
+            }
+#else
+            const simulator::NodeSnapshot *node = simulator_node_detail_selection_valid
+                ? simulator_established_node_by_id(simulator_node_detail_id) : nullptr;
+            const char *callsign = "NODE";
+            if (node != nullptr) {
+                for (std::size_t index = 0; index < simulator::kNodeCount; ++index) {
+                    if (simulator_live_telemetry.nodes().nodes[index].id != node->id) continue;
+                    callsign = nodes[index % nodes.size()].name;
+                    break;
+                }
+            }
+            if (node != nullptr &&
+                x >= static_cast<std::uint16_t>(kNodeChatX) &&
+                x < static_cast<std::uint16_t>(kNodeChatX + kNodeActionW)) {
+                open_chat_with_node(node->id, callsign);
+                return;
+            }
+            if (node != nullptr &&
+                x >= static_cast<std::uint16_t>(kNodeMapX) &&
+                x < static_cast<std::uint16_t>(kNodeMapX + kNodeActionW)) {
+                open_field_tab(FieldTab::Map);
+                return;
+            }
+#endif
+        }
+        return;
+    }
+    if(current_screen == Screen::map) {
+        const auto inside = [](std::uint16_t px, std::uint16_t py, lv_coord_t bx, lv_coord_t by) {
+            return px >= static_cast<std::uint16_t>(bx) &&
+                   px < static_cast<std::uint16_t>(bx + kMapCtrlW) &&
+                   py >= static_cast<std::uint16_t>(by) &&
+                   py < static_cast<std::uint16_t>(by + kMapCtrlH);
+        };
+        // The card overlaps the chip column (card 26..294, chips 278..318), and
+        // it is drawn on top, so it has to be hit-tested first or its right
+        // edge would silently change the map layer.
+        if (map_popup.open) {
+            const auto in_card = [&](lv_coord_t bx, lv_coord_t by, lv_coord_t bw,
+                                     lv_coord_t bh) noexcept {
+                return x >= static_cast<std::uint16_t>(bx) &&
+                       x < static_cast<std::uint16_t>(bx + bw) &&
+                       y >= static_cast<std::uint16_t>(by) &&
+                       y < static_cast<std::uint16_t>(by + bh);
+            };
+            if (in_card(kPopCloseX, kPopCloseY, kPopCloseW, 18)) {
+                map_popup.open = false;
+                build_current_screen();
+                return;
+            }
+            if (in_card(kPopMsgX, kPopBtnY, kPopMsgW, kPopBtnH)) {
+                const std::uint32_t id = map_popup.id;
+                char name[16]{};
+                std::snprintf(name, sizeof(name), "%s", map_popup.name);
+                map_popup.open = false;
+                open_chat_with_node(id, name);
+                return;
+            }
+            if (in_card(kPopTelX, kPopBtnY, kPopTelW, kPopBtnH)) {
+                map_popup.open = false;
+                map_opened_node_detail = true;
+#if defined(LILYSHARK_DEVICE)
+                // The selection was already pinned when the card opened.
+                if (select_current_node_for_detail()) {
+                    current_screen = Screen::node_detail;
+                }
+#else
+                current_screen = Screen::node_detail;
+#endif
+                build_current_screen();
+                return;
+            }
+            if (in_card(kPopX, kPopY, kPopW, kPopH)) return;
+        }
+        if (inside(x, y, kMapCtrlX, kMapPlusY)) {
+            if (map_zoom < kMapZoomMax) {
+                ++map_zoom;
+                build_current_screen();
+            }
+            return;
+        }
+        if (inside(x, y, kMapCtrlX, kMapMinusY)) {
+            if (map_zoom > kMapZoomMin) {
+                --map_zoom;
+                build_current_screen();
+            }
+            return;
+        }
+        if (inside(x, y, kMapCtrlX, kMapSatY)) {
+            if (cycle_map_layer()) build_current_screen();
+            return;
+        }
+        if (map_panned && inside(x, y, kMapCtrlX, kMapMapY)) {
+            map_pan_east_m = 0.0;
+            map_pan_north_m = 0.0;
+            map_panned = false;
+            build_current_screen();
+            return;
+        }
+        for (std::size_t index = 0; index < map_hit_count; ++index) {
+            const MapHit &hit = map_hits[index];
+            if (hit.node_index < 0) continue;
+            const int dx = static_cast<int>(x) - static_cast<int>(hit.x);
+            const int dy = static_cast<int>(y) - static_cast<int>(hit.y);
+            // 20 px radius: a fingertip is far wider than the 6 px dot, and at
+            // deep zoom two nodes are still comfortably further apart than this.
+            if (dx * dx + dy * dy > 400) continue;
+            // Open the card over the map rather than replacing the screen.
+            map_popup = MapPopup{};
+            map_popup.node_index = hit.node_index;
+#if defined(LILYSHARK_DEVICE)
+            std::array<LiveNodeSummary, 8> live_nodes{};
+            const std::size_t count = collect_live_nodes(live_nodes);
+            const std::size_t node_index = static_cast<std::size_t>(hit.node_index);
+            if (node_index >= count) return;
+            const LiveNodeSummary &tapped = live_nodes[node_index];
+            map_popup.id = tapped.id;
+            std::snprintf(map_popup.name, sizeof(map_popup.name), "%s",
+                          tapped.label[0] != '\0' ? tapped.label : "NODE");
+            map_popup.has_position = tapped.has_position;
+            map_popup.via_net = tapped.heard_via_net && !tapped.heard_on_radio;
+            map_popup.lat = tapped.latitude_degrees;
+            map_popup.lon = tapped.longitude_degrees;
+            node_selected_protocol = tapped.protocol;
+            node_selected_id = tapped.id;
+            node_selection_valid = true;
+#else
+            simulator_node_selection = static_cast<std::size_t>(hit.node_index);
+            const simulator::NodeSnapshot *selected_node =
+                simulator_established_node(simulator_node_selection);
+            if (selected_node == nullptr) return;
+            simulator_node_selected_id = selected_node->id;
+            simulator_node_selection_valid = true;
+            simulator_node_detail_id = selected_node->id;
+            simulator_node_detail_selection_valid = true;
+            map_popup.id = selected_node->id;
+            {
+                const std::size_t peer = static_cast<std::size_t>(hit.node_index);
+                std::snprintf(map_popup.name, sizeof(map_popup.name), "%s",
+                              peer < kFieldPeers.size() ? kFieldPeers[peer].name : "NODE");
+                if (peer < kFieldPeers.size()) {
+                    map_popup.has_position = true;
+                    map_popup.lat = kFieldPeers[peer].lat;
+                    map_popup.lon = kFieldPeers[peer].lon;
+                }
+            }
+#endif
+            // Range and bearing come from the same projection the marks used,
+            // so the card can never disagree with the dot it points at.
+            {
+                const double de = map_last_origin_valid
+                    ? (map_popup.lon - map_last_origin_lon) *
+                          (111320.0 * std::cos(map_last_origin_lat * 0.017453292519943295))
+                    : 0.0;
+                const double dn = map_last_origin_valid
+                    ? (map_popup.lat - map_last_origin_lat) * 110540.0 : 0.0;
+                map_popup.range_m = std::hypot(de, dn);
+                map_popup.bearing_deg = map_bearing_deg(de, dn);
+            }
+            map_popup.open = true;
+            build_current_screen();
+            return;
+        }
+        // A tap on empty map dismisses the card.
+        if (map_popup.open) {
+            map_popup.open = false;
+            build_current_screen();
+        }
+        return;
+    }
+    if(current_screen == Screen::protocol_detail &&
+       y >= static_cast<std::uint16_t>(kEventBackY) &&
+       y < static_cast<std::uint16_t>(theme::nav_top)) {
+        handle_navigation_key(LV_KEY_ESC);
+        return;
+    }
+    if(current_screen == Screen::identity) {
+        if(identity_detail_open) {
+            if(y < static_cast<std::uint16_t>(kEventBackY)) return;
+            if(x < 68U) handle_navigation_key(LV_KEY_ESC);
+            else if(x < 108U) handle_navigation_key(LV_KEY_UP);
+            else if(x < 156U) handle_navigation_key(LV_KEY_DOWN);
+            else if(x < static_cast<std::uint16_t>(kWatchAcceptX)) handle_navigation_key('X');
+            else handle_navigation_key('A');
+            return;
+        }
+        const std::size_t count =
+            identity_watch() == nullptr ? 0U : identity_watch()->alertCount();
+        if(y < static_cast<std::uint16_t>(kEventsFirstY)) return;
+        const std::size_t first = identity_selection < kEventsVisible
+                                      ? 0U : identity_selection + 1U - kEventsVisible;
+        const std::size_t row = (y - static_cast<std::uint16_t>(kEventsFirstY)) /
+                                static_cast<std::uint16_t>(kEventsRowH);
+        if(row >= kEventsVisible) {
+            handle_navigation_key(x >= 160U ? LV_KEY_DOWN : LV_KEY_UP);
+            return;
+        }
+        if(first + row >= count) return;
+        identity_selection = first + row;
+        handle_navigation_key(LV_KEY_ENTER);
+        return;
+    }
+    if(current_screen == Screen::events && !event_detail_open &&
+       y < static_cast<std::uint16_t>(kEventsFirstY) &&
+       x >= static_cast<std::uint16_t>(kWatchChipX)) {
+        handle_navigation_key('W');
+        return;
+    }
+    if(current_screen == Screen::events) {
+        if(event_detail_open) {
+            if(y >= static_cast<std::uint16_t>(kEventBackY)) {
+                if (x < 68U) handle_navigation_key(LV_KEY_ESC);
+                else if (x < 108U) handle_navigation_key(LV_KEY_UP);
+                else handle_navigation_key(LV_KEY_DOWN);
+            }
+            return;
+        }
+#if defined(LILYSHARK_DEVICE)
+        if (y >= static_cast<std::uint16_t>(kEventsFooterY) &&
+            y < static_cast<std::uint16_t>(theme::nav_top) &&
+            runtime_event_history.size() > kEventsVisible) {
+            if (x >= 160U && events_scroll_offset + kEventsVisible <
+                runtime_event_history.size()) {
+                ++events_scroll_offset;
+            } else if (x < 160U && events_scroll_offset > 0U) {
+                --events_scroll_offset;
+            }
+            build_current_screen();
+            return;
+        }
+        if(y < static_cast<std::uint16_t>(kEventsFirstY) ||
+           y >= static_cast<std::uint16_t>(kEventsFooterY) ||
+           runtime_event_history.empty()) return;
+        const std::size_t row = (y - static_cast<std::uint16_t>(kEventsFirstY)) /
+                                static_cast<std::uint16_t>(kEventsRowH);
+        const std::size_t candidate = events_scroll_offset + row;
+        if(row >= kEventsVisible || candidate >= runtime_event_history.size()) return;
+        events_scroll_offset = candidate;
+#else
+        const simulator::EventsSnapshot &events = simulator_live_telemetry.events();
+        if (y >= static_cast<std::uint16_t>(kEventsFooterY) &&
+            y < static_cast<std::uint16_t>(theme::nav_top) &&
+            events.size > kEventsVisible) {
+            if (x >= 160U && events_scroll_offset + kEventsVisible < events.size) {
+                ++events_scroll_offset;
+            } else if (x < 160U && events_scroll_offset > 0U) {
+                --events_scroll_offset;
+            }
+            build_current_screen();
+            return;
+        }
+        if(y < static_cast<std::uint16_t>(kEventsFirstY) ||
+           y >= static_cast<std::uint16_t>(kEventsFooterY)) return;
+        const std::size_t row = (y - static_cast<std::uint16_t>(kEventsFirstY)) /
+                                static_cast<std::uint16_t>(kEventsRowH);
+        const std::size_t candidate = events_scroll_offset + row;
+        if(row >= kEventsVisible || candidate >= events.size) return;
+        events_scroll_offset = candidate;
+#endif
+        event_detail_open = true;
+        build_current_screen();
+        return;
+    }
+    if(current_screen == Screen::packet_detail &&
+       y >= static_cast<std::uint16_t>(kEventBackY) &&
+       y < static_cast<std::uint16_t>(theme::nav_top) &&
+       x < static_cast<std::uint16_t>(kEventBackX + kEventBackW)) {
+        handle_navigation_key(LV_KEY_ESC);
+        return;
+    }
+    if(current_screen == Screen::packet_detail && x < 38U && y >= 27U &&
+       y < static_cast<std::uint16_t>(kEventBackY)) {
+        const std::size_t row = (y - 27U) / 37U;
+        if(row < packet_detail_tabs.size()) {
+            packet_detail_tab = row;
+            build_current_screen();
+        }
+        return;
+    }
+    if(current_screen == Screen::protocols && y >= 50U && y < 207U) {
+        const std::size_t row = (y - 50U) / 26U;
+        if(row < protocol_health_labels.size()) {
+            protocols_selection = row;
+            build_current_screen();
+        }
+        return;
+    }
+    if(current_screen == Screen::timeline &&
+       y >= static_cast<std::uint16_t>(kTlChipY) &&
+       y < static_cast<std::uint16_t>(kTlChipY + kTlChipH + 2) &&
+       x >= static_cast<std::uint16_t>(kTlChipX0)) {
+        const std::size_t chip = static_cast<std::size_t>(
+            (x - static_cast<std::uint16_t>(kTlChipX0)) /
+            static_cast<std::uint16_t>(kTlChipGap));
+        if (chip < 5U) {
+            timeline_filter_selection = chip;
+            build_current_screen();
+        }
+        return;
+    }
+    if(current_screen == Screen::survey &&
+       y >= static_cast<std::uint16_t>(kSurveyActY) &&
+       y < static_cast<std::uint16_t>(kSurveyActY + kSurveyActH)) {
+        // Where the capture leads. Guarded on there being a result, so the
+        // buttons drawn muted before a run do nothing when pressed.
+#if defined(LILYSHARK_DEVICE)
+        const bool ready = survey_has_result && !survey_running;
+#else
+        const bool ready = simulator_live_telemetry.survey().complete &&
+                           !simulator_live_telemetry.survey().running;
+#endif
+        if (ready) {
+            current_screen = survey_action_screen(x);
+            app_shell.closeToAnalyzer();
+            build_current_screen();
+        }
+        return;
+    }
+    if((current_screen == Screen::spectrum || current_screen == Screen::survey) &&
+       y >= static_cast<std::uint16_t>(kToolStripY) &&
+       y < static_cast<std::uint16_t>(theme::nav_top)) {
+        if (current_screen == Screen::spectrum && x < 118U) {
+            const SpectrumScanMode next = x < 62U ? SpectrumScanMode::FastNarrow
+                                                  : SpectrumScanMode::DeepBand;
+            if (apply_spectrum_scan_mode(next)) build_current_screen();
+            return;
+        }
+        if (x >= static_cast<std::uint16_t>(kToolChipX)) {
+            handle_navigation_key(LV_KEY_ENTER);
+        }
+    }
+}
+
+bool activate_node_detail_action(bool open_chat) noexcept
+{
+    if (app_shell.route() != ShellRoute::Analyzer ||
+        current_screen != Screen::node_detail) {
+        return false;
+    }
+#if defined(LILYSHARK_DEVICE)
+    std::array<LiveNodeSummary, 8> live_nodes{};
+    const std::size_t count = collect_live_nodes(live_nodes);
+    const LiveNodeSummary *node = nullptr;
+    for (std::size_t index = 0; index < count; ++index) {
+        if (!live_node_matches(live_nodes[index], node_detail_protocol, node_detail_id)) {
+            continue;
+        }
+        node = &live_nodes[index];
+        break;
+    }
+    if (node == nullptr) return true;
+    if (open_chat) {
+        open_chat_with_node(node->id, node->label);
+        return true;
+    }
+    if (!node->has_position) return true;
+    node_selected_protocol = node->protocol;
+    node_selected_id = node->id;
+    node_selection_valid = true;
+    open_field_tab(FieldTab::Map);
+    return true;
+#else
+    const simulator::NodeSnapshot *node = simulator_node_detail_selection_valid
+        ? simulator_established_node_by_id(simulator_node_detail_id) : nullptr;
+    if (node == nullptr) return true;
+    const char *callsign = "NODE";
+    for (std::size_t index = 0; index < simulator::kNodeCount; ++index) {
+        if (simulator_live_telemetry.nodes().nodes[index].id != node->id) continue;
+        callsign = nodes[index % nodes.size()].name;
+        break;
+    }
+    if (open_chat) {
+        open_chat_with_node(node->id, callsign);
+        return true;
+    }
+    open_field_tab(FieldTab::Map);
+    return true;
+#endif
+}
+
+void handle_navigation_key(uint32_t key)
+{
+    if (chat_open) {
+        (void)handle_chat_key(key);
+        return;
+    }
+    // The channel key manager types names and 32-digit keys, so like Chat it
+    // takes the whole keyboard while it is open and hands it back on Back.
+    if (channel_keys_open && app_shell.route() == ShellRoute::Settings) {
+        (void)handle_channel_keys_key(key);
+        return;
+    }
+    if ((key == 'c' || key == 'C' || key == 'm' || key == 'M') &&
+        activate_node_detail_action(key == 'c' || key == 'C')) {
+        return;
+    }
+    if (current_screen == Screen::map && app_shell.route() == ShellRoute::Analyzer &&
+        (key == '+' || key == '=' || key == '-' ||
+         key == 'i' || key == 'I' || key == 'd' || key == 'D' ||
+         key == 'g' || key == 'G' ||
+         key == LV_KEY_UP || key == LV_KEY_DOWN ||
+         key == LV_KEY_LEFT || key == LV_KEY_RIGHT ||
+         (key == LV_KEY_ENTER && !map_popup.open))) {
+        bool changed = false;
+        if ((key == '+' || key == '=') && map_zoom < kMapZoomMax) {
+            ++map_zoom;
+            changed = true;
+        } else if (key == '-' && map_zoom > kMapZoomMin) {
+            --map_zoom;
+            changed = true;
+        } else if (key == 'i' || key == 'I') {
+            changed = apply_map_layer(true, false);
+        } else if (key == 'd' || key == 'D') {
+            changed = apply_map_layer(false, false);
+        } else if (key == 'g' || key == 'G') {
+            changed = apply_map_layer(false, true);
+        } else if (key == LV_KEY_UP || key == LV_KEY_DOWN || key == LV_KEY_LEFT ||
+                   key == LV_KEY_RIGHT) {
+            // The trackball is the precise pointer on this device. A fingertip
+            // covers about 40 px of a 320 px panel, which at deep zoom is most
+            // of the gap between two operators standing together, so rolling
+            // beats dragging for looking around without losing the dot you
+            // were aiming at.
+            constexpr int kMapKeyPanPx = 32;
+            // Scale the step by the latitude the map was last drawn at, so a
+            // detent moves the same number of pixels wherever you are.
+            const double mpp = map_meters_per_pixel(
+                map_last_origin_valid ? map_last_origin_lat : 37.775);
+            const double step = static_cast<double>(kMapKeyPanPx) * mpp;
+            if (key == LV_KEY_LEFT) {
+                map_pan_east_m -= step;
+            } else if (key == LV_KEY_RIGHT) {
+                map_pan_east_m += step;
+            } else if (key == LV_KEY_UP) {
+                map_pan_north_m += step;
+            } else {
+                map_pan_north_m -= step;
+            }
+            map_panned = true;
+            map_popup.open = false;
+            changed = true;
+        } else if (key == LV_KEY_ENTER) {
+            // One click steps the view inward through four useful heights --
+            // neighbourhood, town, streets, houses -- and past the deepest it
+            // swings back out wide. Returning to your own position lives on
+            // the MAP chip, which appears exactly when you have panned away.
+            constexpr int kMapZoomStops[] = {10, 13, 16, 19};
+            int next_zoom = kMapZoomStops[0];
+            for (const int stop : kMapZoomStops) {
+                if (stop > map_zoom) {
+                    next_zoom = stop;
+                    break;
+                }
+            }
+            map_zoom = next_zoom;
+            changed = true;
+        }
+        if (changed) build_current_screen();
+        return;
+    }
+    if (current_screen == Screen::timeline &&
+        app_shell.route() == ShellRoute::Analyzer) {
+        std::size_t filter = 5U;
+        if (key == 'a' || key == 'A') filter = 0U;
+        else if (key == 'h' || key == 'H') filter = 1U;
+        else if (key == 'k' || key == 'K') filter = 2U;
+        else if (key == 'n' || key == 'N') filter = 3U;
+        else if (key == 'w' || key == 'W') filter = 4U;
+        if (filter < 5U) {
+            if (apply_timeline_filter(filter)) build_current_screen();
+            return;
+        }
+    }
+    const ShellRoute starting_route = app_shell.route();
+    if(starting_route == ShellRoute::SpectrumConfirmation ||
+       starting_route == ShellRoute::ResetConfirmation) {
+        (void)handle_shell_navigation_key(key);
+        return;
+    }
+    if(key >= '1' && key <= '8' && onboarding_complete &&
+       !isOnboardingRoute(app_shell.route()) && app_shell.route() != ShellRoute::Splash) {
+        constexpr std::array<Screen, 7> direct_views = {{
+            Screen::traffic, Screen::spectrum, Screen::nodes, Screen::map,
+            Screen::survey, Screen::utilization, Screen::events,
+        }};
+        if(key == '8') {
+            field_tab = FieldTab::Radio;
+            app_shell.closeToAnalyzer();
+            (void)app_shell.open(ShellRoute::Settings);
+        } else {
+            current_screen = direct_views[static_cast<std::size_t>(key - '1')];
+            if(current_screen == Screen::events) {
+                events_scroll_offset = 0U;
+                event_detail_open = false;
+            }
+            if (current_screen == Screen::nodes) field_tab = FieldTab::Nodes;
+            else if (current_screen == Screen::map) field_tab = FieldTab::Map;
+            else field_tab = FieldTab::Radio;
+            // Leaving Chat by a number key has to close it. handle_touch_tap
+            // dispatches on chat_open before anything else, so a stale flag
+            // sent every tap to the chat handler and left the screen you were
+            // actually looking at completely dead to touch.
+            chat_open = false;
+            app_shell.closeToAnalyzer();
+            remember_primary_screen(current_screen);
+        }
+        build_current_screen();
+        return;
+    }
+    if(current_screen == Screen::identity && !chat_open &&
+       app_shell.route() == ShellRoute::Analyzer && handle_identity_key(key)) {
+        return;
+    }
+    if((key == '9' || key == 't' || key == 'T' || key == 'c' || key == 'C' ||
+        key == 'e' || key == 'E' || key == 'w' || key == 'W') &&
+       onboarding_complete && !isOnboardingRoute(app_shell.route()) &&
+       app_shell.route() != ShellRoute::Splash) {
+        if (key == 'c' || key == 'C') {
+            open_field_tab(FieldTab::Chat);
+            return;
+        } else {
+            // MESSAGES gathers the readable text pulled out of captured
+            // traffic. It had no key at all: the only door was finishing a
+            // survey and tapping one of three result buttons, so the screen
+            // that answers "what did the air actually say" was unreachable
+            // for anyone who had not run a capture.
+            if (key == '9') current_screen = Screen::protocols;
+            else if (key == 'e' || key == 'E') current_screen = Screen::messages;
+            else if (key == 'w' || key == 'W') {
+                current_screen = Screen::identity;
+                identity_selection = 0U;
+                identity_detail_open = false;
+                identity_accept_armed = false;
+                field_tab = FieldTab::Radio;
+            }
+            else current_screen = Screen::timeline;
+            chat_open = false;
+            app_shell.closeToAnalyzer();
+            remember_primary_screen(current_screen);
+        }
+        build_current_screen();
+        return;
+    }
+    if(key == 'm' || key == 'M' || key == '0') {
+        if(onboarding_complete && !isOnboardingRoute(app_shell.route()) &&
+           app_shell.route() != ShellRoute::Splash) {
+            if(app_shell.route() == ShellRoute::Home) {
+                if(!app_shell.goBack()) app_shell.closeToAnalyzer();
+            } else {
+                event_detail_open = false;
+                field_tab = FieldTab::Lily;
+                app_shell.closeToAnalyzer();
+                (void)app_shell.open(ShellRoute::Home);
+            }
+            build_current_screen();
+        }
+        return;
+    }
+    if(key == '?') {
+        if(app_shell.route() != ShellRoute::Splash) {
+            (void)app_shell.open(ShellRoute::Help);
+            build_current_screen();
+        }
+        return;
+    }
+    if(key == 'p' || key == 'P') {
+        if(onboarding_complete && !isOnboardingRoute(app_shell.route()) &&
+           app_shell.route() != ShellRoute::Splash) {
+            shell_notice[0] = '\0';
+#if defined(LILYSHARK_DEVICE)
+            app_shell.setProfileSelection(active_profile_index, builtinProfileCount());
+#else
+            app_shell.setProfileSelection(simulator_active_profile_index, builtinProfileCount());
+#endif
+            (void)app_shell.open(ShellRoute::RadioProfiles);
+            build_current_screen();
+        }
+        return;
+    }
+#if defined(LILYSHARK_DEVICE)
+    if(key == 's' || key == 'S') {
+        take_device_screenshot();
+        return;
+    }
+#endif
+
+    if(handle_shell_navigation_key(key)) return;
+
+#if defined(LILYSHARK_DEVICE)
+    if(key == '-' || key == '+') {
+        apply_tuned_profile(stepProfileFrequency(radio_service.activeProfile(),
+                                                 key == '+' ? 1 : -1),
+                            key == '+' ? "frequency up" : "frequency down");
+        return;
+    }
+    if(key == 'b' || key == 'B') {
+        apply_tuned_profile(cycleProfileBandwidth(radio_service.activeProfile()), "bandwidth");
+        return;
+    }
+    if(key == 'f' || key == 'F') {
+        apply_tuned_profile(cycleProfileSpreadingFactor(radio_service.activeProfile()),
+                            "spreading factor");
+        return;
+    }
+    // R, not C. Chat claimed C in an earlier change and returns before this
+    // ever runs, so coding rate had quietly become unreachable from the
+    // keyboard while the README still documented it.
+    //
+    // Traffic Filter already answers to R to reset itself, and it is further
+    // down this same chain -- so this has to stand aside there, or moving the
+    // key would fix one shadow by creating another.
+    if((key == 'r' || key == 'R') && current_screen != Screen::traffic_filter) {
+        apply_tuned_profile(cycleProfileCodingRate(radio_service.activeProfile()), "coding rate");
+        return;
+    }
+#endif
+
+    if((key == 'x' || key == 'X') && current_screen == Screen::traffic) {
+        traffic_filter_selection = 0U;
+        current_screen = Screen::traffic_filter;
+        build_current_screen();
+        return;
+    }
+    if((key == 'r' || key == 'R') && current_screen == Screen::traffic_filter) {
+        traffic_filter = TrafficFilter{};
+#if defined(LILYSHARK_DEVICE)
+        traffic_selected_sequence = 0U;
+#endif
+        simulator_traffic_selection = 0U;
+        simulator_traffic_selected_sequence = 0U;
+        build_current_screen();
+        return;
+    }
+    if((key == 'u' || key == 'U' || key == 'd' || key == 'D') &&
+       current_screen == Screen::spectrum &&
+       app_shell.route() == ShellRoute::Analyzer) {
+        const SpectrumScanMode next = (key == 'u' || key == 'U')
+            ? SpectrumScanMode::FastNarrow : SpectrumScanMode::DeepBand;
+        if (apply_spectrum_scan_mode(next)) build_current_screen();
+        return;
+    }
+
+    if(key == LV_KEY_ENTER || key == '\r') {
+        if(current_screen == Screen::events) {
+#if defined(LILYSHARK_DEVICE)
+            if(runtime_event_history.empty()) return;
+#endif
+            event_detail_open = true;
+            build_current_screen();
+            return;
+        }
+        if(current_screen == Screen::protocols) {
+            current_screen = Screen::protocol_detail;
+            build_current_screen();
+            return;
+        }
+        if(current_screen == Screen::protocol_detail) {
+            traffic_filter = TrafficFilter{};
+            switch(protocols_selection % protocol_health_labels.size()) {
+                case 0U: traffic_filter.protocol = TrafficProtocolPredicate::Meshtastic; break;
+                case 1U: traffic_filter.protocol = TrafficProtocolPredicate::MeshCore; break;
+                case 2U: traffic_filter.protocol = TrafficProtocolPredicate::Reticulum; break;
+                case 3U: traffic_filter.protocol = TrafficProtocolPredicate::Custom; break;
+                case 4U: traffic_filter.protocol = TrafficProtocolPredicate::Unknown; break;
+                case 5U: traffic_filter.decode = TrafficDecodePredicate::Malformed; break;
+                default: break;
+            }
+            if((protocols_selection % protocol_health_labels.size()) != 5U) {
+                traffic_filter.decode = TrafficDecodePredicate::NonMalformed;
+            }
+#if defined(LILYSHARK_DEVICE)
+            traffic_selected_sequence = 0U;
+#endif
+            simulator_traffic_selection = 0U;
+            simulator_traffic_selected_sequence = 0U;
+            current_screen = Screen::traffic;
+            build_current_screen();
+            return;
+        }
+        if(current_screen == Screen::traffic_filter) {
+#if defined(LILYSHARK_DEVICE)
+            traffic_selected_sequence = 0U;
+#endif
+            simulator_traffic_selection = 0U;
+            simulator_traffic_selected_sequence = 0U;
+            current_screen = Screen::traffic;
+            build_current_screen();
+            return;
+        }
+#if defined(LILYSHARK_DEVICE)
+        if(current_screen == Screen::spectrum) {
+            if(spectrum_buffer == nullptr) return;
+            if(app_settings.simulate_mode) {
+                record_runtime_event(RuntimeEventSeverity::Warning,
+                                     RuntimeEventType::Spectrum,
+                                     "Spectrum requires live RF; turn off Simulate mode");
+            } else if(radio_service.spectrumStatus().active()) {
+                radio_service.cancelSpectrumSweep();
+                record_runtime_event(RuntimeEventSeverity::Warning, RuntimeEventType::Spectrum,
+                                     "Spectrum scan cancelled; restoring packet receive");
+            } else if(survey_running) {
+                record_runtime_event(RuntimeEventSeverity::Warning, RuntimeEventType::Spectrum,
+                                     "Spectrum scan blocked while survey is running");
+            } else if(!app_settings.spectrum_warning_acknowledged) {
+                spectrum_confirmation_selection = spectrum_scan_mode == SpectrumScanMode::FastNarrow
+                    ? 1U : 2U;
+                (void)app_shell.open(ShellRoute::SpectrumConfirmation);
+            } else {
+                const SpectrumSweepRequest request = spectrum_request_for_profile(
+                    radio_service.activeProfile(), spectrum_scan_mode);
+                if(radio_service.startSpectrumSweep(request)) {
+                    record_runtime_event(RuntimeEventSeverity::Info, RuntimeEventType::Spectrum,
+                                         "Spectrum scan started; packet receive paused");
+                } else {
+                    record_runtime_event(RuntimeEventSeverity::Error, RuntimeEventType::Spectrum,
+                                         "Spectrum scan could not start");
+                }
+            }
+            build_current_screen();
+        } else if(current_screen == Screen::traffic && select_current_frame_for_detail()) {
+            packet_detail_tab = 0U;
+            packet_detail_byte_offset = 0U;
+            current_screen = Screen::packet_detail;
+            build_current_screen();
+        } else if(current_screen == Screen::nodes && select_current_node_for_detail()) {
+            map_opened_node_detail = false;
+            current_screen = Screen::node_detail;
+            build_current_screen();
+        } else if(current_screen == Screen::survey) {
+            if(survey_running) {
+                survey_running = false;
+                survey_has_result = false;
+                survey_elapsed_ms = 0U;
+                survey_accumulator.reset();
+                record_runtime_event(RuntimeEventSeverity::Warning,
+                                     RuntimeEventType::Survey,
+                                     "Field survey cancelled by operator");
+            } else if(radio_service.spectrumStatus().active()) {
+                record_runtime_event(RuntimeEventSeverity::Warning, RuntimeEventType::Survey,
+                                     "Survey blocked while spectrum scan is running");
+            } else if(!app_settings.simulate_mode && !radio_service.status().receiving) {
+                record_runtime_event(RuntimeEventSeverity::Error, RuntimeEventType::Survey,
+                                     "Survey unavailable while packet receive is offline");
+            } else {
+                survey_accumulator.reset();
+                survey_running = true;
+                survey_has_result = false;
+                survey_elapsed_ms = 0U;
+                survey_last_accounted_ms = millis();
+                record_runtime_event(RuntimeEventSeverity::Info, RuntimeEventType::Survey,
+                                     app_settings.simulate_mode
+                                         ? "60-second simulated survey started"
+                                         : "60-second field survey started");
+            }
+            build_current_screen();
+        }
+#else
+        if(current_screen == Screen::spectrum) {
+            if(simulator_spectrum_scanning) {
+                const std::uint32_t elapsed = simulator_live_telemetry.elapsedMilliseconds() -
+                                              simulator_spectrum_started_ms;
+                const std::uint16_t total_points = simulator_spectrum_total_points();
+                simulator_spectrum_partial_points = static_cast<std::uint16_t>(
+                    (elapsed / 50U) > total_points ? total_points : elapsed / 50U);
+                simulator_spectrum_scanning = false;
+                simulator_spectrum_cancelled = true;
+                simulator_live_telemetry.setCapturePaused(false);
+            } else if(simulator_survey_running ||
+                      simulator_live_telemetry.survey().running) {
+                // A field survey measures received packets; the single SX1262
+                // cannot simultaneously sweep and receive them.
+            } else if(!app_settings.spectrum_warning_acknowledged) {
+                spectrum_confirmation_selection = spectrum_scan_mode == SpectrumScanMode::FastNarrow
+                    ? 1U : 2U;
+                (void)app_shell.open(ShellRoute::SpectrumConfirmation);
+            } else {
+                simulator_spectrum_scanning = true;
+                simulator_spectrum_started_ms = simulator_live_telemetry.elapsedMilliseconds();
+                simulator_spectrum_partial_points = 0U;
+                simulator_spectrum_cancelled = false;
+                simulator_live_telemetry.setCapturePaused(true);
+            }
+            build_current_screen();
+        } else if(current_screen == Screen::traffic) {
+            if(select_simulator_packet_for_detail()) {
+                packet_detail_tab = 0U;
+                packet_detail_byte_offset = 0U;
+                current_screen = Screen::packet_detail;
+                build_current_screen();
+            }
+        } else if(current_screen == Screen::nodes) {
+            (void)resolve_simulator_node_selection();
+            const simulator::NodeSnapshot *selected_node =
+                simulator_established_node(simulator_node_selection);
+            if(selected_node != nullptr) {
+                map_opened_node_detail = false;
+                simulator_node_detail_id = selected_node->id;
+                simulator_node_detail_selection_valid = true;
+                current_screen = Screen::node_detail;
+                build_current_screen();
+            }
+        } else if(current_screen == Screen::survey) {
+            if(simulator_survey_running) {
+                simulator_survey_running = false;
+                (void)simulator_live_telemetry.setSurveyRunning(false);
+            } else if(!simulator_spectrum_scanning) {
+                simulator_survey_running = true;
+                (void)simulator_live_telemetry.setSurveyRunning(true);
+            }
+            build_current_screen();
+        }
+#endif
+        return;
+    }
+    if(key == LV_KEY_ESC || key == 0x08U) {
+        if(current_screen == Screen::events && event_detail_open) {
+            event_detail_open = false;
+        } else if(current_screen == Screen::protocol_detail) current_screen = Screen::protocols;
+        else if(current_screen == Screen::traffic_filter) current_screen = Screen::traffic;
+        else if(current_screen == Screen::packet_detail) current_screen = Screen::traffic;
+        else if(current_screen == Screen::node_detail) {
+            current_screen = map_opened_node_detail ? Screen::map : Screen::nodes;
+            if (map_opened_node_detail) field_tab = FieldTab::Map;
+            map_opened_node_detail = false;
+        }
+        else {
+            (void)app_shell.open(ShellRoute::Home);
+            build_current_screen();
+            return;
+        }
+        build_current_screen();
+        return;
+    }
+    if(key == LV_KEY_DOWN || key == LV_KEY_UP) {
+        const int direction = key == LV_KEY_DOWN ? 1 : -1;
+        bool moved = false;
+        if(current_screen == Screen::traffic_filter) {
+            traffic_filter_selection = direction > 0
+                ? (traffic_filter_selection + 1U) % 3U
+                : (traffic_filter_selection == 0U ? 2U : traffic_filter_selection - 1U);
+            moved = true;
+        } else if(current_screen == Screen::protocols) {
+            protocols_selection = direction > 0
+                ? (protocols_selection + 1U) % protocol_health_labels.size()
+                : (protocols_selection == 0U ? protocol_health_labels.size() - 1U
+                                              : protocols_selection - 1U);
+            moved = true;
+        } else if(current_screen == Screen::protocol_detail) {
+            protocols_selection = direction > 0
+                ? (protocols_selection + 1U) % protocol_health_labels.size()
+                : (protocols_selection == 0U ? protocol_health_labels.size() - 1U
+                                              : protocols_selection - 1U);
+            moved = true;
+        } else if(current_screen == Screen::timeline) {
+            timeline_filter_selection = direction > 0
+                ? (timeline_filter_selection + 1U) % 5U
+                : (timeline_filter_selection == 0U ? 4U : timeline_filter_selection - 1U);
+            moved = true;
+        } else if(current_screen == Screen::spectrum) {
+            const SpectrumScanMode next = key == LV_KEY_UP
+                ? SpectrumScanMode::FastNarrow : SpectrumScanMode::DeepBand;
+            if (apply_spectrum_scan_mode(next)) moved = true;
+        }
+#if defined(LILYSHARK_DEVICE)
+        else if(current_screen == Screen::traffic) moved = move_traffic_selection(direction);
+        else if(current_screen == Screen::nodes) moved = move_node_selection(direction);
+        else if(current_screen == Screen::packet_detail && packet_detail_tab == 3U) {
+            const FrameRecord *record = find_live_frame(packet_detail_sequence);
+            if(record != nullptr) {
+                constexpr std::size_t bytes_per_page = 40U;
+                const std::size_t page_count = record->raw.captured_length == 0U ? 1U :
+                    (record->raw.captured_length + bytes_per_page - 1U) / bytes_per_page;
+                const std::size_t current_page = packet_detail_byte_offset / bytes_per_page;
+                const std::size_t next_page = direction > 0
+                    ? (current_page + 1U < page_count ? current_page + 1U : current_page)
+                    : (current_page == 0U ? 0U : current_page - 1U);
+                if(next_page != current_page) {
+                    packet_detail_byte_offset = next_page * bytes_per_page;
+                    moved = true;
+                }
+            }
+        } else if(current_screen == Screen::events) {
+            constexpr std::size_t maximum_visible = kEventsVisible;
+            const std::size_t maximum_offset = event_detail_open
+                ? (runtime_event_history.empty() ? 0U : runtime_event_history.size() - 1U)
+                : (runtime_event_history.size() > maximum_visible
+                    ? runtime_event_history.size() - maximum_visible : 0U);
+            const std::size_t next_offset = direction > 0
+                ? (events_scroll_offset < maximum_offset ? events_scroll_offset + 1U
+                                                         : events_scroll_offset)
+                : (events_scroll_offset == 0U ? 0U : events_scroll_offset - 1U);
+            if(next_offset != events_scroll_offset) {
+                events_scroll_offset = next_offset;
+                moved = true;
+            }
+        }
+#else
+        else if(current_screen == Screen::traffic) {
+            moved = move_simulator_traffic_selection(direction);
+        } else if(current_screen == Screen::nodes) {
+            const std::size_t node_count = simulator_established_node_count();
+            if(node_count == 0U) return;
+            const std::size_t selected_index = resolve_simulator_node_selection();
+            if(direction > 0) {
+                simulator_node_selection = (selected_index + 1U) % node_count;
+            } else {
+                simulator_node_selection = selected_index == 0U
+                    ? node_count - 1U : selected_index - 1U;
+            }
+            const simulator::NodeSnapshot *selected_node =
+                simulator_established_node(simulator_node_selection);
+            simulator_node_selected_id = selected_node == nullptr ? 0U : selected_node->id;
+            simulator_node_selection_valid = selected_node != nullptr;
+            sync_nodes_scroll(simulator_node_selection, node_count);
+            moved = true;
+        } else if(current_screen == Screen::packet_detail && packet_detail_tab == 3U) {
+            constexpr std::size_t bytes_per_page = 40U;
+            const std::size_t page_count = simulator_packet_detail_sample_valid
+                ? (simulator_packet_detail_sample.captured_bytes + bytes_per_page - 1U) /
+                    bytes_per_page
+                : 1U;
+            const std::size_t current_page = packet_detail_byte_offset / bytes_per_page;
+            const std::size_t next_page = direction > 0
+                ? (current_page + 1U < page_count ? current_page + 1U : current_page)
+                : (current_page == 0U ? 0U : current_page - 1U);
+            moved = next_page != current_page;
+            packet_detail_byte_offset = next_page * bytes_per_page;
+        } else if(current_screen == Screen::events) {
+            const std::size_t event_count = simulator_live_telemetry.events().size;
+            constexpr std::size_t maximum_visible = kEventsVisible;
+            const std::size_t maximum_offset = event_detail_open
+                ? (event_count == 0U ? 0U : event_count - 1U)
+                : (event_count > maximum_visible ? event_count - maximum_visible : 0U);
+            const std::size_t next_offset = direction > 0
+                ? (events_scroll_offset < maximum_offset ? events_scroll_offset + 1U
+                                                         : events_scroll_offset)
+                : (events_scroll_offset == 0U ? 0U : events_scroll_offset - 1U);
+            moved = next_offset != events_scroll_offset;
+            events_scroll_offset = next_offset;
+        }
+#endif
+        if(moved) build_current_screen();
+        return;
+    }
+    if(current_screen == Screen::traffic_filter &&
+       (key == LV_KEY_RIGHT || key == LV_KEY_NEXT ||
+        key == LV_KEY_LEFT || key == LV_KEY_PREV)) {
+        const bool next = key == LV_KEY_RIGHT || key == LV_KEY_NEXT;
+        if(traffic_filter_selection == 0U) {
+            traffic_filter.protocol = next
+                ? nextTrafficProtocolPredicate(traffic_filter.protocol)
+                : previousTrafficProtocolPredicate(traffic_filter.protocol);
+        } else if(traffic_filter_selection == 1U) {
+            traffic_filter.decode = next
+                ? nextTrafficDecodePredicate(traffic_filter.decode)
+                : previousTrafficDecodePredicate(traffic_filter.decode);
+        } else {
+            traffic_filter.crc = next
+                ? nextTrafficCrcPredicate(traffic_filter.crc)
+                : previousTrafficCrcPredicate(traffic_filter.crc);
+        }
+        build_current_screen();
+        return;
+    }
+    if(current_screen == Screen::packet_detail &&
+       (key == LV_KEY_RIGHT || key == LV_KEY_NEXT ||
+        key == LV_KEY_LEFT || key == LV_KEY_PREV)) {
+        const bool next = key == LV_KEY_RIGHT || key == LV_KEY_NEXT;
+        packet_detail_tab = next
+            ? (packet_detail_tab + 1U) % packet_detail_tabs.size()
+            : (packet_detail_tab == 0U ? packet_detail_tabs.size() - 1U
+                                        : packet_detail_tab - 1U);
+        build_current_screen();
+        return;
+    }
+    if(current_screen == Screen::protocol_detail &&
+       (key == LV_KEY_RIGHT || key == LV_KEY_NEXT ||
+        key == LV_KEY_LEFT || key == LV_KEY_PREV)) {
+        const bool next = key == LV_KEY_RIGHT || key == LV_KEY_NEXT;
+        protocols_selection = next
+            ? (protocols_selection + 1U) % protocol_health_labels.size()
+            : (protocols_selection == 0U ? protocol_health_labels.size() - 1U
+                                          : protocols_selection - 1U);
+        build_current_screen();
+        return;
+    }
+    if(key == LV_KEY_RIGHT || key == LV_KEY_NEXT) {
+        move_primary_screen(1);
+        return;
+    }
+    if(key == LV_KEY_LEFT || key == LV_KEY_PREV) {
+        move_primary_screen(-1);
+        return;
+    }
+
+    return;
+}
+
+#if !defined(LILYSHARK_DEVICE)
+bool expect_simulator_state(bool condition, const char *step) noexcept
+{
+    if(condition) return true;
+    std::fprintf(stderr, "Simulator interaction failed: %s\n", step);
+    return false;
+}
+
+bool run_simulator_interaction_test() noexcept
+{
+    app_shell = AppShell{};
+    app_settings = defaultAppSettings();
+    onboarding_complete = false;
+    onboarding_save_failed = false;
+    onboarding_network_selection = 0U;
+    onboarding_profile_selection = 0U;
+    display_input_selection = 0U;
+    reset_confirmation_yes = false;
+    shell_notice[0] = '\0';
+    simulator_active_profile_index = 0U;
+    current_screen = Screen::traffic;
+    simulator_traffic_selection = 5;
+    simulator_traffic_selected_sequence = 0U;
+    simulator_packet_detail_selection = 5;
+    simulator_packet_detail_sample_valid = false;
+    simulator_node_selection = 2;
+    simulator_node_selected_id = 0U;
+    simulator_node_selection_valid = false;
+    simulator_node_detail_id = 0U;
+    simulator_node_detail_selection_valid = false;
+    map_zoom = kMapZoomDefault;
+    map_satellite = true;
+    map_chart = false;
+    map_opened_node_detail = false;
+    nodes_scroll_offset = 0;
+    simulator_spectrum_scanning = false;
+    simulator_survey_running = false;
+    simulator_live_telemetry.reset();
+    traffic_filter = TrafficFilter{};
+    traffic_filter_selection = 0U;
+    focus_simulator_inspector_packet();
+    protocols_selection = 0U;
+    timeline_filter_selection = 0U;
+    build_current_screen();
+
+    if(!expect_simulator_state(app_shell.route() == ShellRoute::Splash,
+                               "a fresh launch must begin on the logo splash")) return false;
+    handle_navigation_key(LV_KEY_ENTER);
+    if(!expect_simulator_state(app_shell.route() == ShellRoute::OnboardingWelcome,
+                               "the splash must enter first-run setup")) return false;
+    handle_navigation_key('?');
+    if(!expect_simulator_state(app_shell.route() == ShellRoute::Help,
+                               "first-run Controls hint must open Help")) return false;
+    handle_navigation_key('1');
+    handle_navigation_key('M');
+    handle_navigation_key('P');
+    if(!expect_simulator_state(app_shell.route() == ShellRoute::Help,
+                               "Help must not bypass unfinished onboarding")) return false;
+    handle_navigation_key(0x08U);
+    if(!expect_simulator_state(app_shell.route() == ShellRoute::OnboardingWelcome,
+                               "Help Back must restore first-run setup")) return false;
+    handle_navigation_key(LV_KEY_ENTER);
+    if(!expect_simulator_state(app_shell.route() == ShellRoute::OnboardingCapabilities,
+                               "setup must explain Lilyshark's diagnostic capabilities")) return false;
+    handle_touch_tap(20U, 220U);
+    if(!expect_simulator_state(app_shell.route() == ShellRoute::OnboardingWelcome,
+                               "the onboarding BACK action must retreat instead of advancing")) {
+        return false;
+    }
+    handle_navigation_key(LV_KEY_ENTER);
+    handle_navigation_key(LV_KEY_ENTER);
+    if(!expect_simulator_state(app_shell.route() == ShellRoute::OnboardingNetwork,
+                               "capabilities must lead to the network choice")) return false;
+    handle_navigation_key(LV_KEY_DOWN);
+    if(!expect_simulator_state(onboarding_network_selection == 1U,
+                               "network selection must move to MeshCore")) return false;
+    handle_navigation_key(LV_KEY_ENTER);
+    if(!expect_simulator_state(app_shell.route() == ShellRoute::OnboardingProfile,
+                               "network choice must open profile selection")) return false;
+    handle_navigation_key(LV_KEY_RIGHT);
+    if(!expect_simulator_state(onboarding_profile_selection == 1U,
+                               "profile selection must expose every matching preset")) return false;
+    handle_navigation_key(LV_KEY_ENTER);
+    if(!expect_simulator_state(app_shell.route() == ShellRoute::OnboardingControls &&
+                               simulator_active_profile_index == 2U,
+                               "applying setup must teach the field controls")) return false;
+    handle_navigation_key(0x08U);
+    if(!expect_simulator_state(app_shell.route() == ShellRoute::OnboardingProfile,
+                               "Back from controls must return to the profile step")) return false;
+    handle_navigation_key(LV_KEY_ENTER);
+    handle_navigation_key(LV_KEY_ENTER);
+    if(!expect_simulator_state(app_shell.route() == ShellRoute::OnboardingReadiness,
+                               "controls must lead to the hardware readiness check")) return false;
+    handle_navigation_key(LV_KEY_ENTER);
+    if(!expect_simulator_state(app_shell.route() == ShellRoute::Home &&
+                               onboarding_complete && app_settings.onboarding_complete,
+                               "finishing setup must persist the completed state and open Home")) return false;
+
+    handle_touch_tap(200U, 228U);
+    if(!expect_simulator_state(chat_open,
+                               "Home nav tap on CHAT must open Chat")) return false;
+    handle_navigation_key(LV_KEY_ESC);
+    handle_navigation_key('2');
+    if(!expect_simulator_state(app_shell.route() == ShellRoute::Analyzer &&
+                               current_screen == Screen::spectrum,
+                               "direct key 2 must open Spectrum")) return false;
+    handle_navigation_key('M');
+    if(!expect_simulator_state(app_shell.route() == ShellRoute::Home,
+                               "M must return any diagnostic to Home")) return false;
+    // Every outlined chip on Home must do something. The call sign was drawn
+    // in the same pink box as SET and HELP and was inert.
+    // Already on Home here: M toggles, so pressing it again would leave.
+    if(!expect_simulator_state(app_shell.route() == ShellRoute::Home,
+                               "the Home chip test must start on Home")) return false;
+    handle_touch_tap(static_cast<std::uint16_t>(kHomeIdX + 4),
+                     static_cast<std::uint16_t>(kHomeIdY + 4));
+    if(!expect_simulator_state(app_shell.route() == ShellRoute::DeviceStatus,
+                               "the Home call-sign chip must open Device Status")) return false;
+    handle_navigation_key('M');
+    handle_touch_tap(static_cast<std::uint16_t>(kHomeHelpX + 4),
+                     static_cast<std::uint16_t>(kHomeHelpY + 4));
+    if(!expect_simulator_state(app_shell.route() == ShellRoute::Help,
+                               "the Home HELP chip must open Help")) return false;
+    handle_navigation_key('M');
+    handle_touch_tap(static_cast<std::uint16_t>(kHomeGearX + 4),
+                     static_cast<std::uint16_t>(kHomeGearY + 4));
+    if(!expect_simulator_state(app_shell.route() == ShellRoute::Settings,
+                               "the Home SET chip must open Settings")) return false;
+    handle_navigation_key('M');
+
+    handle_navigation_key('8');
+    if(!expect_simulator_state(app_shell.route() == ShellRoute::Settings,
+                               "8 must open Settings")) return false;
+    handle_touch_tap(24U, 58U);
+    if(!expect_simulator_state(app_shell.route() == ShellRoute::Storage,
+                               "Settings touch hit testing must open Capture & Storage")) return false;
+    const bool capture_was_enabled = app_settings.capture_enabled;
+    handle_touch_tap(24U, 100U);
+    if(!expect_simulator_state(app_shell.route() == ShellRoute::Storage &&
+                               app_settings.capture_enabled == capture_was_enabled,
+                               "tapping Storage information must not toggle capture")) return false;
+    handle_navigation_key(LV_KEY_ENTER);
+    if(!expect_simulator_state(app_settings.capture_enabled != capture_was_enabled,
+                               "Capture & Storage must expose an explicit recording toggle")) return false;
+    handle_navigation_key(LV_KEY_ENTER);
+    handle_navigation_key(0x08U);
+    if(!expect_simulator_state(app_shell.route() == ShellRoute::Settings,
+                               "Back must return from a Settings detail")) return false;
+
+    handle_navigation_key('P');
+    if(!expect_simulator_state(app_shell.route() == ShellRoute::RadioProfiles &&
+                               app_shell.profileSelection() == simulator_active_profile_index,
+                               "P must open Radio Profiles focused on the active preset")) return false;
+    handle_navigation_key(LV_KEY_DOWN);
+    const std::size_t chosen_profile = app_shell.profileSelection();
+    handle_navigation_key(LV_KEY_ENTER);
+    const RadioProfile &chosen_radio_profile = builtinProfiles()[chosen_profile];
+    if(!expect_simulator_state(simulator_active_profile_index == chosen_profile &&
+                               simulator_live_telemetry.activeProtocol() ==
+                                   simulator_protocol_for_profile(chosen_radio_profile) &&
+                               simulator_live_telemetry.activeRfProfile().center_frequency_hz ==
+                                   chosen_radio_profile.center_frequency_hz &&
+                               simulator_live_telemetry.activeRfProfile().bandwidth_hz ==
+                                   chosen_radio_profile.bandwidth_hz &&
+                               std::strstr(shell_notice, "LISTENING") != nullptr,
+                               "applying a profile must update the active radio and telemetry context")) return false;
+    handle_navigation_key(0x08U);
+
+    app_shell.setSettingsSelection(static_cast<std::size_t>(SettingsItem::RadioProfiles));
+    handle_navigation_key(LV_KEY_ENTER);
+    if(!expect_simulator_state(app_shell.route() == ShellRoute::RadioProfiles &&
+                               app_shell.profileSelection() == simulator_active_profile_index,
+                               "Settings must open Radio Profiles on the active preset")) return false;
+    handle_navigation_key(0x08U);
+
+    handle_navigation_key('?');
+    if(!expect_simulator_state(app_shell.route() == ShellRoute::Help,
+                               "? must open Help")) return false;
+    handle_navigation_key(LV_KEY_RIGHT);
+    if(!expect_simulator_state(app_shell.route() == ShellRoute::About,
+                               "Help must link to About")) return false;
+    handle_navigation_key(LV_KEY_LEFT);
+    if(!expect_simulator_state(app_shell.route() == ShellRoute::Help,
+                               "About must link back to Help")) return false;
+    handle_navigation_key(0x08U);
+    if(!expect_simulator_state(app_shell.route() == ShellRoute::Settings,
+                               "Help Back must restore its caller")) return false;
+
+    app_shell.setSettingsSelection(static_cast<std::size_t>(SettingsItem::DisplayInput));
+    handle_navigation_key(LV_KEY_ENTER);
+    const std::uint8_t original_display_brightness = app_settings.display_brightness;
+    handle_navigation_key(LV_KEY_RIGHT);
+    if(!expect_simulator_state(app_shell.route() == ShellRoute::DisplayInput &&
+                               app_settings.display_brightness != original_display_brightness,
+                               "Display settings must adjust the selected brightness")) return false;
+    const bool gps_was_enabled = app_settings.gps_enabled;
+    handle_navigation_key(LV_KEY_DOWN);
+    handle_navigation_key(LV_KEY_DOWN);
+    handle_navigation_key(LV_KEY_RIGHT);
+    if(!expect_simulator_state(display_input_selection == 2U &&
+                               app_settings.gps_enabled != gps_was_enabled,
+                               "Display & Input must expose the optional GPS toggle")) return false;
+    handle_navigation_key(LV_KEY_DOWN);
+    handle_navigation_key(LV_KEY_RIGHT);
+    if(!expect_simulator_state(display_input_selection == 3U &&
+                               app_settings.resume_last_view,
+                               "Display & Input must expose startup-view behavior")) return false;
+    handle_navigation_key(LV_KEY_DOWN);
+    handle_navigation_key(LV_KEY_DOWN);
+    if(!expect_simulator_state(display_input_selection == 5U,
+                               "Display & Input must select the INPUTS row")) return false;
+    const std::uint8_t brightness_before_inputs = app_settings.display_brightness;
+    const bool simulate_before_inputs = app_settings.simulate_mode;
+    handle_navigation_key(LV_KEY_RIGHT);
+    if(!expect_simulator_state(display_input_selection == 5U &&
+                               app_settings.display_brightness == brightness_before_inputs &&
+                               app_settings.simulate_mode == simulate_before_inputs,
+                               "INPUTS is status-only and must not mutate settings")) return false;
+    handle_touch_tap(160, static_cast<std::uint16_t>(kSettingsFirstY) + 8U);
+    if(!expect_simulator_state(display_input_selection == 0U,
+                               "Display BRIGHTNESS row must stay a hit target")) return false;
+    handle_touch_tap(160, static_cast<std::uint16_t>(
+                              kSettingsFirstY + kSettingsRowH * 5 + 8));
+    if(!expect_simulator_state(display_input_selection == 5U,
+                               "Display INPUTS row must be a hit target")) return false;
+    handle_touch_tap(20, static_cast<std::uint16_t>(kEventBackY) + 8U);
+    if(!expect_simulator_state(app_shell.route() == ShellRoute::Settings,
+                               "Display BACK ESC chip must return to Settings")) return false;
+
+    // Channel keys: the whole point is that a key an operator was handed can be
+    // typed in, named, found again and taken away, without the key itself ever
+    // being readable back off the deck.
+    handle_touch_tap(static_cast<std::uint16_t>(kChannelKeyChipX + 8),
+                     static_cast<std::uint16_t>(kEventBackY) + 8U);
+    if(!expect_simulator_state(channel_keys_open && channel_keys.empty(),
+                               "the CHANNEL KEYS chip must open an empty key list")) return false;
+    handle_navigation_key(LV_KEY_ENTER);
+    if(!expect_simulator_state(channel_key_page == ChannelKeyPage::EnterKey,
+                               "the ADD A KEY row must open key entry")) return false;
+    handle_navigation_key(LV_KEY_ENTER);
+    if(!expect_simulator_state(channel_key_page == ChannelKeyPage::EnterKey &&
+                               channel_key_notice[0] != '\0',
+                               "an empty key must be refused with a reason")) return false;
+    handle_navigation_key('z');
+    if(!expect_simulator_state(channel_key_digit_count == 0U,
+                               "key entry must refuse anything that is not a hex digit")) return false;
+    const char *typed_key = "0123456789abcdeffedcba9876543210";
+    for(std::size_t index = 0; typed_key[index] != '\0'; ++index) {
+        handle_navigation_key(static_cast<std::uint32_t>(typed_key[index]));
+    }
+    if(!expect_simulator_state(channel_key_digit_count == 32U,
+                               "key entry must accept a full 32 digit key")) return false;
+    handle_navigation_key(LV_KEY_ENTER);
+    if(!expect_simulator_state(channel_key_page == ChannelKeyPage::EnterName,
+                               "a complete key must lead to naming it")) return false;
+    const char *typed_name = "FIELD TEAM";
+    for(std::size_t index = 0; typed_name[index] != '\0'; ++index) {
+        handle_navigation_key(static_cast<std::uint32_t>(typed_name[index]));
+    }
+    handle_navigation_key(LV_KEY_ENTER);
+    if(!expect_simulator_state(channel_key_page == ChannelKeyPage::List &&
+                               channel_keys.size() == 1U &&
+                               channel_keys.name(0U) != nullptr &&
+                               std::strcmp(channel_keys.name(0U), "FIELD TEAM") == 0 &&
+                               channel_key_digit_count == 0U,
+                               "naming a key must store it and clear the typed digits")) {
+        return false;
+    }
+    {
+        // The stored key must be the bytes that were typed, and the payload
+        // reader must be able to open a channel sealed with it.
+        const std::uint8_t *stored = channel_keys.channelKeyBytes(0U);
+        std::uint8_t expected[kChannelKeySize]{};
+        if(!expect_simulator_state(stored != nullptr &&
+                                   parseChannelKeyHex(typed_key, expected, sizeof(expected)) &&
+                                   std::memcmp(stored, expected, sizeof(expected)) == 0,
+                                   "a stored key must be exactly the digits typed")) {
+            return false;
+        }
+    }
+    handle_navigation_key(LV_KEY_ENTER);
+    if(!expect_simulator_state(channel_key_page == ChannelKeyPage::Actions,
+                               "a stored key row must offer rename and remove")) return false;
+    handle_navigation_key(LV_KEY_ENTER);
+    if(!expect_simulator_state(channel_key_page == ChannelKeyPage::EnterName &&
+                               channel_key_renaming &&
+                               std::strcmp(channel_key_name, "FIELD TEAM") == 0,
+                               "rename must start from the existing name")) return false;
+    handle_navigation_key(0x08U);
+    handle_navigation_key(0x08U);
+    handle_navigation_key(0x08U);
+    handle_navigation_key(0x08U);
+    handle_navigation_key(LV_KEY_ENTER);
+    if(!expect_simulator_state(channel_key_page == ChannelKeyPage::EnterName &&
+                               channel_key_notice[0] != '\0' &&
+                               std::strcmp(channel_keys.name(0U), "FIELD TEAM") == 0,
+                               "a name ending in a space must be refused and change nothing")) {
+        return false;
+    }
+    handle_navigation_key(0x08U);
+    handle_navigation_key(LV_KEY_ENTER);
+    if(!expect_simulator_state(channel_key_page == ChannelKeyPage::List &&
+                               channel_keys.name(0U) != nullptr &&
+                               std::strcmp(channel_keys.name(0U), "FIELD") == 0,
+                               "an accepted rename must replace the stored name")) {
+        return false;
+    }
+    handle_navigation_key(LV_KEY_ENTER);
+    handle_navigation_key(LV_KEY_DOWN);
+    handle_navigation_key(LV_KEY_ENTER);
+    if(!expect_simulator_state(channel_key_page == ChannelKeyPage::ConfirmRemove &&
+                               !channel_key_remove_confirmed,
+                               "removing a key must ask, and must default to keeping it")) {
+        return false;
+    }
+    handle_navigation_key(LV_KEY_ENTER);
+    if(!expect_simulator_state(channel_key_page == ChannelKeyPage::Actions &&
+                               channel_keys.size() == 1U,
+                               "the safe removal default must keep the key")) return false;
+    handle_navigation_key(LV_KEY_ENTER);
+    handle_navigation_key(LV_KEY_DOWN);
+    handle_navigation_key(LV_KEY_ENTER);
+    if(!expect_simulator_state(channel_key_page == ChannelKeyPage::List &&
+                               channel_keys.empty(),
+                               "a confirmed removal must take the key away")) return false;
+    handle_navigation_key(LV_KEY_ESC);
+    if(!expect_simulator_state(!channel_keys_open &&
+                               app_shell.route() == ShellRoute::Settings,
+                               "Back from the key list must return to the Settings menu")) {
+        return false;
+    }
+    handle_navigation_key(LV_KEY_RIGHT);
+    if(!expect_simulator_state(channel_keys_open,
+                               "right on the Settings menu must open the key list")) return false;
+    handle_navigation_key(LV_KEY_LEFT);
+    if(!expect_simulator_state(!channel_keys_open,
+                               "left must come back off the key list")) return false;
+
+    // ── Speaking on a channel you were let into ─────────────────────────────
+    // A stored key used to be a decryption and nothing more: keyed text was
+    // kept out of Chat because the only Send button available would have
+    // answered under the public PSK. These steps hold the replacement to the
+    // wall -- a key owns a conversation, that conversation is bound to the key
+    // material rather than to its name or its slot, and nothing crosses
+    // between it and the public thread in either direction.
+    {
+        const std::size_t saved_log_count = chat_log_count;
+        const std::size_t saved_log_start = chat_log_start;
+        chat_log_count = 0U;
+        chat_log_start = 0U;
+
+        std::uint8_t ridge[kChannelKeySize]{};
+        std::uint8_t river[kChannelKeySize]{};
+        std::size_t ridge_slot = 0U;
+        std::size_t river_slot = 0U;
+        char ridge_fp[kChannelKeyFingerprintDigits + 1]{};
+        char river_fp[kChannelKeyFingerprintDigits + 1]{};
+        const bool staged =
+            parseChannelKeyHex("8a1c0f43d29b57e6104fb8237ce5a90d", ridge, sizeof(ridge)) &&
+            parseChannelKeyHex("2f6b90c4137ade58bb0142e79c63f5d1", river, sizeof(river)) &&
+            channel_keys.add("NORTH RIDGE", ridge, sizeof(ridge), ridge_slot) ==
+                ChannelKeyResult::Ok &&
+            channel_keys.add("RIVER", river, sizeof(river), river_slot) ==
+                ChannelKeyResult::Ok &&
+            channel_keys.fingerprint(ridge_slot, ridge_fp, sizeof(ridge_fp)) &&
+            channel_keys.fingerprint(river_slot, river_fp, sizeof(river_fp));
+        if(!expect_simulator_state(staged,
+                                   "two channel keys must stage for the keyed chat test")) {
+            return false;
+        }
+
+        open_field_tab(FieldTab::Chat);
+        if(!expect_simulator_state(chat_peer_count >= 3U &&
+                                   chat_peers[0].key_fp[0] == '\0' &&
+                                   std::strcmp(chat_peers[0].name, "EVERYONE") == 0 &&
+                                   std::strcmp(chat_peers[1].name, "NORTH RIDGE") == 0 &&
+                                   std::strcmp(chat_peers[1].key_fp, ridge_fp) == 0 &&
+                                   std::strcmp(chat_peers[2].name, "RIVER") == 0 &&
+                                   std::strcmp(chat_peers[2].key_fp, river_fp) == 0,
+                                   "each stored key must own a thread, and EVERYONE must keep "
+                                   "the public one")) {
+            return false;
+        }
+
+        // How many lines a given thread would draw. The same predicate the
+        // screen filters on, so the assertions below are about what an
+        // operator can actually see.
+        const auto visible_in = [](std::size_t thread) noexcept {
+            std::size_t count = 0U;
+            for(std::size_t index = 0; index < chat_log_count; ++index) {
+                const std::size_t slot = (chat_log_start + index) % kChatLogCapacity;
+                if(chat_line_belongs_to(chat_log[slot], chat_peers[thread])) ++count;
+            }
+            return count;
+        };
+
+        chat_peer_index = 0U;
+        build_current_screen();
+        handle_navigation_key('\t');
+        if(!expect_simulator_state(chat_peer_index == 1U,
+                                   "TAB must move from EVERYONE onto the first keyed thread")) {
+            return false;
+        }
+        const char *ridge_text = "MOVING TO THE SADDLE";
+        for(std::size_t index = 0; ridge_text[index] != '\0'; ++index) {
+            handle_navigation_key(static_cast<std::uint32_t>(ridge_text[index]));
+        }
+        handle_navigation_key(LV_KEY_ENTER);
+        if(!expect_simulator_state(chat_log_count == 1U && chat_log[0].mine &&
+                                   std::strcmp(chat_log[0].text, ridge_text) == 0 &&
+                                   std::strcmp(chat_log[0].key_name, "NORTH RIDGE") == 0 &&
+                                   std::strcmp(chat_log[0].key_fp, ridge_fp) == 0,
+                                   "a message composed on a keyed thread must be sealed and "
+                                   "stamped with that key")) {
+            return false;
+        }
+        if(!expect_simulator_state(visible_in(0U) == 0U && visible_in(1U) == 1U &&
+                                   visible_in(2U) == 0U,
+                                   "a keyed message must show in its own thread and in no other")) {
+            return false;
+        }
+
+        chat_push("RANGER", "ANYONE ON LONGFAST", false, 0xffffffffU, "09:14");
+        if(!expect_simulator_state(visible_in(0U) == 1U && visible_in(1U) == 1U,
+                                   "a public message must stay in EVERYONE")) return false;
+        chat_push("FJELL", "SADDLE IS CLEAR", false, 0xffffffffU, "09:20", 0U, false,
+                  "NORTH RIDGE", ridge_fp);
+        if(!expect_simulator_state(visible_in(0U) == 1U && visible_in(1U) == 2U &&
+                                   chat_peers[0].unread == 1U && chat_peers[1].unread == 0U,
+                                   "a keyed message must join its channel's thread, and only "
+                                   "the thread nobody is reading must count as unread")) {
+            return false;
+        }
+
+        if(!expect_simulator_state(channel_keys.rename(ridge_slot, "RIDGE") ==
+                                       ChannelKeyResult::Ok,
+                                   "a stored key must be renamable")) return false;
+        build_current_screen();
+        if(!expect_simulator_state(std::strcmp(chat_peers[1].name, "RIDGE") == 0 &&
+                                   std::strcmp(chat_peers[1].key_fp, ridge_fp) == 0 &&
+                                   visible_in(1U) == 2U,
+                                   "a renamed key must keep its conversation, because the "
+                                   "conversation is bound to the key and not to its label")) {
+            return false;
+        }
+
+        if(!expect_simulator_state(channel_keys.remove(ridge_slot) == ChannelKeyResult::Ok,
+                                   "a stored key must be removable")) return false;
+        build_current_screen();
+        if(!expect_simulator_state(chat_peer_index == 0U &&
+                                   std::strcmp(chat_peers[1].name, "RIVER") == 0 &&
+                                   visible_in(0U) == 1U && visible_in(1U) == 0U,
+                                   "removing a key must close its thread and leave the operator "
+                                   "on EVERYONE, not on whichever thread took its place")) {
+            return false;
+        }
+        const std::uint8_t *gone_key = nullptr;
+        const char *gone_name = nullptr;
+        if(!expect_simulator_state(!channel_key_for_fingerprint(ridge_fp, gone_key, gone_name) &&
+                                   gone_key == nullptr && gone_name == nullptr,
+                                   "a removed key's fingerprint must resolve to nothing, so a "
+                                   "send on its thread cannot fall back to the public key")) {
+            return false;
+        }
+
+        std::uint8_t impostor[kChannelKeySize]{};
+        std::size_t impostor_slot = 0U;
+        if(!expect_simulator_state(
+               parseChannelKeyHex("ffeeddccbbaa99887766554433221100", impostor,
+                                  sizeof(impostor)) &&
+                   channel_keys.add("RIDGE", impostor, sizeof(impostor), impostor_slot) ==
+                       ChannelKeyResult::Ok,
+               "a new key may reuse a removed key's name")) {
+            return false;
+        }
+        build_current_screen();
+        std::size_t impostor_thread = 0U;
+        for(std::size_t index = 1; index < chat_peer_count; ++index) {
+            if(std::strcmp(chat_peers[index].name, "RIDGE") != 0) continue;
+            impostor_thread = index;
+            break;
+        }
+        if(!expect_simulator_state(impostor_thread != 0U && visible_in(impostor_thread) == 0U,
+                                   "a different key wearing an old key's name must not inherit "
+                                   "the conversation that old key opened")) {
+            return false;
+        }
+
+        channel_keys.clear();
+        chat_log_count = saved_log_count;
+        chat_log_start = saved_log_start;
+        chat_peer_index = 0U;
+        chat_open = false;
+        field_tab = FieldTab::Lily;
+        (void)app_shell.replace(ShellRoute::Settings);
+        build_current_screen();
+        if(!expect_simulator_state(app_shell.route() == ShellRoute::Settings &&
+                                   channel_keys.empty(),
+                                   "the keyed chat test must leave Settings and an empty key "
+                                   "list behind it")) {
+            return false;
+        }
+    }
+
+    app_shell.setSettingsSelection(static_cast<std::size_t>(SettingsItem::ResetSetup));
+    handle_navigation_key(LV_KEY_ENTER);
+    if(!expect_simulator_state(app_shell.route() == ShellRoute::ResetConfirmation,
+                               "Run Setup Again must require confirmation")) return false;
+    handle_navigation_key(LV_KEY_ENTER);
+    if(!expect_simulator_state(app_shell.route() == ShellRoute::Settings && onboarding_complete,
+                               "the safe reset default must preserve setup")) return false;
+    app_shell.setSettingsSelection(static_cast<std::size_t>(SettingsItem::ResetSetup));
+    handle_navigation_key(LV_KEY_ENTER);
+    if(!expect_simulator_state(!reset_confirmation_yes,
+                               "reopening Reset Setup must focus the safe NO choice")) return false;
+    handle_navigation_key(LV_KEY_DOWN);
+    handle_navigation_key(LV_KEY_ENTER);
+    if(!expect_simulator_state(app_shell.route() == ShellRoute::OnboardingWelcome &&
+                               !onboarding_complete && !app_settings.onboarding_complete,
+                               "confirmed reset must return to first-run setup")) return false;
+
+    app_settings = defaultAppSettings();
+    app_settings.onboarding_version = kAppSettingsOnboardingVersion;
+    app_settings.onboarding_complete = true;
+    onboarding_complete = true;
+    app_shell.closeToAnalyzer();
+    current_screen = Screen::traffic;
+    build_current_screen();
+    const std::size_t starting_traffic_selection = simulator_traffic_selection;
+    handle_navigation_key(LV_KEY_DOWN);
+    if(!expect_simulator_state(current_screen == Screen::traffic &&
+                               simulator_traffic_selection == starting_traffic_selection + 1U,
+                               "Down must move the Traffic focus")) return false;
+    handle_navigation_key(LV_KEY_UP);
+    if(!expect_simulator_state(simulator_traffic_selection == starting_traffic_selection,
+                               "Up must move the Traffic focus")) return false;
+
+    handle_navigation_key(LV_KEY_ENTER);
+    if(!expect_simulator_state(current_screen == Screen::packet_detail &&
+                               simulator_packet_detail_sample_valid && packet_detail_tab == 0U,
+                               "Enter must open the focused Packet Detail")) return false;
+    DecodedPacket inspector_decoded{};
+    if(!expect_simulator_state(
+            decode_simulator_packet(simulator_packet_detail_sample, inspector_decoded) &&
+            inspector_decoded.protocol == ProtocolId::Meshtastic &&
+            inspector_decoded.state == DecodeState::HeaderOnly &&
+            inspector_decoded.hasField(FieldSource) &&
+            inspector_decoded.hasField(FieldPacketId) &&
+            inspector_decoded.payload_offset == simulator_packet_detail_sample.payload_offset &&
+            inspector_decoded.payload_length == simulator_packet_detail_sample.payload_bytes,
+            "Packet Detail must use a real decoder-consistent structural frame")) return false;
+    handle_navigation_key(LV_KEY_RIGHT);
+    if(!expect_simulator_state(packet_detail_tab == 1U,
+                               "Packet Detail must expose RF metadata")) return false;
+    if(!expect_simulator_state(
+            simulator_packet_detail_sample.preamble_symbols > 0U &&
+            simulator_packet_detail_sample.sync_word == 0x002bU &&
+            simulator_packet_detail_sample.profile_id == 1U &&
+            simulator_packet_detail_sample.airtime_us > 0U,
+            "Packet RF must retain capture-time preamble, sync, profile and airtime")) return false;
+    handle_navigation_key(LV_KEY_RIGHT);
+    if(!expect_simulator_state(packet_detail_tab == 2U,
+                               "Packet Detail must expose decoder analysis")) return false;
+    if(!expect_simulator_state(
+            inspector_decoded.present_fields != FieldNone &&
+            inspector_decoded.protocol_flags ==
+                static_cast<std::uint32_t>(simulator_packet_detail_sample.byteAt(12U)),
+            "Packet DEC must expose the real decoder fields and flags")) return false;
+    handle_navigation_key(LV_KEY_RIGHT);
+    if(!expect_simulator_state(packet_detail_tab == 3U,
+                               "Packet Detail must expose a paged hex view")) return false;
+    handle_navigation_key(LV_KEY_DOWN);
+    if(!expect_simulator_state(packet_detail_byte_offset == 40U,
+                               "Packet Detail Down must show the second HEX page")) return false;
+    handle_navigation_key(LV_KEY_DOWN);
+    if(!expect_simulator_state(packet_detail_byte_offset == 80U,
+                               "Packet Detail must reach the bounded final HEX page")) return false;
+    handle_navigation_key(LV_KEY_DOWN);
+    if(!expect_simulator_state(packet_detail_byte_offset == 80U,
+                               "Packet Detail must not move beyond the final page")) return false;
+    handle_navigation_key(LV_KEY_RIGHT);
+    if(!expect_simulator_state(packet_detail_tab == 4U,
+                               "Packet Detail must expose raw capture provenance")) return false;
+    handle_navigation_key(0x08U);
+    if(!expect_simulator_state(current_screen == Screen::traffic,
+                               "Back must return from Packet Detail")) return false;
+
+    for(std::size_t step = 0U;
+        step < simulator::kTrafficHistoryCapacity && simulator_traffic_selection < 16U;
+        ++step) {
+        handle_navigation_key(LV_KEY_DOWN);
+    }
+    const std::uint64_t retained_selection = simulator_traffic_selected_sequence;
+    if(!expect_simulator_state(simulator_traffic_selection == 16U &&
+                               retained_selection != 0U,
+                               "Traffic must scroll beyond its first fifteen retained rows")) {
+        return false;
+    }
+    const std::uint64_t traffic_generation_before =
+        simulator_live_telemetry.traffic().generation;
+    for(std::size_t step = 0U; step < 4U; ++step) {
+        advance_simulator_live_data(1000U);
+    }
+    if(!expect_simulator_state(
+            simulator_live_telemetry.traffic().generation > traffic_generation_before &&
+            simulator_traffic_selected_sequence == retained_selection &&
+            resolve_simulator_traffic_selection() > 16U,
+            "a live arrival must not change the selected retained packet")) return false;
+    handle_navigation_key(LV_KEY_ENTER);
+    if(!expect_simulator_state(current_screen == Screen::packet_detail &&
+                               simulator_packet_detail_sample.sequence == retained_selection,
+                               "Packet Detail must bind to the stable retained selection")) return false;
+    handle_navigation_key(0x08U);
+    simulator_traffic_selection = 5U;
+    const simulator::TrafficSample *reset_selection = simulator_matching_sample(5U);
+    simulator_traffic_selected_sequence =
+        reset_selection == nullptr ? 0U : reset_selection->sequence;
+    build_current_screen();
+    handle_touch_tap(20U, 168U);
+    if(!expect_simulator_state(current_screen == Screen::packet_detail &&
+                               simulator_packet_detail_selection == 7U,
+                               "tapping a Traffic row must open the tapped packet")) return false;
+    handle_navigation_key(0x08U);
+
+    handle_navigation_key('9');
+    if(!expect_simulator_state(current_screen == Screen::protocols,
+                               "direct key 9 must open Protocols")) return false;
+    {
+        const ProtocolHealthSnapshot health = current_protocol_health();
+        std::uint32_t partition_total = 0U;
+        for(const std::uint32_t frames : health.rows) partition_total += frames;
+        if(!expect_simulator_state(
+                partition_total == health.total &&
+                health.decoded == health.rows[0] + health.rows[1] + health.rows[2] +
+                                  health.rows[3] &&
+                (health.rows[4] == 0U || health.health_metrics_available[4]),
+                                   "Protocol rows must be an exclusive partition")) return false;
+    }
+    handle_navigation_key(LV_KEY_DOWN);
+    if(!expect_simulator_state(protocols_selection == 1U,
+                               "Protocols Down must move the focused class")) return false;
+    handle_navigation_key(LV_KEY_ENTER);
+    if(!expect_simulator_state(current_screen == Screen::protocol_detail,
+                               "Protocols Enter must open class health detail")) return false;
+    handle_navigation_key(LV_KEY_ENTER);
+    if(!expect_simulator_state(current_screen == Screen::traffic && traffic_filter.active() &&
+                               traffic_filter.protocol == TrafficProtocolPredicate::MeshCore,
+                               "Protocol Detail Enter must filter Traffic to its class")) return false;
+    handle_navigation_key('X');
+    if(!expect_simulator_state(current_screen == Screen::traffic_filter,
+                               "Traffic must expose its filter tool")) return false;
+    handle_navigation_key(LV_KEY_RIGHT);
+    if(!expect_simulator_state(traffic_filter.protocol == TrafficProtocolPredicate::Reticulum,
+                               "Traffic Filter must cycle protocol predicates")) return false;
+    handle_navigation_key('R');
+    handle_navigation_key(LV_KEY_ENTER);
+    if(!expect_simulator_state(current_screen == Screen::traffic && !traffic_filter.active(),
+                               "Traffic Filter reset must restore the complete inspection list")) return false;
+    handle_navigation_key('T');
+    if(!expect_simulator_state(current_screen == Screen::timeline,
+                               "direct key T must open Timeline")) return false;
+    handle_navigation_key(LV_KEY_DOWN);
+    if(!expect_simulator_state(timeline_filter_selection == 1U,
+                               "Timeline Down must select a protocol filter")) return false;
+    handle_navigation_key('K');
+    if(!expect_simulator_state(timeline_filter_selection == 2U,
+                               "Timeline K must select MCORE")) return false;
+    handle_navigation_key('A');
+    if(!expect_simulator_state(timeline_filter_selection == 0U,
+                               "Timeline A must select ALL")) return false;
+    handle_navigation_key('C');
+    if(!expect_simulator_state(chat_open, "direct key C must open Chat")) return false;
+    handle_navigation_key('g');
+    handle_navigation_key('m');
+    handle_navigation_key(LV_KEY_ENTER);
+    if(!expect_simulator_state(chat_open && chat_log_count > 0U &&
+                               chat_draft_len == 0U,
+                               "Chat Enter must send the draft and keep the screen open"))
+        return false;
+    handle_navigation_key(LV_KEY_ESC);
+    if(!expect_simulator_state(!chat_open, "ESC must close Chat")) return false;
+
+    handle_navigation_key('2');
+    if(!expect_simulator_state(current_screen == Screen::spectrum,
+                               "direct key 2 must open Spectrum")) return false;
+    handle_navigation_key('D');
+    if(!expect_simulator_state(spectrum_scan_mode == SpectrumScanMode::DeepBand,
+                               "Spectrum D must select DEEP")) return false;
+    handle_navigation_key('U');
+    if(!expect_simulator_state(spectrum_scan_mode == SpectrumScanMode::FastNarrow,
+                               "Spectrum U must select FAST")) return false;
+    {
+        const SpectrumSweepRequest eu_request = spectrum_request_for_profile(
+            builtinProfiles()[3U], SpectrumScanMode::DeepBand);
+        const simulator::SpectrumSnapshot &spectrum = simulator_live_telemetry.spectrum();
+        const std::uint32_t busy = simulator_spectrum_metric_frequency_hz(
+            eu_request, spectrum.busiest_frequency_khz);
+        const std::uint32_t quiet = simulator_spectrum_metric_frequency_hz(
+            eu_request, spectrum.quietest_frequency_khz);
+        if(!expect_simulator_state(busy >= eu_request.start_frequency_hz &&
+                                   busy <= eu_request.end_frequency_hz &&
+                                   quiet >= eu_request.start_frequency_hz &&
+                                   quiet <= eu_request.end_frequency_hz,
+                                   "Spectrum metrics must stay inside the active request")) return false;
+    }
+    handle_navigation_key(LV_KEY_ENTER);
+    if(!expect_simulator_state(app_shell.route() == ShellRoute::SpectrumConfirmation &&
+                               !simulator_spectrum_scanning,
+                               "the first scan must explain that packet capture pauses")) return false;
+    handle_navigation_key(LV_KEY_DOWN);
+    handle_navigation_key(LV_KEY_ENTER);
+    if(!expect_simulator_state(app_shell.route() == ShellRoute::Analyzer &&
+                               simulator_spectrum_scanning &&
+                               app_settings.spectrum_warning_acknowledged,
+                               "confirming the warning must start the simulated spectrum scan")) return false;
+    handle_navigation_key(LV_KEY_ENTER);
+    if(!expect_simulator_state(!simulator_spectrum_scanning,
+                               "Enter must cancel the simulated spectrum scan")) return false;
+
+    handle_navigation_key('3');
+    if(!expect_simulator_state(current_screen == Screen::nodes,
+                               "direct key 3 must open Nodes")) return false;
+    handle_navigation_key(LV_KEY_DOWN);
+    if(!expect_simulator_state(simulator_node_selection == 3,
+                               "Down must move the Nodes focus")) return false;
+    const std::uint32_t anchored_node_id = simulator_node_selected_id;
+    for(std::size_t second = 0U; second < 12U; ++second) {
+        advance_simulator_live_data(1000U);
+    }
+    (void)resolve_simulator_node_selection();
+    const simulator::NodeSnapshot *anchored_node =
+        simulator_established_node(simulator_node_selection);
+    if(!expect_simulator_state(
+            anchored_node_id != 0U && anchored_node != nullptr &&
+            anchored_node->id == anchored_node_id,
+            "Nodes focus must stay anchored to identity while new nodes arrive")) return false;
+    handle_navigation_key(LV_KEY_ENTER);
+    if(!expect_simulator_state(current_screen == Screen::node_detail,
+                               "Enter must open Node Detail")) return false;
+    handle_navigation_key(0x08U);
+    if(!expect_simulator_state(current_screen == Screen::nodes,
+                               "Back must return from Node Detail")) return false;
+    const std::size_t visible_node_count = simulator_established_node_count();
+    const std::size_t last_visible_row =
+        kNodesVisible == 0U ? 0U : kNodesVisible - 1U;
+    const std::size_t tapped_node_row = visible_node_count > last_visible_row
+        ? last_visible_row : (visible_node_count == 0U ? 0U : visible_node_count - 1U);
+    const simulator::NodeSnapshot *tapped_node =
+        simulator_established_node(tapped_node_row);
+    // Derive the row from the layout constants: the pinned THIS DEVICE row
+    // moved the peer list, and a hardcoded 48 silently tapped the wrong row.
+    handle_touch_tap(20U, static_cast<std::uint16_t>(
+        kNodesFirstY + static_cast<lv_coord_t>(tapped_node_row) * kNodesRowH));
+    if(!expect_simulator_state(current_screen == Screen::node_detail &&
+                               simulator_node_selection == tapped_node_row &&
+                               tapped_node != nullptr &&
+                               simulator_node_detail_id == tapped_node->id,
+                               "tapping a Nodes row must open the tapped node")) return false;
+    handle_navigation_key(0x08U);
+
+    // The map only plots peers when GPS is on and nodes have actually been
+    // heard; an earlier step in this test toggles GPS, so state it explicitly
+    // rather than depending on what ran before.
+    app_settings.gps_enabled = true;
+    for(std::size_t step = 0U; step < 8U; ++step) advance_simulator_live_data(1000U);
+    handle_navigation_key('4');
+    if(!expect_simulator_state(current_screen == Screen::map,
+                               "direct key 4 must open Map")) return false;
+    build_current_screen();
+    handle_navigation_key('D');
+    if(!expect_simulator_state(!map_satellite && !map_chart,
+                               "Map D must select the dark MAP layer")) return false;
+    handle_navigation_key('G');
+    if(!expect_simulator_state(map_chart,
+                               "Map G must select the field CHART layer")) return false;
+    handle_navigation_key('I');
+    if(!expect_simulator_state(map_satellite && !map_chart,
+                               "Map I must select SAT imagery")) return false;
+
+    // Card tiles are the only imagery that follows the operator off the baked
+    // spot, so assert the grid arithmetic rather than eyeball it. An offset
+    // sign error here is exactly what put the imagery 391 px off screen.
+    {
+        constexpr int card_zoom = 20;
+        const MapCardPlacement here = map_card_placement(37.754400, -122.447700, card_zoom);
+        const double centre_x = (static_cast<double>(here.first_x) + 0.5) *
+                                static_cast<double>(kSatelliteWidth);
+        const double centre_y = (static_cast<double>(here.first_y) + 0.5) *
+                                static_cast<double>(kSatelliteHeight);
+        const double centre_lon = map_lon_at_world_px(centre_x, card_zoom);
+        const double centre_lat = map_lat_at_world_px(centre_y, card_zoom);
+        const MapCardPlacement centred =
+            map_card_placement(centre_lat, centre_lon, card_zoom);
+        if(!expect_simulator_state(centred.first_x == here.first_x &&
+                                       centred.last_x == here.first_x &&
+                                       centred.first_y == here.first_y &&
+                                       centred.last_y == here.first_y,
+                                   "a view on a card tile centre must need only that tile")) return false;
+        if(!expect_simulator_state(centred.offset_x == 0 && centred.offset_y == 0,
+                                   "a card tile centred under the view must land at zero offset")) return false;
+        const double shifted_lon = map_lon_at_world_px(
+            centre_x + static_cast<double>(kSatelliteWidth) / 2.0, card_zoom);
+        const MapCardPlacement shifted =
+            map_card_placement(centre_lat, shifted_lon, card_zoom);
+        if(!expect_simulator_state(shifted.last_x == shifted.first_x + 1,
+                                   "a half-tile pan must draw two card columns")) return false;
+        if(!expect_simulator_state(shifted.offset_x < 0,
+                                   "the trailing card column must hang off the left edge")) return false;
+    }
+
+#if !defined(ESP_PLATFORM)
+    // End to end over the real file path. The placement maths above can be
+    // right while the naming or the load is wrong, and that combination is
+    // what an operator experiences as "the map is still blank".
+    {
+        const bool saved_satellite = map_satellite;
+        const bool saved_chart = map_chart;
+        const int saved_zoom = map_zoom;
+        const bool saved_bundled_only = map_bundled_tiles_only;
+        map_satellite = true;
+        map_chart = false;
+        map_zoom = 20;
+        map_bundled_tiles_only = true;
+        const MapCardPlacement spot = map_card_placement(37.754400, -122.447700, map_zoom);
+        const double tile_cx = (static_cast<double>(spot.first_x) + 0.5) *
+                               static_cast<double>(kSatelliteWidth);
+        const double tile_cy = (static_cast<double>(spot.first_y) + 0.5) *
+                               static_cast<double>(kSatelliteHeight);
+        const double fixture_lon = map_lon_at_world_px(tile_cx, map_zoom);
+        const double fixture_lat = map_lat_at_world_px(tile_cy, map_zoom);
+        char kind_dir[192]{};
+        std::snprintf(kind_dir, sizeof(kind_dir), "%s/sat", kMapCardRoot);
+        char zoom_dir[208]{};
+        std::snprintf(zoom_dir, sizeof(zoom_dir), "%s/z%d", kind_dir, map_zoom);
+        char path[256]{};
+        std::snprintf(path, sizeof(path), "%s/%ld_%ld.rgb565", zoom_dir, spot.first_x,
+                      spot.first_y);
+        (void)::mkdir(kMapCardRoot, 0755);
+        (void)::mkdir(kind_dir, 0755);
+        (void)::mkdir(zoom_dir, 0755);
+        constexpr std::uint16_t fixture_colour = 0xF81FU;  // magenta appears nowhere else
+        bool wrote_fixture = false;
+        {
+            // Written a row at a time: a whole tile is 128 kB and this runs on
+            // the stack in a test, not in the render path.
+            std::array<std::uint16_t, kSatelliteWidth> row{};
+            row.fill(fixture_colour);
+            FILE *handle = std::fopen(path, "wb");
+            if (handle != nullptr) {
+                wrote_fixture = true;
+                for (lv_coord_t line = 0; line < kSatelliteHeight; ++line) {
+                    if (std::fwrite(row.data(), sizeof(std::uint16_t), row.size(), handle) !=
+                        row.size()) {
+                        wrote_fixture = false;
+                        break;
+                    }
+                }
+                std::fclose(handle);
+            }
+        }
+        bool card_reached_screen = false;
+        if (wrote_fixture) {
+            satellite_ready = false;
+            satellite_cache_key[0] = '\0';
+            const bool imagery = ensure_field_map(fixture_lat, fixture_lon);
+            const std::uint16_t *painted = satellite_pixel_ptr();
+            card_reached_screen =
+                imagery && painted != nullptr &&
+                painted[static_cast<std::size_t>(kSatelliteHeight / 2) * kSatelliteWidth +
+                        static_cast<std::size_t>(kSatelliteWidth / 2)] == fixture_colour;
+            (void)std::remove(path);
+        }
+        (void)::rmdir(zoom_dir);
+        (void)::rmdir(kind_dir);
+        (void)::rmdir(kMapCardRoot);
+        map_satellite = saved_satellite;
+        map_chart = saved_chart;
+        map_zoom = saved_zoom;
+        map_bundled_tiles_only = saved_bundled_only;
+        satellite_ready = false;
+        satellite_cache_key[0] = '\0';
+        if(!expect_simulator_state(wrote_fixture,
+                                   "the card fixture tile must be writable")) return false;
+        if(!expect_simulator_state(card_reached_screen,
+                                   "a card tile on disk must paint the map")) return false;
+    }
+#endif
+
+    // The trackball moves the map. Dragging with a fingertip is imprecise at
+    // deep zoom and hides the screen behind a hand; rolling does neither.
+    {
+        map_pan_east_m = 0.0;
+        map_pan_north_m = 0.0;
+        map_panned = false;
+        map_popup.open = false;
+        handle_navigation_key(LV_KEY_RIGHT);
+        if(!expect_simulator_state(map_panned && map_pan_east_m > 0.0,
+                                   "trackball right must pan the map east")) return false;
+        const double east_after_right = map_pan_east_m;
+        handle_navigation_key(LV_KEY_LEFT);
+        if(!expect_simulator_state(map_pan_east_m < east_after_right,
+                                   "trackball left must pan back the other way")) return false;
+        handle_navigation_key(LV_KEY_UP);
+        if(!expect_simulator_state(map_pan_north_m > 0.0,
+                                   "trackball up must pan the map north")) return false;
+        if(!expect_simulator_state(current_screen == Screen::map,
+                                   "panning must not leave the map")) return false;
+        // A click steps the zoom inward through the four stops and wraps
+        // back out past the deepest; it must never navigate away or drop the
+        // pan the operator just made.
+        const int zoom_before_click = map_zoom;
+        handle_navigation_key(LV_KEY_ENTER);
+        if(!expect_simulator_state(map_zoom != zoom_before_click,
+                                   "clicking the trackball must step the zoom")) return false;
+        if(!expect_simulator_state(map_panned && current_screen == Screen::map,
+                                   "the zoom click must keep the pan and the map")) return false;
+        map_zoom = 19;
+        handle_navigation_key(LV_KEY_ENTER);
+        if(!expect_simulator_state(map_zoom == 10,
+                                   "past the deepest stop the click must swing back out wide")) return false;
+    }
+
+    // Edge markers point at heard nodes beyond the view. The clamp is pure so
+    // its boundaries are asserted here -- an edge marker that lands outside
+    // the map area is worse than the silent clipping it replaced.
+    {
+        const MapEdgePoint north = map_edge_point(0.0, -500.0, 160, 124, 10, 264, 56, 200);
+        if(!expect_simulator_state(north.y == 56 && north.x == 160,
+                                   "a node due north must mark the top edge at centre x")) return false;
+        const MapEdgePoint east = map_edge_point(900.0, 0.0, 160, 124, 10, 264, 56, 200);
+        if(!expect_simulator_state(east.x == 264 && east.y == 124,
+                                   "a node due east must mark the right edge at centre y")) return false;
+        const MapEdgePoint diag = map_edge_point(400.0, 400.0, 160, 124, 10, 264, 56, 200);
+        if(!expect_simulator_state(diag.x >= 10 && diag.x <= 264 && diag.y >= 56 &&
+                                       diag.y <= 200,
+                                   "a diagonal edge mark must stay inside the map area")) return false;
+        if(!expect_simulator_state(diag.y == 200,
+                                   "a 45-degree mark on a wide view must hit the nearer edge")) return false;
+        const MapEdgePoint still = map_edge_point(0.0, 0.0, 160, 124, 10, 264, 56, 200);
+        if(!expect_simulator_state(still.x == 160 && still.y == 124,
+                                   "a zero direction must stay at the centre")) return false;
+    }
+
+    // Keys that two handlers both answer to, where the first one returns.
+    // Chat took C and silently killed coding-rate tuning; moving coding rate
+    // to R then silently killed the Traffic Filter reset, which also answers
+    // to R further down the same chain. Neither showed up as a failure
+    // anywhere, so each key is exercised here for its documented effect.
+    {
+        handle_navigation_key('1');
+        if(!expect_simulator_state(current_screen == Screen::traffic,
+                                   "direct key 1 must open Traffic")) return false;
+        handle_navigation_key('X');
+        if(!expect_simulator_state(current_screen == Screen::traffic_filter,
+                                   "X from Traffic must open the filter")) return false;
+        traffic_filter.crc = TrafficCrcPredicate::Valid;
+        handle_navigation_key('R');
+        if(!expect_simulator_state(!traffic_filter.active(),
+                                   "R on Traffic Filter must reset it, not tune the radio")) return false;
+
+        handle_navigation_key('C');
+        if(!expect_simulator_state(chat_open,
+                                   "C must open Chat")) return false;
+        chat_open = false;
+
+        // Put the map back for the assertions that follow, which zoom out in a
+        // loop until a node is visible and never terminate anywhere else.
+        current_screen = Screen::map;
+        field_tab = FieldTab::Map;
+        app_shell.closeToAnalyzer();
+        build_current_screen();
+    }
+
+    // A conversation has to survive a power cycle. The bytes that go into NVS
+    // are checked here rather than on the device, where a failed round trip
+    // shows up only as an empty chat screen after a reboot with no way to tell
+    // whether it saved wrong or loaded wrong.
+    {
+        const std::size_t saved_count = chat_log_count;
+        const std::size_t saved_start = chat_log_start;
+        static ChatLine saved_lines[kChatLogCapacity]{};
+        std::memcpy(saved_lines, chat_log, sizeof(chat_log));
+
+        chat_log_count = 0;
+        chat_log_start = 0;
+        chat_push("RANGER", "AT THE GATE", false, 0x1234abcdU, "09:14");
+        chat_push("ME", "COPY, TEN MINUTES", true, 0x1234abcdU, "09:15");
+        const std::size_t pushed = chat_log_count;
+
+        static std::uint8_t archive[kChatArchiveSize]{};
+        const std::size_t encoded = encode_chat_archive(archive, sizeof(archive));
+
+        chat_log_count = 0;
+        chat_log_start = 0;
+        std::memset(chat_log, 0, sizeof(chat_log));
+        const bool decoded = decode_chat_archive(archive, sizeof(archive));
+
+        const bool restored =
+            decoded && chat_log_count == pushed &&
+            std::strcmp(chat_log[0].from, "RANGER") == 0 &&
+            std::strcmp(chat_log[0].text, "AT THE GATE") == 0 &&
+            chat_log[0].peer == 0x1234abcdU && !chat_log[0].mine &&
+            std::strcmp(chat_log[1].text, "COPY, TEN MINUTES") == 0 && chat_log[1].mine;
+
+        // A truncated or foreign blob must be refused, not half-applied.
+        const bool rejects_short = !decode_chat_archive(archive, sizeof(archive) - 1U);
+        archive[0] ^= 0xFFU;
+        const bool rejects_foreign = !decode_chat_archive(archive, sizeof(archive));
+
+        chat_log_count = saved_count;
+        chat_log_start = saved_start;
+        std::memcpy(chat_log, saved_lines, sizeof(chat_log));
+
+        if(!expect_simulator_state(encoded == kChatArchiveSize,
+                                   "the chat archive must encode to its full size")) return false;
+        if(!expect_simulator_state(restored,
+                                   "a saved chat log must come back line for line")) return false;
+        if(!expect_simulator_state(rejects_short,
+                                   "a truncated chat archive must be refused")) return false;
+        if(!expect_simulator_state(rejects_foreign,
+                                   "a chat archive with a foreign magic must be refused")) return false;
+    }
+
+    // A finished capture has to lead somewhere. It used to end on the word
+    // COMPLETE and a START button, with everything it had just collected
+    // reachable only by knowing which other screen to open.
+    {
+        handle_navigation_key('5');
+        if(!expect_simulator_state(current_screen == Screen::survey,
+                                   "direct key 5 must open Survey")) return false;
+        build_current_screen();
+        // The boundaries, against the boxes actually drawn.
+        if(!expect_simulator_state(survey_action_screen(8) == Screen::messages &&
+                                       survey_action_screen(8 + kSurveyActW - 1) ==
+                                           Screen::messages,
+                                   "the first capture action must open the message log")) return false;
+        if(!expect_simulator_state(survey_action_screen(8 + kSurveyActW + 3) == Screen::traffic,
+                                   "the second capture action must open the packet list")) return false;
+        if(!expect_simulator_state(survey_action_screen(8 + 2 * (kSurveyActW + 3)) ==
+                                       Screen::nodes,
+                                   "the third capture action must open the node list")) return false;
+        // With no result the row is drawn muted, and must not navigate.
+        const bool ready = simulator_live_telemetry.survey().complete &&
+                           !simulator_live_telemetry.survey().running;
+        handle_touch_tap(50, static_cast<std::uint16_t>(kSurveyActY + 4));
+        if(!ready &&
+           !expect_simulator_state(current_screen == Screen::survey,
+                                   "a survey with no result must not navigate")) return false;
+        // And the log itself must build and draw rather than merely compile.
+        current_screen = Screen::messages;
+        build_current_screen();
+        if(!expect_simulator_state(current_screen == Screen::messages,
+                                   "the message log must open")) return false;
+        // WATCH: open an alert, back out, clear one, and leave by the way in.
+        handle_navigation_key('W');
+        const std::size_t watched = identity_watch()->alertCount();
+        if(!expect_simulator_state(current_screen == Screen::identity && watched == 5U,
+                                   "W must open WATCH with the staged findings")) return false;
+        handle_navigation_key(LV_KEY_ENTER);
+        if(!expect_simulator_state(identity_detail_open, "Enter must open the finding"))
+            return false;
+        handle_navigation_key(LV_KEY_DOWN);
+        handle_navigation_key('A');
+        if(!expect_simulator_state(identity_accept_armed && identity_selection == 1U,
+                                   "A must ask before accepting a key")) return false;
+        handle_navigation_key(LV_KEY_UP);
+        if(!expect_simulator_state(!identity_accept_armed,
+                                   "moving on must withdraw the question")) return false;
+        handle_navigation_key(LV_KEY_ESC);
+        if(!expect_simulator_state(!identity_detail_open && current_screen == Screen::identity,
+                                   "Back must return to the list")) return false;
+        handle_touch_tap(100, static_cast<std::uint16_t>(kEventsFirstY + 4 * kEventsRowH + 6));
+        handle_touch_tap(static_cast<std::uint16_t>(kWatchClearX + 4),
+                         static_cast<std::uint16_t>(kEventBackY + 4));
+        if(!expect_simulator_state(identity_watch()->alertCount() == watched - 1U &&
+                                       !identity_detail_open,
+                                   "CLEAR must remove the finding it was shown with")) return false;
+        handle_navigation_key(LV_KEY_ESC);
+        if(!expect_simulator_state(current_screen == Screen::events,
+                                   "Back must leave WATCH for Events")) return false;
+        handle_touch_tap(static_cast<std::uint16_t>(kWatchChipX + 10), 28);
+        if(!expect_simulator_state(current_screen == Screen::identity,
+                                   "the chip on Events must open WATCH")) return false;
+        // Put back exactly what this block found. The map assertions further
+        // down zoom out in a loop until a node is visible, and that loop never
+        // terminates if it is left on a screen where "-" is not a zoom key.
+        current_screen = Screen::map;
+        field_tab = FieldTab::Map;
+        app_shell.closeToAnalyzer();
+        build_current_screen();
+    }
+    // Peers sit hundreds of metres out, so at close zoom they are legitimately
+    // off screen. Zoom out until at least one is plotted before testing taps.
+    int map_node_hit = -1;
+    lv_coord_t map_tap_x = 0;
+    lv_coord_t map_tap_y = 0;
+    while (map_zoom > kMapZoomMin) {
+        bool visible = false;
+        for (std::size_t index = 0; index < map_hit_count; ++index) {
+            if (map_hits[index].node_index >= 0) { visible = true; break; }
+        }
+        if (visible) break;
+        handle_navigation_key('-');
+    }
+    for (std::size_t index = 0; index < map_hit_count; ++index) {
+        if (map_hits[index].node_index >= 0) {
+            map_node_hit = map_hits[index].node_index;
+            map_tap_x = map_hits[index].x;
+            map_tap_y = map_hits[index].y;
+            break;
+        }
+    }
+    if(!expect_simulator_state(map_node_hit >= 0,
+                               "the map must register at least one tappable node")) return false;
+    if (map_node_hit >= 0) {
+        // A tap opens the card over the map; the operator keeps their bearings.
+        handle_touch_tap(static_cast<std::uint16_t>(map_tap_x),
+                         static_cast<std::uint16_t>(map_tap_y));
+        if(!expect_simulator_state(map_popup.open && current_screen == Screen::map,
+                                   "tapping a map node must open the card, not leave the map")) return false;
+        if(!expect_simulator_state(map_popup.node_index == map_node_hit,
+                                   "the card must describe the node that was tapped")) return false;
+        if(!expect_simulator_state(map_popup.name[0] != '\0',
+                                   "the card must name the node")) return false;
+
+        // TELEMETRY goes to the full profile.
+        handle_touch_tap(static_cast<std::uint16_t>(kPopTelX + 4),
+                         static_cast<std::uint16_t>(kPopBtnY + 4));
+        if(!expect_simulator_state(current_screen == Screen::node_detail && !map_popup.open,
+                                   "the card's TELEMETRY button must open the node profile")) return false;
+        handle_navigation_key(0x08U);
+        if(!expect_simulator_state(current_screen == Screen::map,
+                                   "Back from a map node profile must return to Map")) return false;
+
+        // MESSAGE goes straight to a conversation with that node.
+        handle_touch_tap(static_cast<std::uint16_t>(map_tap_x),
+                         static_cast<std::uint16_t>(map_tap_y));
+        if(!expect_simulator_state(map_popup.open, "the card must reopen")) return false;
+        const std::uint32_t card_id = map_popup.id;
+        handle_touch_tap(static_cast<std::uint16_t>(kPopMsgX + 4),
+                         static_cast<std::uint16_t>(kPopBtnY + 4));
+        if(!expect_simulator_state(chat_open && !map_popup.open,
+                                   "the card's MESSAGE button must open chat")) return false;
+        if(!expect_simulator_state(chat_active_dest() == card_id,
+                                   "chat must be addressed to the node from the card")) return false;
+        handle_navigation_key(LV_KEY_LEFT);
+        if(!expect_simulator_state(current_screen == Screen::map && !chat_open,
+                                   "LEFT must leave Chat for Map and close Chat")) return false;
+
+        // Returning to Map resets the zoom, so the earlier tap point is stale.
+        // Find a currently plotted node instead of reusing old coordinates.
+        while (map_zoom > kMapZoomMin) {
+            bool visible = false;
+            for (std::size_t index = 0; index < map_hit_count; ++index) {
+                if (map_hits[index].node_index >= 0) { visible = true; break; }
+            }
+            if (visible) break;
+            handle_navigation_key('-');
+        }
+        lv_coord_t again_x = 0;
+        lv_coord_t again_y = 0;
+        bool found_again = false;
+        for (std::size_t index = 0; index < map_hit_count; ++index) {
+            if (map_hits[index].node_index < 0) continue;
+            again_x = map_hits[index].x;
+            again_y = map_hits[index].y;
+            found_again = true;
+            break;
+        }
+        if(!expect_simulator_state(found_again,
+                                   "a node must still be plotted after returning to Map")) return false;
+        handle_touch_tap(static_cast<std::uint16_t>(again_x),
+                         static_cast<std::uint16_t>(again_y));
+        if(!expect_simulator_state(map_popup.open, "the card must reopen once more")) return false;
+        // A tap on empty map dismisses it.
+        handle_touch_tap(6U, 210U);
+        if(!expect_simulator_state(!map_popup.open,
+                                   "a tap on empty map must dismiss the card")) return false;
+    }
+
+    // Zoom must reach far enough to separate two operators standing together.
+    while (map_zoom > kMapZoomMin) handle_navigation_key('-');
+    if(!expect_simulator_state(map_zoom == kMapZoomMin,
+                               "'-' must reach the minimum zoom")) return false;
+    while (map_zoom < kMapZoomMax) handle_navigation_key('+');
+    if(!expect_simulator_state(map_zoom == kMapZoomMax && kMapZoomMax >= 20,
+                               "'+' must reach a zoom deep enough to tell adjacent nodes apart")) return false;
+
+    handle_navigation_key('5');
+    if(!expect_simulator_state(current_screen == Screen::survey,
+                               "direct key 5 must open Survey")) return false;
+    handle_navigation_key(LV_KEY_ENTER);
+    if(!expect_simulator_state(simulator_survey_running,
+                               "Enter must start a consistent Survey state")) return false;
+
+    const std::uint32_t survey_elapsed_before_conflict =
+        simulator_live_telemetry.survey().elapsed_ms;
+    handle_navigation_key('2');
+    handle_navigation_key(LV_KEY_ENTER);
+    if(!expect_simulator_state(!simulator_spectrum_scanning && simulator_survey_running &&
+                               !simulator_live_telemetry.capturePaused(),
+                               "Spectrum must not take the receiver from an active Survey")) return false;
+    advance_simulator_live_data(1000U);
+    if(!expect_simulator_state(simulator_live_telemetry.survey().elapsed_ms >
+                                   survey_elapsed_before_conflict,
+                               "Survey observation time must advance only while RX is available")) {
+        return false;
+    }
+    handle_navigation_key('5');
+    handle_navigation_key(LV_KEY_ENTER);
+    if(!expect_simulator_state(!simulator_survey_running &&
+                               !simulator_live_telemetry.survey().running &&
+                               simulator_live_telemetry.survey().elapsed_ms == 0U,
+                               "Enter must cancel and discard an incomplete Survey")) return false;
+
+    handle_navigation_key('6');
+    handle_navigation_key(LV_KEY_RIGHT);
+    if(!expect_simulator_state(app_shell.route() == ShellRoute::Analyzer &&
+                               current_screen == Screen::events,
+                               "Right from Airtime must preserve the legacy Events position")) return false;
+    handle_navigation_key(LV_KEY_ENTER);
+    if(!expect_simulator_state(event_detail_open && events_scroll_offset == 0U,
+                               "Events Enter must open the full selected message")) return false;
+    handle_navigation_key(LV_KEY_DOWN);
+    if(!expect_simulator_state(event_detail_open && events_scroll_offset == 1U,
+                               "Event Detail Down must move to the next complete event")) return false;
+    handle_navigation_key(LV_KEY_ESC);
+    if(!expect_simulator_state(!event_detail_open && current_screen == Screen::events,
+                               "Event Detail Back must restore the Events list")) return false;
+    handle_navigation_key(LV_KEY_RIGHT);
+    if(!expect_simulator_state(current_screen == Screen::protocols,
+                               "Right from Events must reach Protocols")) return false;
+    handle_navigation_key(LV_KEY_RIGHT);
+    if(!expect_simulator_state(current_screen == Screen::timeline,
+                               "Right from Protocols must reach Timeline")) return false;
+    handle_navigation_key(LV_KEY_RIGHT);
+    if(!expect_simulator_state(app_shell.route() == ShellRoute::Home,
+                               "Right from the last diagnostic must open Home")) return false;
+    handle_navigation_key('1');
+    handle_navigation_key(LV_KEY_LEFT);
+    if(!expect_simulator_state(app_shell.route() == ShellRoute::Home,
+                               "Left from the first diagnostic must open Home")) return false;
+
+    std::fprintf(stderr, "Lilyshark simulator interaction test passed\n");
+    return true;
+}
+
+constexpr std::size_t simulator_frame_pixel_count =
+    static_cast<std::size_t>(theme::screen_width) *
+    static_cast<std::size_t>(theme::screen_height);
+alignas(4) std::array<std::uint16_t, simulator_frame_pixel_count> simulator_frame_buffer{};
+
+void simulator_frame_flush(lv_display_t *display, const lv_area_t *, std::uint8_t *) noexcept
+{
+    lv_display_flush_ready(display);
+}
+
+std::uint64_t hash_simulator_frame() noexcept
+{
+    // Hash logical RGB565 values in a fixed byte order so the golden output is
+    // independent of host endianness.
+    std::uint64_t hash = 14695981039346656037ULL;
+    for(const std::uint16_t pixel : simulator_frame_buffer) {
+        hash ^= static_cast<std::uint8_t>(pixel >> 8U);
+        hash *= 1099511628211ULL;
+        hash ^= static_cast<std::uint8_t>(pixel & 0xffU);
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+
+std::uint64_t hash_simulator_region(std::size_t x, std::size_t y,
+                                    std::size_t width, std::size_t height) noexcept
+{
+    std::uint64_t hash = 14695981039346656037ULL;
+    const std::size_t maximum_x = (x + width) < static_cast<std::size_t>(theme::screen_width)
+        ? x + width : static_cast<std::size_t>(theme::screen_width);
+    const std::size_t maximum_y = (y + height) < static_cast<std::size_t>(theme::screen_height)
+        ? y + height : static_cast<std::size_t>(theme::screen_height);
+    for(std::size_t row = y; row < maximum_y; ++row) {
+        for(std::size_t column = x; column < maximum_x; ++column) {
+            const std::uint16_t pixel = simulator_frame_buffer[
+                row * static_cast<std::size_t>(theme::screen_width) + column];
+            hash ^= static_cast<std::uint8_t>(pixel >> 8U);
+            hash *= 1099511628211ULL;
+            hash ^= static_cast<std::uint8_t>(pixel & 0xffU);
+            hash *= 1099511628211ULL;
+        }
+    }
+    return hash;
+}
+
+std::uint64_t hash_simulator_spectrum_canvas() noexcept
+{
+    // The scan cursor and status copy are drawn outside this buffer. Hashing
+    // the canvas itself proves that measured-power cells changed, rather than
+    // letting moving chrome satisfy the animation gate.
+    std::uint64_t hash = 14695981039346656037ULL;
+    for(const std::uint8_t value : spectrum_buffer) {
+        hash ^= value;
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+
+bool write_simulator_frame(const char *directory, const char *group,
+                           std::size_t index) noexcept
+{
+    if(directory == nullptr || directory[0] == '\0') return false;
+    char path[512]{};
+    if(std::strcmp(group, "live") == 0) {
+        std::snprintf(path, sizeof(path), "%s/%s-%03zu.ppm", directory, group, index + 1U);
+    } else {
+        std::snprintf(path, sizeof(path), "%s/%s-%02zu.ppm", directory, group, index + 1U);
+    }
+    std::FILE *file = std::fopen(path, "wb");
+    if(file == nullptr) return false;
+    std::fprintf(file, "P6\n%d %d\n255\n", theme::screen_width, theme::screen_height);
+    bool wrote = true;
+    for(const std::uint16_t pixel : simulator_frame_buffer) {
+        const std::uint8_t red = static_cast<std::uint8_t>(((pixel >> 11U) & 0x1fU) * 255U / 31U);
+        const std::uint8_t green = static_cast<std::uint8_t>(((pixel >> 5U) & 0x3fU) * 255U / 63U);
+        const std::uint8_t blue = static_cast<std::uint8_t>((pixel & 0x1fU) * 255U / 31U);
+        const std::uint8_t rgb[3] = {red, green, blue};
+        wrote = std::fwrite(rgb, 1U, sizeof(rgb), file) == sizeof(rgb) && wrote;
+    }
+    return std::fclose(file) == 0 && wrote;
+}
+
+bool run_simulator_animation_test() noexcept
+{
+    constexpr std::array<Screen, 11> animated_screens = {{
+        Screen::traffic, Screen::protocols, Screen::protocol_detail, Screen::spectrum, Screen::nodes,
+        Screen::node_detail, Screen::map, Screen::survey, Screen::utilization,
+        Screen::timeline, Screen::events,
+    }};
+    lv_display_t *display = lv_display_create(theme::screen_width, theme::screen_height);
+    if(!expect_simulator_state(display != nullptr, "animation display allocation")) return false;
+    lv_display_set_color_format(display, LV_COLOR_FORMAT_RGB565);
+    lv_display_set_buffers(display, simulator_frame_buffer.data(), nullptr,
+                           sizeof(simulator_frame_buffer), LV_DISPLAY_RENDER_MODE_FULL);
+    lv_display_set_flush_cb(display, simulator_frame_flush);
+
+    bool passed = true;
+    app_shell.closeToAnalyzer();
+    for(const Screen screen : animated_screens) {
+        simulator_live_telemetry.reset();
+        map_zoom = kMapZoomDefault;
+        map_satellite = true;
+        map_chart = false;
+        nodes_scroll_offset = 0;
+        simulator_node_detail_id = 0U;
+        simulator_node_detail_selection_valid = false;
+        if(screen == Screen::node_detail) {
+            simulator_node_selection = 0U;
+            const simulator::NodeSnapshot *node = simulator_established_node(0U);
+            if(node != nullptr) {
+                simulator_node_detail_id = node->id;
+                simulator_node_detail_selection_valid = true;
+            }
+        }
+        simulator_survey_running = screen == Screen::survey;
+        if(simulator_survey_running) (void)simulator_live_telemetry.setSurveyRunning(true);
+        simulator_spectrum_scanning = screen == Screen::spectrum;
+        simulator_spectrum_cancelled = false;
+        simulator_spectrum_partial_points = 0U;
+        spectrum_scan_mode = SpectrumScanMode::FastNarrow;
+        if(simulator_spectrum_scanning) {
+            simulator_spectrum_started_ms = simulator_live_telemetry.elapsedMilliseconds();
+            simulator_live_telemetry.setCapturePaused(true);
+        }
+        events_scroll_offset = 0U;
+        event_detail_open = false;
+        current_screen = screen;
+        build_current_screen();
+        lv_refr_now(display);
+        const bool spectrum_plot = screen == Screen::spectrum;
+        const std::uint64_t before = spectrum_plot
+            ? hash_simulator_spectrum_canvas()
+            : hash_simulator_region(0U, 22U, 320U, 201U);
+
+        const std::uint32_t duration_ms = screen == Screen::events ? 8500U :
+            (screen == Screen::node_detail ? 12000U : 2500U);
+        std::uint32_t advanced_ms = 0U;
+        while(advanced_ms < duration_ms) {
+            const std::uint32_t step = (duration_ms - advanced_ms) < 100U
+                ? duration_ms - advanced_ms : 100U;
+            advance_simulator_live_data(step);
+            advanced_ms += step;
+        }
+        build_current_screen();
+        lv_refr_now(display);
+        const std::uint64_t after = spectrum_plot
+            ? hash_simulator_spectrum_canvas()
+            : hash_simulator_region(0U, 22U, 320U, 201U);
+        std::fprintf(stderr, "Lilyshark motion %s: %016llx -> %016llx\n",
+                     screen_names[static_cast<std::size_t>(screen)],
+                     static_cast<unsigned long long>(before),
+                     static_cast<unsigned long long>(after));
+        if(before == after) {
+            std::fprintf(stderr, "Simulator animation failed: %s is frozen\n",
+                         screen_names[static_cast<std::size_t>(screen)]);
+            passed = false;
+        }
+    }
+    if(passed) std::fprintf(stderr, "Lilyshark simulator animation test passed\n");
+    return passed;
+}
+
+bool run_simulator_render_test() noexcept
+{
+    // Hash pixels only against tiles that are committed to the repository. A
+    // /tmp cache left by an earlier run, or a live tile fetch, would otherwise
+    // make a "deterministic pixel" test depend on the machine it runs on.
+    map_bundled_tiles_only = true;
+    // Seeded before the sweep so MESSAGES and CHAT are both hashed with real
+    // content. An empty screen hashes just as stably and catches nothing.
+    chat_push("RANGER", "AT THE GATE, HEADING UP", false, 0xffffffffU, "09:14");
+    chat_push("LILY", "COPY. TEN MINUTES OUT.", true, 0xffffffffU, "09:15");
+    chat_push("RANGER", "TRACK IS WASHED OUT PAST THE CREEK", false, 0xffffffffU, "09:18");
+    constexpr std::array<std::uint64_t, static_cast<std::size_t>(Screen::count)> expected_hashes = {{
+        0xa9a8caf8710d718cULL, 0x1ece8eb6c377bf50ULL, 0x589780aa76be3d04ULL,
+        0x932ca408b25d655fULL, 0x585c646383e0891bULL, 0x3d61199a6d61d28cULL,
+        0xf4b6c2d6b15e0fb6ULL, 0xc65716ef1a15e073ULL, 0x098fd1e6e6e19e17ULL,
+        0xdd632ff9d4435212ULL, 0xcf2986864dd6c8e7ULL, 0xae5f04f11f7d4fb1ULL,
+        0x20e13b07fdb6ce16ULL, 0x30bec8074daba286ULL, 0xf7376fa9618b21f1ULL,
+    }};
+    constexpr std::array<ShellRoute, 17> shell_routes = {{
+        ShellRoute::Splash,
+        ShellRoute::OnboardingWelcome,
+        ShellRoute::OnboardingCapabilities,
+        ShellRoute::OnboardingNetwork,
+        ShellRoute::OnboardingProfile,
+        ShellRoute::OnboardingControls,
+        ShellRoute::OnboardingReadiness,
+        ShellRoute::Home,
+        ShellRoute::RadioProfiles,
+        ShellRoute::Settings,
+        ShellRoute::Storage,
+        ShellRoute::DeviceStatus,
+        ShellRoute::DisplayInput,
+        ShellRoute::Help,
+        ShellRoute::About,
+        ShellRoute::SpectrumConfirmation,
+        ShellRoute::ResetConfirmation,
+    }};
+    constexpr std::array<const char *, shell_routes.size()> shell_names = {{
+        "SPLASH", "SETUP WELCOME", "SETUP CAPABILITIES", "SETUP NETWORK", "SETUP PROFILE",
+        "SETUP CONTROLS", "SETUP READY",
+        "HOME", "RADIO PROFILE", "SETTINGS", "STORAGE", "DEVICE STATUS",
+        "DISPLAY & INPUT", "HELP", "ABOUT", "SPECTRUM WARNING", "RESET SETUP",
+    }};
+    constexpr std::array<std::uint64_t, shell_routes.size()> shell_expected_hashes = {{
+        0xa066240e572f0e6aULL, 0xc5b0a37165196304ULL, 0x5a888ea669861709ULL,
+        0x0e1e58dbe10ceb99ULL, 0xf09c94be29f485c8ULL, 0xe0b75191155d9d8dULL,
+        0x0e8d5caa0f3b18beULL, 0x43e1c64bb1473281ULL, 0xa5f1195758e803beULL,
+        0x88a5b508b56dff44ULL, 0x8328031fef8d34f8ULL, 0x1e803963e44d0632ULL,
+        0xde0a7b1d16ecf53aULL, 0x8c8db5916ad0173eULL, 0x14f80c364b5d4568ULL,
+        0xf578164f2be03c49ULL, 0x32d5549990606725ULL,
+    }};
+
+    lv_display_t *display = lv_display_create(theme::screen_width, theme::screen_height);
+    if(!expect_simulator_state(display != nullptr, "headless display allocation")) return false;
+    lv_display_set_color_format(display, LV_COLOR_FORMAT_RGB565);
+    lv_display_set_buffers(display, simulator_frame_buffer.data(), nullptr,
+                           sizeof(simulator_frame_buffer), LV_DISPLAY_RENDER_MODE_FULL);
+    lv_display_set_flush_cb(display, simulator_frame_flush);
+
+    std::array<std::uint64_t, static_cast<std::size_t>(Screen::count)> observed_hashes{};
+    const char *render_directory = std::getenv("LILYSHARK_RENDER_DIR");
+    const std::uint16_t background = lv_color_to_u16(theme::background());
+    bool passed = true;
+    simulator_live_telemetry.reset();
+    map_zoom = kMapZoomDefault;
+    map_satellite = true;
+    map_chart = false;
+    nodes_scroll_offset = 0;
+    map_opened_node_detail = false;
+    traffic_filter = TrafficFilter{};
+    focus_simulator_inspector_packet();
+    simulator_packet_detail_sample_valid = false;
+    (void)select_simulator_packet_for_detail();
+    simulator_node_selection = 0U;
+    simulator_node_selection_valid = false;
+    (void)resolve_simulator_node_selection();
+    const simulator::NodeSnapshot *render_node =
+        simulator_established_node(simulator_node_selection);
+    simulator_node_detail_id = render_node == nullptr ? 0U : render_node->id;
+    simulator_node_detail_selection_valid = render_node != nullptr;
+    app_shell.closeToAnalyzer();
+    for(std::size_t index = 0; index < static_cast<std::size_t>(Screen::count); ++index) {
+        current_screen = static_cast<Screen>(index);
+        if (current_screen == Screen::map) field_tab = FieldTab::Map;
+        else if (current_screen == Screen::nodes ||
+                 current_screen == Screen::node_detail) {
+            field_tab = FieldTab::Nodes;
+        } else {
+            field_tab = FieldTab::Radio;
+        }
+        build_current_screen();
+        lv_refr_now(display);
+        write_simulator_frame(render_directory, "analyzer", index);
+
+        const std::uint64_t hash = hash_simulator_frame();
+        observed_hashes[index] = hash;
+        std::size_t foreground_pixels = 0;
+        for(const std::uint16_t pixel : simulator_frame_buffer) {
+            if(pixel != background) ++foreground_pixels;
+        }
+
+        std::fprintf(stderr,
+                     "Lilyshark render %s: fnv1a=%016llx foreground=%zu\n",
+                     screen_names[index], static_cast<unsigned long long>(hash),
+                     foreground_pixels);
+        if(foreground_pixels < 1000U) {
+            std::fprintf(stderr, "Simulator render failed: %s is nearly blank\n",
+                         screen_names[index]);
+            passed = false;
+        }
+        if(hash != expected_hashes[index]) {
+            std::fprintf(stderr,
+                         "Simulator render failed: %s expected %016llx\n",
+                         screen_names[index],
+                         static_cast<unsigned long long>(expected_hashes[index]));
+            passed = false;
+        }
+    }
+
+    for(std::size_t left = 0; left < observed_hashes.size(); ++left) {
+        for(std::size_t right = left + 1; right < observed_hashes.size(); ++right) {
+            if(observed_hashes[left] == observed_hashes[right]) {
+                std::fprintf(stderr, "Simulator render failed: %s and %s are identical\n",
+                             screen_names[left], screen_names[right]);
+                passed = false;
+            }
+        }
+    }
+    std::array<std::uint64_t, shell_routes.size()> shell_observed_hashes{};
+    for(std::size_t index = 0; index < shell_routes.size(); ++index) {
+        (void)app_shell.replace(shell_routes[index]);
+        build_current_screen();
+        lv_refr_now(display);
+        write_simulator_frame(render_directory, "shell", index);
+        const std::uint64_t hash = hash_simulator_frame();
+        shell_observed_hashes[index] = hash;
+        std::size_t foreground_pixels = 0;
+        for(const std::uint16_t pixel : simulator_frame_buffer) {
+            if(pixel != background) ++foreground_pixels;
+        }
+        std::fprintf(stderr,
+                     "Lilyshark render %s: fnv1a=%016llx foreground=%zu\n",
+                     shell_names[index], static_cast<unsigned long long>(hash), foreground_pixels);
+        if(foreground_pixels < 1000U) {
+            std::fprintf(stderr, "Simulator render failed: %s is nearly blank\n",
+                         shell_names[index]);
+            passed = false;
+        }
+        if(hash != shell_expected_hashes[index]) {
+            std::fprintf(stderr,
+                         "Simulator render failed: %s expected %016llx\n",
+                         shell_names[index],
+                         static_cast<unsigned long long>(shell_expected_hashes[index]));
+            passed = false;
+        }
+    }
+    for(std::size_t left = 0; left < shell_observed_hashes.size(); ++left) {
+        for(std::size_t right = left + 1; right < shell_observed_hashes.size(); ++right) {
+            if(shell_observed_hashes[left] == shell_observed_hashes[right]) {
+                std::fprintf(stderr, "Simulator render failed: %s and %s are identical\n",
+                             shell_names[left], shell_names[right]);
+                passed = false;
+            }
+        }
+    }
+
+    constexpr std::array<const char *, 8> interaction_names = {{
+        "PACKET PKT", "PACKET RF", "PACKET DEC", "PACKET HEX",
+        "PACKET RAW", "PACKET HEX PAGE 2", "PACKET HEX PAGE 3", "EVENT DETAIL",
+    }};
+    constexpr std::array<std::uint64_t, interaction_names.size()> interaction_expected_hashes = {{
+        0xc65716ef1a15e073ULL, 0xf547fbe95b5fade1ULL, 0x6a4a768a9799b435ULL,
+        0x4083790c3d07ccf8ULL, 0x583291435b1ac2d5ULL, 0xc8878fdbe8501d07ULL,
+        0x5645d3e05546937fULL, 0xaa632a3721716d88ULL,
+    }};
+    traffic_filter = TrafficFilter{};
+    focus_simulator_inspector_packet();
+    simulator_packet_detail_sample_valid = false;
+    (void)select_simulator_packet_for_detail();
+    for(std::size_t index = 0; index < interaction_names.size(); ++index) {
+        app_shell.closeToAnalyzer();
+        event_detail_open = index == interaction_names.size() - 1U;
+        events_scroll_offset = 0U;
+        if(event_detail_open) {
+            current_screen = Screen::events;
+        } else {
+            current_screen = Screen::packet_detail;
+            packet_detail_tab = index < 5U ? index : 3U;
+            packet_detail_byte_offset = index < 5U ? 0U : (index - 4U) * 40U;
+        }
+        build_current_screen();
+        lv_refr_now(display);
+        write_simulator_frame(render_directory, "interaction", index);
+        const std::uint64_t hash = hash_simulator_frame();
+        std::size_t foreground_pixels = 0U;
+        for(const std::uint16_t pixel : simulator_frame_buffer) {
+            if(pixel != background) ++foreground_pixels;
+        }
+        std::fprintf(stderr,
+                     "Lilyshark render %s: fnv1a=%016llx foreground=%zu\n",
+                     interaction_names[index], static_cast<unsigned long long>(hash),
+                     foreground_pixels);
+        if(foreground_pixels < 1000U) {
+            std::fprintf(stderr, "Simulator render failed: %s is nearly blank\n",
+                         interaction_names[index]);
+            passed = false;
+        }
+        if(hash != interaction_expected_hashes[index]) {
+            std::fprintf(stderr,
+                         "Simulator render failed: %s expected %016llx\n",
+                         interaction_names[index],
+                         static_cast<unsigned long long>(interaction_expected_hashes[index]));
+            passed = false;
+        }
+    }
+    event_detail_open = false;
+    events_scroll_offset = 0U;
+    packet_detail_byte_offset = 0U;
+    packet_detail_tab = 0U;
+    // The map node card: a screen state with no other coverage, and the
+    // one an operator uses to reach a peer's numbers or message them.
+    app_shell.closeToAnalyzer();
+    current_screen = Screen::map;
+    field_tab = FieldTab::Map;
+    app_settings.gps_enabled = true;
+    build_current_screen();
+    int card_row = -1;
+    lv_coord_t card_x = 0;
+    lv_coord_t card_y = 0;
+    while (map_zoom > kMapZoomMin && card_row < 0) {
+        for (std::size_t index = 0; index < map_hit_count; ++index) {
+            if (map_hits[index].node_index < 0) continue;
+            card_row = map_hits[index].node_index;
+            card_x = map_hits[index].x;
+            card_y = map_hits[index].y;
+            break;
+        }
+        if (card_row < 0) handle_navigation_key('-');
+    }
+    if (card_row >= 0) {
+        handle_touch_tap(static_cast<std::uint16_t>(card_x),
+                         static_cast<std::uint16_t>(card_y));
+        lv_refr_now(display);
+        if (render_directory != nullptr) {
+                (void)write_simulator_frame(render_directory, "field", 1);
+            }
+        // Hashed as well as written: the marks used to draw over the card,
+        // and no behavioural test noticed because every assertion about it
+        // passed while it was being painted through.
+        constexpr std::uint64_t kMapNodeCardHash = 0xa83c21febb9eebc5ULL;
+        const std::uint64_t card_hash = hash_simulator_frame();
+        std::fprintf(stderr, "Lilyshark render MAP NODE CARD: fnv1a=%016llx\n",
+                     static_cast<unsigned long long>(card_hash));
+        if(card_hash != kMapNodeCardHash) {
+            std::fprintf(stderr,
+                         "Simulator render failed: MAP NODE CARD expected %016llx\n",
+                         static_cast<unsigned long long>(kMapNodeCardHash));
+            passed = false;
+        }
+        map_popup.open = false;
+        build_current_screen();
+    }
+
+    // Chat had no pixel coverage of any kind, despite being one of the two
+    // screens the device exists to drive. A conversation with lines in it,
+    // hashed like everything else.
+    {
+        open_field_tab(FieldTab::Chat);
+        build_current_screen();
+        lv_refr_now(display);
+        if (render_directory != nullptr) {
+            (void)write_simulator_frame(render_directory, "chat", 0);
+        }
+        constexpr std::uint64_t kChatHash = 0xce68cfe6c5188638ULL;
+        const std::uint64_t chat_hash = hash_simulator_frame();
+        std::size_t chat_ink = 0U;
+        for(const std::uint16_t pixel : simulator_frame_buffer) {
+            if(pixel != background) ++chat_ink;
+        }
+        std::fprintf(stderr, "Lilyshark render CHAT: fnv1a=%016llx foreground=%zu\n",
+                     static_cast<unsigned long long>(chat_hash), chat_ink);
+        if(chat_ink < 1000U) {
+            std::fprintf(stderr, "Simulator render failed: CHAT is nearly blank\n");
+            passed = false;
+        }
+        if(chat_hash != kChatHash) {
+            std::fprintf(stderr, "Simulator render failed: CHAT expected %016llx\n",
+                         static_cast<unsigned long long>(kChatHash));
+            passed = false;
+        }
+        open_field_tab(FieldTab::Map);
+        build_current_screen();
+    }
+
+    // The channel key list, holding a key. It is the only screen that draws a
+    // fingerprint, and the one screen where a drawing mistake would put key
+    // material into a screenshot, so it is hashed with a key in it rather than
+    // in the empty state that says nothing about either.
+    {
+        std::uint8_t golden_key[kChannelKeySize]{};
+        (void)parseChannelKeyHex("8a1c0f43d29b57e6104fb8237ce5a90d", golden_key,
+                                 sizeof(golden_key));
+        std::size_t golden_slot = 0U;
+        const bool staged =
+            channel_keys.add("NORTH RIDGE", golden_key, sizeof(golden_key), golden_slot) ==
+            ChannelKeyResult::Ok;
+        (void)app_shell.replace(ShellRoute::Settings);
+        open_channel_keys();
+        build_current_screen();
+        lv_refr_now(display);
+        if (render_directory != nullptr) {
+            (void)write_simulator_frame(render_directory, "channel-keys", 0);
+        }
+        constexpr std::uint64_t kChannelKeysHash = 0x7041927866f86d8aULL;
+        const std::uint64_t keys_hash = hash_simulator_frame();
+        std::size_t keys_ink = 0U;
+        for(const std::uint16_t pixel : simulator_frame_buffer) {
+            if(pixel != background) ++keys_ink;
+        }
+        std::fprintf(stderr, "Lilyshark render CHANNEL KEYS: fnv1a=%016llx foreground=%zu\n",
+                     static_cast<unsigned long long>(keys_hash), keys_ink);
+        if(keys_ink < 1000U) {
+            std::fprintf(stderr, "Simulator render failed: CHANNEL KEYS is nearly blank\n");
+            passed = false;
+        }
+        if(keys_hash != kChannelKeysHash) {
+            std::fprintf(stderr, "Simulator render failed: CHANNEL KEYS expected %016llx\n",
+                         static_cast<unsigned long long>(kChannelKeysHash));
+            passed = false;
+        }
+        close_channel_keys();
+        if(staged) (void)channel_keys.remove(golden_slot);
+        build_current_screen();
+    }
+
+    // A completed sweep, with the traces and the channel marker over it. The
+    // spectrum screen's golden frame is otherwise the empty state, which hashes
+    // just as stably while covering none of the drawing that matters.
+    {
+        current_screen = Screen::spectrum;
+        app_shell.closeToAnalyzer();
+        simulator_spectrum_scanning = false;
+        simulator_spectrum_cancelled = false;
+        simulator_spectrum_started_ms = 0U;
+        simulator_spectrum_partial_points = simulator_spectrum_total_points();
+        for(std::size_t step = 0U; step < 12U; ++step) advance_simulator_live_data(1000U);
+        build_current_screen();
+        lv_refr_now(display);
+        if (render_directory != nullptr) {
+            (void)write_simulator_frame(render_directory, "spectrum", 0);
+        }
+        constexpr std::uint64_t kSpectrumSweptHash = 0xffcf0ecfb8d8ec86ULL;
+        const std::uint64_t swept_hash = hash_simulator_frame();
+        std::size_t swept_ink = 0U;
+        for(const std::uint16_t pixel : simulator_frame_buffer) {
+            if(pixel != background) ++swept_ink;
+        }
+        std::fprintf(stderr, "Lilyshark render SPECTRUM SWEPT: fnv1a=%016llx foreground=%zu\n",
+                     static_cast<unsigned long long>(swept_hash), swept_ink);
+        if(swept_ink < 1000U) {
+            std::fprintf(stderr, "Simulator render failed: SPECTRUM SWEPT is nearly blank\n");
+            passed = false;
+        }
+        if(swept_hash != kSpectrumSweptHash) {
+            std::fprintf(stderr, "Simulator render failed: SPECTRUM SWEPT expected %016llx\n",
+                         static_cast<unsigned long long>(kSpectrumSweptHash));
+            passed = false;
+        }
+        simulator_spectrum_partial_points = 0U;
+        current_screen = Screen::map;
+        field_tab = FieldTab::Map;
+        app_shell.closeToAnalyzer();
+        build_current_screen();
+    }
+
+    // One finding, opened: the frame that has to explain itself to somebody
+    // who has never heard of a public key.
+    {
+        current_screen = Screen::identity;
+        field_tab = FieldTab::Radio;
+        app_shell.closeToAnalyzer();
+        identity_selection = 1U;
+        identity_detail_open = true;
+        build_current_screen();
+        lv_refr_now(display);
+        if (render_directory != nullptr) {
+            (void)write_simulator_frame(render_directory, "watch", 0);
+        }
+        constexpr std::uint64_t kWatchDetailHash = 0x30d0e7052bff19d5ULL;
+        const std::uint64_t watch_hash = hash_simulator_frame();
+        std::size_t watch_ink = 0U;
+        for(const std::uint16_t pixel : simulator_frame_buffer) {
+            if(pixel != background) ++watch_ink;
+        }
+        std::fprintf(stderr, "Lilyshark render WATCH DETAIL: fnv1a=%016llx foreground=%zu\n",
+                     static_cast<unsigned long long>(watch_hash), watch_ink);
+        if(watch_hash != kWatchDetailHash) {
+            std::fprintf(stderr, "Simulator render failed: WATCH DETAIL expected %016llx\n",
+                         static_cast<unsigned long long>(kWatchDetailHash));
+            passed = false;
+        }
+        identity_detail_open = false;
+        identity_selection = 0U;
+        current_screen = Screen::map;
+        field_tab = FieldTab::Map;
+        build_current_screen();
+    }
+
+    if(passed) std::fprintf(stderr, "Lilyshark simulator render test passed\n");
+    if (render_directory != nullptr) {
+        chat_remember_peer(0x11223344U, "FJELL");
+        chat_remember_peer(0x55667788U, "HYTTA");
+        chat_push("FJELL", "anyone on LongFast", false, 0xffffffffU, "12:01");
+        chat_push("ME", "here. twin peaks", true, 0xffffffffU, "12:02");
+        chat_push("HYTTA", "copy. lunch at 13", false, 0xffffffffU, "12:03");
+        chat_push("FJELL", "trail is clear", false, 0xffffffffU, "12:04");
+        chat_push("ME", "moving north", true, 0xffffffffU, "12:05");
+        chat_push("HYTTA", "ack. see you there", false, 0xffffffffU, "12:06");
+        chat_push("FJELL", "trailhead in 10", false, 0x11223344U, "12:07");
+        chat_push("HYTTA", "bring water", false, 0x55667788U, "12:08");
+        chat_open = true;
+        field_tab = FieldTab::Chat;
+        build_current_screen();
+        lv_refr_now(display);
+        (void)write_simulator_frame(render_directory, "field", 0);
+        chat_open = false;
+
+    }
+
+    return passed;
+}
+
+bool run_simulator_readme_frames(const char *directory) noexcept
+{
+    if(directory == nullptr || directory[0] == '\0') {
+        std::fprintf(stderr, "--readme-frames requires an existing output directory\n");
+        return false;
+    }
+
+    lv_display_t *display = lv_display_create(theme::screen_width, theme::screen_height);
+    if(!expect_simulator_state(display != nullptr, "README display allocation")) return false;
+    lv_display_set_color_format(display, LV_COLOR_FORMAT_RGB565);
+    lv_display_set_buffers(display, simulator_frame_buffer.data(), nullptr,
+                           sizeof(simulator_frame_buffer), LV_DISPLAY_RENDER_MODE_FULL);
+    lv_display_set_flush_cb(display, simulator_frame_flush);
+
+    reset_simulator_demo();
+    onboarding_complete = true;
+    app_settings.onboarding_complete = true;
+    app_shell.closeToAnalyzer();
+    current_screen = Screen::traffic;
+
+    // Fill the rolling windows before recording. Fixed 100 ms increments keep
+    // this byte-identical across hosts and exercise the normal redraw path.
+    for(std::size_t step = 0U; step < 120U; ++step) {
+        advance_simulator_live_data(100U);
+    }
+
+    std::size_t frame_index = 0U;
+    auto write_phase = [&](Screen screen, std::size_t frame_count) noexcept {
+        current_screen = screen;
+        field_tab = screen == Screen::nodes ? FieldTab::Nodes : FieldTab::Radio;
+        for(std::size_t frame = 0U; frame < frame_count; ++frame) {
+            advance_simulator_live_data(250U);
+            build_current_screen();
+            lv_refr_now(display);
+            if(!write_simulator_frame(directory, "live", frame_index)) return false;
+            ++frame_index;
+        }
+        return true;
+    };
+
+    // These phases are diagnostic motion, not decorative animation. The deep
+    // sweep freezes packet-derived views exactly as the single SX1262 does on
+    // hardware, then capture resumes for the remaining views.
+    protocols_selection = 1U;
+    if(!write_phase(Screen::traffic, 8U) ||
+       !write_phase(Screen::protocols, 8U) ||
+       !write_phase(Screen::protocol_detail, 8U)) return false;
+
+    spectrum_scan_mode = SpectrumScanMode::DeepBand;
+    simulator_spectrum_scanning = true;
+    simulator_spectrum_cancelled = false;
+    simulator_spectrum_partial_points = 0U;
+    simulator_spectrum_started_ms = simulator_live_telemetry.elapsedMilliseconds();
+    simulator_live_telemetry.setCapturePaused(true);
+    if(!write_phase(Screen::spectrum, 28U)) return false;
+
+    // The recording now moves to receive-derived views. End the sweep and
+    // resume the one simulated receiver before starting their field survey.
+    simulator_spectrum_scanning = false;
+    simulator_spectrum_partial_points = simulator_spectrum_total_points();
+    simulator_live_telemetry.setCapturePaused(false);
+
+    simulator_survey_running = true;
+    (void)simulator_live_telemetry.setSurveyRunning(true);
+    if(!write_phase(Screen::nodes, 8U) ||
+       !write_phase(Screen::survey, 8U) ||
+       !write_phase(Screen::utilization, 8U) ||
+       !write_phase(Screen::timeline, 8U) ||
+       !write_phase(Screen::events, 34U)) return false;
+
+    // The website and iOS Deck tour also show a selected packet after live RX.
+    // Keep it outside live-* so the README animation remains 118 frames long.
+    focus_simulator_inspector_packet();
+    if(!select_simulator_packet_for_detail()) return false;
+    current_screen = Screen::packet_detail;
+    packet_detail_tab = 0U;
+    advance_simulator_live_data(250U);
+    build_current_screen();
+    lv_refr_now(display);
+    if(!write_simulator_frame(directory, "packet-live", 0U)) return false;
+
+    std::fprintf(stderr, "Lilyshark README live frames written: %zu\n", frame_index);
+    return frame_index == 118U;
+}
+
+bool simulator_screen_from_name(const char *name, Screen &screen) noexcept
+{
+    struct NamedScreen {
+        const char *name;
+        Screen screen;
+    };
+    constexpr std::array<NamedScreen, static_cast<std::size_t>(Screen::count)> named = {{
+        {"traffic", Screen::traffic},
+        {"traffic-filter", Screen::traffic_filter},
+        {"protocols", Screen::protocols},
+        {"protocol-detail", Screen::protocol_detail},
+        {"spectrum", Screen::spectrum},
+        {"nodes", Screen::nodes},
+        {"node-detail", Screen::node_detail},
+        {"packet-detail", Screen::packet_detail},
+        {"map", Screen::map},
+        {"survey", Screen::survey},
+        {"airtime", Screen::utilization},
+        {"timeline", Screen::timeline},
+        {"events", Screen::events},
+        {"watch", Screen::identity},
+    }};
+    for(const NamedScreen &candidate : named) {
+        if(std::strcmp(name, candidate.name) != 0) continue;
+        screen = candidate.screen;
+        return true;
+    }
+    return false;
+}
+
+struct SimulatorDemoStep {
+    std::uint32_t key;
+    std::uint32_t hold_ms;
+    const char *label;
+};
+
+constexpr SimulatorDemoStep simulator_demo_steps[] = {
+    {LV_KEY_ENTER, 2200U, "First-run welcome"},
+    {LV_KEY_ENTER, 2400U, "What Lilyshark can diagnose"},
+    {LV_KEY_ENTER, 2200U, "Choose a mesh network"},
+    {LV_KEY_DOWN, 1000U, "Select MeshCore"},
+    {LV_KEY_ENTER, 2200U, "Choose a radio profile"},
+    {LV_KEY_RIGHT, 1000U, "Compare matching presets"},
+    {LV_KEY_ENTER, 2400U, "Learn the field controls"},
+    {LV_KEY_ENTER, 2400U, "Device readiness check"},
+    {LV_KEY_ENTER, 2600U, "Home"},
+    {'P', 2200U, "Radio profile picker"},
+    {LV_KEY_UP, 1000U, "Select matching US profile"},
+    {LV_KEY_ENTER, 1800U, "Apply the profile"},
+    {'M', 1800U, "Back to Home"},
+    {'8', 2400U, "Settings"},
+    {LV_KEY_ENTER, 2200U, "Settings: Radio profiles"},
+    {LV_KEY_ESC, 1200U, "Back to Settings"},
+    {LV_KEY_DOWN, 700U, "Select Capture & Storage"},
+    {LV_KEY_ENTER, 2400U, "Capture & Storage"},
+    {LV_KEY_ENTER, 1500U, "Stop capture"},
+    {LV_KEY_ENTER, 1800U, "Restart capture"},
+    {LV_KEY_ESC, 1200U, "Back to Settings"},
+    {LV_KEY_DOWN, 700U, "Select Device Status"},
+    {LV_KEY_ENTER, 2400U, "Device Status"},
+    {LV_KEY_ESC, 1200U, "Back to Settings"},
+    {LV_KEY_DOWN, 700U, "Select Display & Input"},
+    {LV_KEY_ENTER, 2200U, "Display & Input"},
+    {LV_KEY_RIGHT, 900U, "Adjust display brightness"},
+    {LV_KEY_DOWN, 600U, "Select keyboard light"},
+    {LV_KEY_RIGHT, 900U, "Adjust keyboard light"},
+    {LV_KEY_DOWN, 600U, "Select optional GPS"},
+    {0U, 900U, "Keep optional GPS enabled"},
+    {LV_KEY_DOWN, 600U, "Select startup view"},
+    {LV_KEY_RIGHT, 1200U, "Resume the last analyzer view"},
+    {LV_KEY_ESC, 1200U, "Back to Settings"},
+    {LV_KEY_DOWN, 700U, "Select Help"},
+    {LV_KEY_ENTER, 2400U, "Help"},
+    {LV_KEY_RIGHT, 2400U, "About Lilyshark"},
+    {LV_KEY_LEFT, 1400U, "Back to Help"},
+    {LV_KEY_ESC, 1200U, "Back to Settings"},
+    {LV_KEY_DOWN, 700U, "Select About"},
+    {LV_KEY_ENTER, 2200U, "About Lilyshark"},
+    {LV_KEY_ESC, 1200U, "Back to Settings"},
+    {LV_KEY_DOWN, 700U, "Select Run Setup Again"},
+    {LV_KEY_ENTER, 2200U, "Guarded setup reset"},
+    {LV_KEY_ESC, 1500U, "Cancel reset"},
+    {'M', 1800U, "Back to Home"},
+    {'1', 2600U, "Live Traffic"},
+    {LV_KEY_DOWN, 800U, "Select a packet"},
+    {LV_KEY_ENTER, 2200U, "Packet inspector: summary"},
+    {LV_KEY_RIGHT, 2000U, "Packet inspector: RF metadata"},
+    {LV_KEY_RIGHT, 2000U, "Packet inspector: decoder analysis"},
+    {LV_KEY_RIGHT, 1800U, "Packet inspector: hex bytes"},
+    {LV_KEY_DOWN, 1800U, "Packet hex bytes: next page"},
+    {LV_KEY_DOWN, 1800U, "Packet hex bytes: final page"},
+    {LV_KEY_RIGHT, 2000U, "Packet inspector: current writer state"},
+    {LV_KEY_ESC, 1200U, "Back to Traffic"},
+    {'9', 3000U, "Protocol health: rolling decoder mix"},
+    {LV_KEY_DOWN, 1800U, "Inspect MeshCore activity"},
+    {LV_KEY_ENTER, 2600U, "MeshCore protocol health detail"},
+    {LV_KEY_ENTER, 2200U, "Filter Traffic to MeshCore"},
+    {'X', 2400U, "Traffic Filter tool"},
+    {LV_KEY_RIGHT, 1600U, "Compare another protocol predicate"},
+    {'R', 1200U, "Reset the Traffic filter"},
+    {LV_KEY_ENTER, 1600U, "Return to the complete Traffic list"},
+    {'2', 2600U, "Spectrum"},
+    {LV_KEY_ENTER, 2200U, "Spectrum ownership warning"},
+    {LV_KEY_DOWN, 900U, "Confirm spectrum scan"},
+    {LV_KEY_ENTER, 2600U, "Spectrum scan running"},
+    {LV_KEY_ENTER, 1400U, "Spectrum scan cancelled"},
+    {LV_KEY_UP, 900U, "Switch to fast narrow scan"},
+    {LV_KEY_ENTER, 900U, "Fast narrow scan running"},
+    {0U, 1600U, "Fast narrow result complete"},
+    {'3', 2400U, "Observed Nodes"},
+    {LV_KEY_DOWN, 800U, "Select a node"},
+    {LV_KEY_ENTER, 2400U, "Node Detail"},
+    {LV_KEY_ESC, 1000U, "Back to Nodes"},
+    {'4', 2600U, "Map"},
+    {'5', 2200U, "Survey"},
+    {LV_KEY_ENTER, 2600U, "Survey running"},
+    {'6', 2600U, "Airtime"},
+    {'T', 3200U, "RF Timeline: rate, SNR, CRC and events"},
+    {LV_KEY_DOWN, 1800U, "Timeline filtered to Meshtastic"},
+    {'7', 2800U, "Events"},
+    {LV_KEY_ENTER, 2600U, "Full event message"},
+    {LV_KEY_DOWN, 1800U, "Next event detail"},
+    {LV_KEY_ESC, 1600U, "Back to Events"},
+    {'M', 2600U, "Tour complete: Home"},
+};
+constexpr std::size_t simulator_demo_step_count =
+    sizeof(simulator_demo_steps) / sizeof(simulator_demo_steps[0]);
+
+void reset_simulator_demo() noexcept
+{
+    app_shell = AppShell{};
+    app_settings = defaultAppSettings();
+    onboarding_complete = false;
+    onboarding_save_failed = false;
+    onboarding_network_selection = 0U;
+    onboarding_profile_selection = 0U;
+    display_input_selection = 0U;
+    reset_confirmation_yes = false;
+    spectrum_confirmation_selection = 1U;
+    spectrum_scan_mode = SpectrumScanMode::FastNarrow;
+    shell_notice[0] = '\0';
+    simulator_active_profile_index = 0U;
+    simulator_traffic_selection = 5U;
+    simulator_traffic_selected_sequence = 0U;
+    simulator_packet_detail_selection = 5U;
+    simulator_packet_detail_sample_valid = false;
+    simulator_node_selection = 2U;
+    simulator_node_selected_id = 0U;
+    simulator_node_selection_valid = false;
+    simulator_node_detail_id = 0U;
+    simulator_node_detail_selection_valid = false;
+    map_zoom = kMapZoomDefault;
+    map_satellite = true;
+    map_chart = false;
+    packet_detail_byte_offset = 0U;
+    packet_detail_tab = 0U;
+    events_scroll_offset = 0U;
+    simulator_spectrum_scanning = false;
+    simulator_spectrum_started_ms = 0U;
+    simulator_spectrum_partial_points = 0U;
+    simulator_spectrum_cancelled = false;
+    simulator_survey_running = false;
+    simulator_live_telemetry.reset();
+    traffic_filter = TrafficFilter{};
+    traffic_filter_selection = 0U;
+    focus_simulator_inspector_packet();
+    protocols_selection = 0U;
+    timeline_filter_selection = 0U;
+    current_screen = Screen::traffic;
+    build_current_screen();
+}
+
+bool validate_simulator_demo_step(std::size_t index, bool after_hold) noexcept
+{
+    const ShellRoute route = app_shell.route();
+    bool valid = true;
+    switch(index) {
+        case 0U: valid = route == ShellRoute::OnboardingWelcome; break;
+        case 1U: valid = route == ShellRoute::OnboardingCapabilities; break;
+        case 2U: case 3U: valid = route == ShellRoute::OnboardingNetwork; break;
+        case 4U: case 5U: valid = route == ShellRoute::OnboardingProfile; break;
+        case 6U: valid = route == ShellRoute::OnboardingControls; break;
+        case 7U: valid = route == ShellRoute::OnboardingReadiness; break;
+        case 8U: valid = route == ShellRoute::Home; break;
+        case 9U: case 10U: case 11U:
+            valid = route == ShellRoute::RadioProfiles;
+            if(index == 11U) {
+                valid = valid && simulator_active_profile_index == 1U &&
+                    simulator_live_telemetry.activeProtocol() ==
+                        simulator::SimulatedProtocol::MeshCore;
+            }
+            break;
+        case 12U: valid = route == ShellRoute::Home; break;
+        case 13U: case 15U: case 16U: case 20U: case 21U: case 23U: case 24U:
+        case 33U: case 34U: case 38U: case 39U: case 41U: case 42U: case 44U:
+            valid = route == ShellRoute::Settings; break;
+        case 14U: valid = route == ShellRoute::RadioProfiles; break;
+        case 17U: case 18U: case 19U: valid = route == ShellRoute::Storage; break;
+        case 22U: valid = route == ShellRoute::DeviceStatus; break;
+        case 25U: case 26U: case 27U: case 28U: case 29U: case 30U: case 31U: case 32U:
+            valid = route == ShellRoute::DisplayInput;
+            if(index == 30U) valid = valid && app_settings.gps_enabled;
+            break;
+        case 35U: case 37U: valid = route == ShellRoute::Help; break;
+        case 36U: case 40U: valid = route == ShellRoute::About; break;
+        case 43U: valid = route == ShellRoute::ResetConfirmation; break;
+        case 45U: valid = route == ShellRoute::Home; break;
+        case 46U: case 47U: case 55U: case 59U: case 63U:
+            valid = route == ShellRoute::Analyzer && current_screen == Screen::traffic;
+            if(index == 59U) valid = valid && traffic_filter.active();
+            if(index == 63U) valid = valid && !traffic_filter.active();
+            break;
+        case 48U: case 49U: case 50U: case 51U: case 52U: case 53U: case 54U:
+            valid = route == ShellRoute::Analyzer && current_screen == Screen::packet_detail &&
+                    packet_detail_tab == (index < 52U ? index - 48U :
+                                          (index < 54U ? 3U : 4U));
+            break;
+        case 56U: case 57U:
+            valid = route == ShellRoute::Analyzer && current_screen == Screen::protocols; break;
+        case 58U:
+            valid = route == ShellRoute::Analyzer && current_screen == Screen::protocol_detail;
+            break;
+        case 60U: case 61U: case 62U:
+            valid = route == ShellRoute::Analyzer && current_screen == Screen::traffic_filter;
+            break;
+        case 64U:
+            valid = route == ShellRoute::Analyzer && current_screen == Screen::spectrum; break;
+        case 65U: case 66U:
+            valid = route == ShellRoute::SpectrumConfirmation; break;
+        case 67U:
+            valid = route == ShellRoute::Analyzer && current_screen == Screen::spectrum &&
+                    simulator_spectrum_scanning &&
+                    spectrum_scan_mode == SpectrumScanMode::DeepBand;
+            break;
+        case 68U:
+            valid = route == ShellRoute::Analyzer && current_screen == Screen::spectrum &&
+                    !simulator_spectrum_scanning && simulator_spectrum_cancelled;
+            break;
+        case 69U:
+            valid = route == ShellRoute::Analyzer && current_screen == Screen::spectrum &&
+                    spectrum_scan_mode == SpectrumScanMode::FastNarrow &&
+                    !simulator_spectrum_cancelled && simulator_spectrum_partial_points == 0U;
+            break;
+        case 70U:
+            valid = route == ShellRoute::Analyzer && current_screen == Screen::spectrum &&
+                    spectrum_scan_mode == SpectrumScanMode::FastNarrow &&
+                    (after_hold ? !simulator_spectrum_scanning : simulator_spectrum_scanning);
+            break;
+        case 71U:
+            valid = route == ShellRoute::Analyzer && current_screen == Screen::spectrum &&
+                    !simulator_spectrum_scanning && !simulator_spectrum_cancelled &&
+                    simulator_spectrum_partial_points == simulator_spectrum_total_points();
+            break;
+        case 72U: case 73U: case 75U:
+            valid = route == ShellRoute::Analyzer && current_screen == Screen::nodes; break;
+        case 74U:
+            valid = route == ShellRoute::Analyzer && current_screen == Screen::node_detail; break;
+        case 76U:
+            valid = route == ShellRoute::Analyzer && current_screen == Screen::map &&
+                    app_settings.gps_enabled; break;
+        case 77U:
+            valid = route == ShellRoute::Analyzer && current_screen == Screen::survey; break;
+        case 78U:
+            valid = route == ShellRoute::Analyzer && current_screen == Screen::survey &&
+                    simulator_survey_running && !simulator_spectrum_scanning; break;
+        case 79U:
+            valid = route == ShellRoute::Analyzer && current_screen == Screen::utilization; break;
+        case 80U: case 81U:
+            valid = route == ShellRoute::Analyzer && current_screen == Screen::timeline; break;
+        case 82U: case 85U:
+            valid = route == ShellRoute::Analyzer && current_screen == Screen::events &&
+                    !event_detail_open; break;
+        case 83U: case 84U:
+            valid = route == ShellRoute::Analyzer && current_screen == Screen::events &&
+                    event_detail_open; break;
+        case 86U: valid = route == ShellRoute::Home; break;
+        default: valid = false; break;
+    }
+    if(!valid) {
+        std::fprintf(stderr, "UI tour state mismatch at %02zu/%02zu (%s, %s hold)\n",
+                     index + 1U, simulator_demo_step_count,
+                     simulator_demo_steps[index].label, after_hold ? "after" : "before");
+    }
+    return valid;
+}
+
+bool simulator_screen_changed(simulator::TelemetryChange changes, Screen screen) noexcept
+{
+    using simulator::TelemetryChange;
+    switch(screen) {
+        case Screen::traffic:
+        case Screen::traffic_filter:
+        case Screen::packet_detail:
+            return simulator::changed(changes, TelemetryChange::Traffic);
+        case Screen::protocols:
+        case Screen::protocol_detail:
+            return simulator::changed(changes, TelemetryChange::ProtocolMix);
+        case Screen::spectrum:
+            return simulator_spectrum_scanning &&
+                   simulator::changed(changes, TelemetryChange::Spectrum);
+        case Screen::nodes:
+        case Screen::node_detail:
+        case Screen::map:
+            return simulator::changed(changes, TelemetryChange::Nodes);
+        case Screen::survey:
+            return simulator::changed(changes, TelemetryChange::Survey);
+        case Screen::utilization:
+            return simulator::changed(changes, TelemetryChange::Airtime);
+        case Screen::timeline:
+            return simulator::changed(changes, TelemetryChange::Timeline);
+        case Screen::events:
+            return simulator::changed(changes, TelemetryChange::Events);
+        case Screen::messages:
+            return simulator::changed(changes, TelemetryChange::Traffic);
+        case Screen::identity:
+            return false; // a staged scene, the same on every frame
+        case Screen::count:
+        default:
+            return false;
+    }
+}
+
+void advance_simulator_live_data(std::uint32_t elapsed_ms) noexcept
+{
+    bool force_redraw = false;
+    const simulator::TrafficSample *previous_newest_traffic =
+        simulator_matching_sample(0U);
+    const bool follow_newest_traffic = simulator_traffic_selected_sequence == 0U ||
+        (previous_newest_traffic != nullptr &&
+         previous_newest_traffic->sequence == simulator_traffic_selected_sequence);
+    const std::uint64_t previous_event_generation =
+        simulator_live_telemetry.events().generation;
+    simulator::TelemetryChange changes = simulator_live_telemetry.advance(elapsed_ms);
+    if(simulator::changed(changes, simulator::TelemetryChange::Traffic)) {
+        if(follow_newest_traffic) {
+            const simulator::TrafficSample *newest = simulator_matching_sample(0U);
+            simulator_traffic_selection = 0U;
+            simulator_traffic_selected_sequence = newest == nullptr ? 0U : newest->sequence;
+        } else {
+            (void)resolve_simulator_traffic_selection();
+        }
+    }
+    const simulator::EventsSnapshot &events = simulator_live_telemetry.events();
+    if(events.generation != previous_event_generation &&
+       (events_scroll_offset > 0U || event_detail_open)) {
+        constexpr std::size_t maximum_visible = kEventsVisible;
+        const std::size_t maximum_offset = event_detail_open
+            ? (events.size == 0U ? 0U : events.size - 1U)
+            : (events.size > maximum_visible ? events.size - maximum_visible : 0U);
+        if(events_scroll_offset < maximum_offset) ++events_scroll_offset;
+    }
+    if(simulator_survey_running && !simulator_live_telemetry.survey().running) {
+        simulator_survey_running = false;
+        changes |= simulator::TelemetryChange::Survey;
+    }
+    if(simulator_spectrum_scanning) {
+        const std::uint32_t elapsed = simulator_live_telemetry.elapsedMilliseconds() -
+                                      simulator_spectrum_started_ms;
+        if(elapsed >= simulator_spectrum_duration_ms()) {
+            simulator_spectrum_scanning = false;
+            simulator_spectrum_partial_points = simulator_spectrum_total_points();
+            simulator_spectrum_cancelled = false;
+            simulator_live_telemetry.setCapturePaused(false);
+            changes |= simulator::TelemetryChange::Spectrum;
+            force_redraw = true;
+        }
+    }
+    if(app_shell.route() == ShellRoute::Analyzer &&
+       (force_redraw || simulator_screen_changed(changes, current_screen))) {
+        build_current_screen();
+    }
+}
+
+void set_simulator_demo_title(lv_display_t *display, const char *label,
+                              std::size_t step) noexcept
+{
+    char title[160]{};
+    std::snprintf(title, sizeof(title), "Lilyshark UI Tour  %02zu/%02zu  -  %s",
+                  step, simulator_demo_step_count, label);
+    lv_sdl_window_set_title(display, title);
+    std::fprintf(stderr, "UI tour %02zu/%02zu: %s\n",
+                 step, simulator_demo_step_count, label);
+}
+
+bool simulator_signal_exists(const char *path) noexcept
+{
+    if(path == nullptr || path[0] == '\0') return false;
+    std::FILE *file = std::fopen(path, "rb");
+    if(file == nullptr) return false;
+    std::fclose(file);
+    return true;
+}
+
+bool write_simulator_signal(const char *path) noexcept
+{
+    if(path == nullptr || path[0] == '\0') return false;
+    std::FILE *file = std::fopen(path, "wb");
+    if(file == nullptr) return false;
+    const bool closed = std::fclose(file) == 0;
+    return closed;
+}
+#endif
+
+void handle_key(lv_event_t * event)
+{
+    handle_navigation_key(lv_event_get_key(event));
+}
+
+#if !defined(LILYSHARK_DEVICE)
+void handle_pointer_click(lv_event_t *)
+{
+    lv_indev_t *indev = lv_indev_active();
+    if(indev == nullptr) return;
+    lv_point_t point{};
+    lv_indev_get_point(indev, &point);
+    if(point.x < 0 || point.y < 0 || point.x >= theme::screen_width ||
+       point.y >= theme::screen_height) return;
+    handle_touch_tap(static_cast<std::uint16_t>(point.x),
+                     static_cast<std::uint16_t>(point.y));
+}
+#endif
+
+#if !defined(LILYSHARK_DEVICE)
+/// Put real frames through the real capture writer into a real file.
+///
+/// Before this, nothing anywhere ran that path end to end. The encoder had
+/// byte-exact unit tests against an in-memory sink, the T-Deck sink had tests
+/// against a fake SD card, scripts/lscap.py had tests against a golden record
+/// pasted in from the encoder -- and no test took a frame from the generator,
+/// wrote it to a filesystem, and read the file back. So the numbering, the
+/// directory creation, the flush and the byte stream had never been checked
+/// against each other, on any machine, and the deck's card slot was the only
+/// place they would ever have met.
+///
+/// The gate runs this into a temp directory and then runs
+/// `scripts/lscap.py validate` over what it produced, which is also the first
+/// time the C++ writer and the Python reader have been compared on bytes
+/// neither of them was handed.
+///
+/// The frames are synthetic and say so: SimulateSource marks every frame
+/// FrameOrigin::Synthetic, the record carries the synthetic metadata bit, and
+/// the reader reports it. A capture produced by this mode can never be
+/// mistaken for one produced by a radio.
+bool run_simulator_capture_test(const char *directory)
+{
+    constexpr unsigned kCaptureTestFrames = 24U;
+    const RadioProfile &profile = builtinProfiles()[0];
+    lilyshark::device::SimulateSource source{};
+
+    for(unsigned pass = 1; pass <= 2U; ++pass) {
+        lilyshark::PosixCaptureSink sink{};
+        LilysharkCaptureWriter writer{sink};
+        char path[512]{};
+        if(!sink.openNextCapture(directory, path, sizeof(path), kLilysharkCaptureExtension)) {
+            std::fprintf(stderr, "Lilyshark capture test could not open a file: %s\n",
+                         captureStorageStatusSentence(sink.status()));
+            return false;
+        }
+        // Two passes because the numbering is what stops a second session
+        // overwriting the first one on a card, and a sink that reopened
+        // capture-0001 would lose the earlier capture without a word.
+        char expected[512]{};
+        std::snprintf(expected, sizeof(expected), "%s/lilyshark/capture-%04u%s", directory, pass,
+                      kLilysharkCaptureExtension);
+        if(std::strcmp(path, expected) != 0) {
+            std::fprintf(stderr, "Lilyshark capture test expected %s and opened %s\n", expected,
+                         path);
+            return false;
+        }
+        if(writer.begin() != LilysharkCaptureWriteResult::Ok) {
+            std::fprintf(stderr, "Lilyshark capture test could not write the file header: %s\n",
+                         captureStorageStatusSentence(sink.status()));
+            return false;
+        }
+        for(unsigned index = 0; index < kCaptureTestFrames; ++index) {
+            const RawFrame frame = source.next(index * lilyshark::device::kSimulateFrameIntervalMs,
+                                               profile.center_frequency_hz, profile.bandwidth_hz,
+                                               profile.spreading_factor,
+                                               profile.coding_rate_denominator, profile.id,
+                                               profile.protocol_hint);
+            if(writer.write(frame) != LilysharkCaptureWriteResult::Ok) {
+                std::fprintf(stderr, "Lilyshark capture test failed on frame %u: %s\n", index,
+                             captureStorageStatusSentence(sink.status()));
+                return false;
+            }
+        }
+        if(!sink.flush()) {
+            std::fprintf(stderr, "Lilyshark capture test could not flush: %s\n",
+                         captureStorageStatusSentence(sink.status()));
+            return false;
+        }
+        sink.close();
+        std::printf("Lilyshark capture test wrote %u frames: %s\n", kCaptureTestFrames, path);
+    }
+
+    // A refused directory must arrive as a refused directory. This is the one
+    // storage fault an ordinary filesystem can be made to produce on demand,
+    // and it proves the status is carried out of the sink rather than
+    // flattened into "unavailable" on the way.
+    char blocker[512]{};
+    std::snprintf(blocker, sizeof(blocker), "%s/blocked", directory);
+    std::FILE *occupied = std::fopen(blocker, "wb");
+    if(occupied == nullptr) {
+        std::fprintf(stderr, "Lilyshark capture test could not stage a blocked directory\n");
+        return false;
+    }
+    std::fclose(occupied);
+    lilyshark::PosixCaptureSink blocked_sink{};
+    char blocked_path[512]{};
+    if(blocked_sink.openNextCapture(blocker, blocked_path, sizeof(blocked_path),
+                                    kLilysharkCaptureExtension) ||
+       blocked_sink.status() != CaptureStorageStatus::DirectoryRefused) {
+        std::fprintf(stderr, "Lilyshark capture test misreported a refused directory as: %s\n",
+                     captureStorageStatusSentence(blocked_sink.status()));
+        return false;
+    }
+
+    std::printf("Lilyshark simulator capture test passed\n");
+    return true;
+}
+#endif
+
+} // namespace
+
+#if !defined(LILYSHARK_DEVICE)
+int main(int argc, char ** argv)
+{
+    const bool soak_mode = argc > 1 && std::strcmp(argv[1], "--soak") == 0;
+    const bool demo_mode = argc > 1 && std::strcmp(argv[1], "--demo") == 0;
+    const bool interaction_test_mode =
+        argc > 1 && std::strcmp(argv[1], "--interaction-test") == 0;
+    const bool render_test_mode =
+        argc > 1 && std::strcmp(argv[1], "--render-test") == 0;
+    const bool animation_test_mode =
+        argc > 1 && std::strcmp(argv[1], "--animation-test") == 0;
+    const bool readme_frames_mode =
+        argc > 1 && std::strcmp(argv[1], "--readme-frames") == 0;
+    const bool capture_test_mode =
+        argc > 1 && std::strcmp(argv[1], "--capture-test") == 0;
+    const bool named_screen_mode =
+        argc > 1 && std::strcmp(argv[1], "--screen") == 0;
+    if(capture_test_mode && (argc != 3 || argv[2][0] == '\0')) {
+        std::fprintf(stderr, "Usage: %s --capture-test OUTPUT_DIRECTORY\n", argv[0]);
+        return EXIT_FAILURE;
+    }
+    // Before LVGL: writing a capture file needs no display, and the gate runs
+    // this on machines with no window server at all.
+    if(capture_test_mode) {
+        return run_simulator_capture_test(argv[2]) ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
+    const bool named_chat = named_screen_mode && argc == 3 &&
+        std::strcmp(argv[2], "chat") == 0;
+    const bool named_home = named_screen_mode && argc == 3 &&
+        std::strcmp(argv[2], "home") == 0;
+    if(readme_frames_mode && (argc != 3 || argv[2][0] == '\0')) {
+        std::fprintf(stderr, "Usage: %s --readme-frames OUTPUT_DIRECTORY\n", argv[0]);
+        return EXIT_FAILURE;
+    }
+    if(named_screen_mode) {
+        if(!named_chat && !named_home &&
+           (argc != 3 || !simulator_screen_from_name(argv[2], current_screen))) {
+            std::fprintf(stderr,
+                         "Usage: %s --screen home|chat|traffic|traffic-filter|protocols|protocol-detail|"
+                         "spectrum|nodes|node-detail|packet-detail|map|survey|airtime|timeline|events|watch\n",
+                         argv[0]);
+            return EXIT_FAILURE;
+        }
+        simulator_live_telemetry.reset();
+        if (named_home) {
+            field_tab = FieldTab::Lily;
+        } else if (named_chat) {
+            field_tab = FieldTab::Chat;
+        } else if (current_screen == Screen::map) {
+            field_tab = FieldTab::Map;
+        } else if (current_screen == Screen::nodes ||
+                   current_screen == Screen::node_detail) {
+            field_tab = FieldTab::Nodes;
+        } else {
+            field_tab = FieldTab::Radio;
+        }
+        if (!named_home && !named_chat) app_shell.closeToAnalyzer();
+        if (current_screen == Screen::node_detail) {
+            simulator_node_selection = 0U;
+            const simulator::NodeSnapshot *node = simulator_established_node(0U);
+            if (node != nullptr) {
+                simulator_node_selected_id = node->id;
+                simulator_node_selection_valid = true;
+                simulator_node_detail_id = node->id;
+                simulator_node_detail_selection_valid = true;
+            }
+        }
+    } else if(argc > 1 && !soak_mode && !demo_mode && !interaction_test_mode &&
+              !render_test_mode && !animation_test_mode && !readme_frames_mode) {
+        const int requested = std::atoi(argv[1]);
+        if(requested >= 1 && requested <= static_cast<int>(Screen::count)) {
+            current_screen = static_cast<Screen>(requested - 1);
+            app_shell.closeToAnalyzer();
+        }
+    }
+
+    lv_init();
+    startup_services_complete = true;
+
+    if(render_test_mode) {
+        return run_simulator_render_test() ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
+    if(animation_test_mode) {
+        return run_simulator_animation_test() ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
+    if(readme_frames_mode) {
+        return run_simulator_readme_frames(argv[2]) ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
+
+    lv_display_t * display = lv_sdl_window_create(theme::screen_width, theme::screen_height);
+    lv_sdl_window_set_title(display, "Lilyshark");
+    lv_sdl_window_set_resizeable(display, false);
+    constexpr int demo_window_zoom = 3;
+    lv_sdl_window_set_zoom(display, demo_mode ? demo_window_zoom : 2);
+    SDL_Window * simulator_window = nullptr;
+    constexpr int demo_window_width = theme::screen_width * demo_window_zoom;
+    constexpr int demo_window_height = theme::screen_height * demo_window_zoom;
+    if(demo_mode) {
+        auto *renderer = static_cast<SDL_Renderer *>(lv_sdl_window_get_renderer(display));
+        simulator_window = renderer == nullptr ? nullptr : SDL_RenderGetWindow(renderer);
+        if(simulator_window == nullptr) {
+            const char *video_driver = SDL_GetCurrentVideoDriver();
+            if(video_driver == nullptr || std::strcmp(video_driver, "dummy") != 0) {
+                std::fprintf(stderr, "UI tour failed: SDL window is unavailable\n");
+                return EXIT_FAILURE;
+            }
+        } else {
+            SDL_SetWindowMinimumSize(simulator_window, demo_window_width, demo_window_height);
+            SDL_SetWindowMaximumSize(simulator_window, demo_window_width, demo_window_height);
+            SDL_SetWindowSize(simulator_window, demo_window_width, demo_window_height);
+            SDL_SetWindowAlwaysOnTop(simulator_window, SDL_TRUE);
+        }
+        SDL_ShowCursor(SDL_DISABLE);
+    }
+    if(!demo_mode) {
+        auto *renderer = static_cast<SDL_Renderer *>(lv_sdl_window_get_renderer(display));
+        SDL_Window *window = renderer == nullptr ? nullptr : SDL_RenderGetWindow(renderer);
+        if(window != nullptr) {
+            SDL_SetWindowTitle(window, "Lilyshark");
+            SDL_RaiseWindow(window);
+        }
+    }
+    lv_sdl_mouse_create();
+
+    lv_indev_t * keyboard = lv_sdl_keyboard_create();
+    lv_group_t * group = lv_group_create();
+    lv_indev_set_group(keyboard, group);
+
+    lv_obj_t * screen = lv_screen_active();
+    lv_obj_add_flag(screen, LV_OBJ_FLAG_CLICKABLE);
+    lv_group_add_obj(group, screen);
+    lv_group_focus_obj(screen);
+    lv_obj_add_event_cb(screen, handle_key, LV_EVENT_KEY, nullptr);
+    lv_obj_add_event_cb(screen, handle_pointer_click, LV_EVENT_CLICKED, nullptr);
+
+    if(soak_mode) {
+        app_shell.closeToAnalyzer();
+        current_screen = Screen::traffic;
+    }
+    if(demo_mode) reset_simulator_demo();
+    if(argc <= 1 || named_home || named_chat) {
+        onboarding_complete = true;
+        app_settings.onboarding_complete = true;
+        app_settings.gps_enabled = true;
+        app_shell.finishSplash(true);
+        chat_remember_peer(0x11223344U, "FJELL");
+        chat_remember_peer(0x55667788U, "HYTTA");
+        chat_push("FJELL", "anyone on LongFast", false, 0xffffffffU, "12:01");
+        chat_push("ME", "here. twin peaks", true, 0xffffffffU, "12:02");
+        chat_push("HYTTA", "copy. lunch at 13", false, 0xffffffffU, "12:03");
+        chat_push("FJELL", "trail is clear", false, 0xffffffffU, "12:04");
+        chat_push("ME", "moving north", true, 0xffffffffU, "12:05");
+        chat_push("HYTTA", "ack. see you there", false, 0xffffffffU, "12:06");
+        chat_push("FJELL", "trailhead in 10", false, 0x11223344U, "12:07");
+        chat_push("HYTTA", "bring water", false, 0x55667788U, "12:08");
+        if (named_chat) {
+            chat_open = true;
+            field_tab = FieldTab::Chat;
+        } else {
+            field_tab = FieldTab::Lily;
+        }
+    }
+    build_current_screen();
+    if(interaction_test_mode) {
+        return run_simulator_interaction_test() ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
+
+    constexpr std::uint64_t soak_screen_interval_ms = 300;
+    constexpr std::array<ShellRoute, 17> soak_shell_routes = {{
+        ShellRoute::Splash,
+        ShellRoute::OnboardingWelcome,
+        ShellRoute::OnboardingCapabilities,
+        ShellRoute::OnboardingNetwork,
+        ShellRoute::OnboardingProfile,
+        ShellRoute::OnboardingControls,
+        ShellRoute::OnboardingReadiness,
+        ShellRoute::Home,
+        ShellRoute::RadioProfiles,
+        ShellRoute::Settings,
+        ShellRoute::Storage,
+        ShellRoute::DeviceStatus,
+        ShellRoute::DisplayInput,
+        ShellRoute::Help,
+        ShellRoute::About,
+        ShellRoute::SpectrumConfirmation,
+        ShellRoute::ResetConfirmation,
+    }};
+    constexpr std::size_t soak_view_count =
+        static_cast<std::size_t>(Screen::count) + soak_shell_routes.size();
+    std::uint64_t next_soak_screen_ms = SDL_GetTicks64() + soak_screen_interval_ms;
+    std::uint64_t soak_transitions = 0;
+    std::size_t soak_view_index = 0U;
+    std::size_t demo_step_index = 0U;
+    std::uint64_t demo_lead_ms = 5000U;
+    std::uint64_t demo_step_override_ms = 0U;
+    const char *demo_start_file = std::getenv("LILYSHARK_DEMO_START_FILE");
+    const char *demo_done_file = std::getenv("LILYSHARK_DEMO_DONE_FILE");
+    bool demo_started = demo_start_file == nullptr || demo_start_file[0] == '\0';
+    bool demo_completed = false;
+    const bool demo_once = []() noexcept {
+        const char *value = std::getenv("LILYSHARK_DEMO_ONCE");
+        return value != nullptr && std::strcmp(value, "1") == 0;
+    }();
+    if(const char *value = std::getenv("LILYSHARK_DEMO_LEAD_MS")) {
+        const unsigned long requested = std::strtoul(value, nullptr, 10);
+        if(requested <= 60000UL) demo_lead_ms = requested;
+    }
+    if(const char *value = std::getenv("LILYSHARK_DEMO_STEP_MS")) {
+        const unsigned long requested = std::strtoul(value, nullptr, 10);
+        if(requested >= 1UL && requested <= 60000UL) demo_step_override_ms = requested;
+    }
+    std::uint64_t next_demo_step_ms = SDL_GetTicks64() + demo_lead_ms;
+    if(demo_mode) {
+        char title[112]{};
+        if(demo_started) {
+            std::snprintf(title, sizeof(title),
+                          "Lilyshark UI Tour  -  starts in %.1f seconds",
+                          static_cast<double>(demo_lead_ms) / 1000.0);
+        } else {
+            std::snprintf(title, sizeof(title),
+                          "Lilyshark UI Tour  -  waiting for screen recording");
+        }
+        lv_sdl_window_set_title(display, title);
+        if(demo_started) {
+            std::fprintf(stderr, "UI tour ready: starts in %.1f seconds\n",
+                         static_cast<double>(demo_lead_ms) / 1000.0);
+        } else {
+            std::fprintf(stderr, "UI tour ready: waiting for recording signal\n");
+        }
+    }
+    std::uint64_t last_live_tick_ms = SDL_GetTicks64();
+    while(true) {
+        lv_timer_handler();
+        if(simulator_window != nullptr) {
+            int window_width = 0;
+            int window_height = 0;
+            SDL_GetWindowSize(simulator_window, &window_width, &window_height);
+            if(window_width != demo_window_width || window_height != demo_window_height) {
+                std::fprintf(stderr,
+                             "UI tour failed: simulator window changed to %dx%d; expected %dx%d\n",
+                             window_width, window_height, demo_window_width, demo_window_height);
+                return EXIT_FAILURE;
+            }
+        }
+        const std::uint64_t live_now_ms = SDL_GetTicks64();
+        const std::uint64_t live_elapsed_ms = live_now_ms - last_live_tick_ms;
+        if(live_elapsed_ms > 0U) {
+            advance_simulator_live_data(static_cast<std::uint32_t>(
+                live_elapsed_ms > UINT32_MAX ? UINT32_MAX : live_elapsed_ms));
+            last_live_tick_ms = live_now_ms;
+        }
+        if(demo_mode && !demo_completed) {
+            const std::uint64_t now_ms = SDL_GetTicks64();
+            if(!demo_started && simulator_signal_exists(demo_start_file)) {
+                demo_started = true;
+                next_demo_step_ms = now_ms + demo_lead_ms;
+                char title[112]{};
+                std::snprintf(title, sizeof(title),
+                              "Lilyshark UI Tour  -  starts in %.1f seconds",
+                              static_cast<double>(demo_lead_ms) / 1000.0);
+                lv_sdl_window_set_title(display, title);
+                std::fprintf(stderr, "UI tour recording synchronized; starts in %.1f seconds\n",
+                             static_cast<double>(demo_lead_ms) / 1000.0);
+            } else if(demo_started && now_ms >= next_demo_step_ms) {
+                if(demo_step_index > 0U) {
+                    const SimulatorDemoStep &previous =
+                        simulator_demo_steps[demo_step_index - 1U];
+                    if(demo_step_override_ms != 0U) {
+                        // A fast preflight shortens wall-clock holds only. Advance
+                        // deterministic telemetry by the scripted hold so scan,
+                        // survey, and live-data state remain identical to the
+                        // recording-speed tour.
+                        advance_simulator_live_data(previous.hold_ms);
+                    }
+                    if(!validate_simulator_demo_step(demo_step_index - 1U, true)) {
+                        return EXIT_FAILURE;
+                    }
+                }
+                if(demo_step_index == simulator_demo_step_count) {
+                    const bool signalled = demo_done_file == nullptr || demo_done_file[0] == '\0' ||
+                                           write_simulator_signal(demo_done_file);
+                    if(!signalled) {
+                        std::fprintf(stderr, "UI tour failed: could not write completion signal\n");
+                        return EXIT_FAILURE;
+                    }
+                    if(demo_once && (demo_done_file == nullptr || demo_done_file[0] == '\0')) {
+                        std::fprintf(stderr, "Lilyshark UI tour test passed\n");
+                        return EXIT_SUCCESS;
+                    }
+                    if(demo_once) {
+                        demo_completed = true;
+                        lv_sdl_window_set_title(display, "Lilyshark UI Tour  -  complete");
+                        std::fprintf(stderr, "Lilyshark UI tour complete; holding final frame\n");
+                    } else {
+                        reset_simulator_demo();
+                        demo_step_index = 0U;
+                        next_demo_step_ms = now_ms + demo_lead_ms;
+                        lv_sdl_window_set_title(
+                            display, "Lilyshark UI Tour  -  complete; replaying shortly");
+                        std::fprintf(stderr, "UI tour complete; replaying shortly\n");
+                    }
+                } else {
+                    const SimulatorDemoStep &step = simulator_demo_steps[demo_step_index];
+                    handle_navigation_key(step.key);
+                    if(!validate_simulator_demo_step(demo_step_index, false)) {
+                        return EXIT_FAILURE;
+                    }
+                    set_simulator_demo_title(display, step.label, demo_step_index + 1U);
+                    next_demo_step_ms = now_ms +
+                        (demo_step_override_ms == 0U ? step.hold_ms : demo_step_override_ms);
+                    ++demo_step_index;
+                }
+            }
+        }
+        if(soak_mode) {
+            const std::uint64_t now_ms = SDL_GetTicks64();
+            if(now_ms >= next_soak_screen_ms) {
+                soak_view_index = (soak_view_index + 1U) % soak_view_count;
+                if(soak_view_index < static_cast<std::size_t>(Screen::count)) {
+                    app_shell.closeToAnalyzer();
+                    current_screen = static_cast<Screen>(soak_view_index);
+                } else {
+                    (void)app_shell.replace(
+                        soak_shell_routes[soak_view_index - static_cast<std::size_t>(Screen::count)]);
+                }
+                build_current_screen();
+                ++soak_transitions;
+                next_soak_screen_ms = now_ms + soak_screen_interval_ms;
+                if(soak_view_index == 0U) {
+                    if(lv_mem_test() != LV_RESULT_OK) {
+                        std::fprintf(stderr, "fatal error: LVGL heap integrity check failed\n");
+                        return EXIT_FAILURE;
+                    }
+                    lv_mem_monitor_t memory{};
+                    lv_mem_monitor(&memory);
+                    std::fprintf(stderr,
+                                 "Lilyshark soak cycle %llu passed: used=%u%% frag=%u%% free=%zu max=%zu\n",
+                                 static_cast<unsigned long long>(soak_transitions /
+                                                                  static_cast<std::uint64_t>(soak_view_count)),
+                                 static_cast<unsigned>(memory.used_pct),
+                                 static_cast<unsigned>(memory.frag_pct), memory.free_size,
+                                 memory.max_used);
+                }
+            }
+        }
+        SDL_Delay(5);
+    }
+}
+#else
+
+namespace {
+
+constexpr uint8_t keyboard_brightness_command = 0x01;
+constexpr size_t spectrum_buffer_size = LV_CANVAS_BUF_SIZE(306, 145, 16, LV_DRAW_BUF_STRIDE_ALIGN);
+
+TFT_eSPI device_display;
+alignas(4) std::uint8_t device_draw_buffer[theme::screen_width * 20 * sizeof(std::uint16_t)];
+TouchPoint touch_last_point{};
+TouchPoint touch_start_point{};
+TouchPoint touch_drag_point{};
+bool touch_dragged = false;
+bool touch_was_pressed = false;
+uint32_t touch_started_ms = 0;
+
+struct TrackballKey {
+    uint8_t pin;
+    uint32_t key;
+    uint32_t pending_bit;
+    uint32_t last_event_ms;
+};
+
+std::array<TrackballKey, 5> trackball_keys = {{{tdeck::trackball_up_pin, LV_KEY_UP, 1U << 0U, 0},
+                                                {tdeck::trackball_down_pin, LV_KEY_DOWN, 1U << 1U, 0},
+                                                {tdeck::trackball_left_pin, LV_KEY_LEFT, 1U << 2U, 0},
+                                                {tdeck::trackball_right_pin, LV_KEY_RIGHT, 1U << 3U, 0},
+                                                {tdeck::trackball_press_pin, LV_KEY_ENTER, 1U << 4U, 0}}};
+portMUX_TYPE trackball_isr_mux = portMUX_INITIALIZER_UNLOCKED;
+volatile uint32_t trackball_pending_mask = 0;
+
+void IRAM_ATTR latch_trackball_edge(uint32_t bit)
+{
+    portENTER_CRITICAL_ISR(&trackball_isr_mux);
+    trackball_pending_mask |= bit;
+    portEXIT_CRITICAL_ISR(&trackball_isr_mux);
+}
+
+void IRAM_ATTR on_trackball_up() { latch_trackball_edge(1U << 0U); }
+void IRAM_ATTR on_trackball_down() { latch_trackball_edge(1U << 1U); }
+void IRAM_ATTR on_trackball_left() { latch_trackball_edge(1U << 2U); }
+void IRAM_ATTR on_trackball_right() { latch_trackball_edge(1U << 3U); }
+void IRAM_ATTR on_trackball_press() { latch_trackball_edge(1U << 4U); }
+
+void set_backlight(uint8_t value)
+{
+    static uint8_t level = 0;
+    constexpr uint8_t steps = 16;
+    value = value > steps ? steps : value;
+    if(value == 0) {
+        digitalWrite(tdeck::backlight_pin, LOW);
+        delay(3);
+        level = 0;
+        return;
+    }
+    if(level == 0) {
+        digitalWrite(tdeck::backlight_pin, HIGH);
+        level = steps;
+        delayMicroseconds(30);
+    }
+    const int from = steps - level;
+    const int to = steps - value;
+    const int pulses = (steps + to - from) % steps;
+    for(int index = 0; index < pulses; ++index) {
+        digitalWrite(tdeck::backlight_pin, LOW);
+        digitalWrite(tdeck::backlight_pin, HIGH);
+    }
+    level = value;
+}
+
+uint32_t device_tick_ms()
+{
+    return millis();
+}
+
+void device_flush(lv_display_t * display, const lv_area_t * area, uint8_t * pixels)
+{
+    const uint32_t width = static_cast<uint32_t>(area->x2 - area->x1 + 1);
+    const uint32_t height = static_cast<uint32_t>(area->y2 - area->y1 + 1);
+    device_display.startWrite();
+    device_display.setAddrWindow(area->x1, area->y1, width, height);
+    device_display.pushColors(reinterpret_cast<uint16_t *>(pixels), width * height, true);
+    device_display.endWrite();
+    lv_display_flush_ready(display);
+}
+
+void device_touch_read(lv_indev_t *, lv_indev_data_t *data)
+{
+    data->point.x = static_cast<lv_coord_t>(touch_last_point.x);
+    data->point.y = static_cast<lv_coord_t>(touch_last_point.y);
+    data->state = touch_was_pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+}
+
+void poll_touch()
+{
+    static uint32_t next_poll_ms = 0;
+    if(!touch_service.present()) {
+        touch_was_pressed = false;
+        return;
+    }
+
+    const uint32_t now = millis();
+    if(!monotonicDeadlineReached(now, next_poll_ms)) return;
+    next_poll_ms = now + 16U;
+
+    const bool was_pressed = touch_was_pressed;
+    if(!touch_service.poll()) {
+        touch_was_pressed = false;
+        return;
+    }
+    const TouchPoint point = touch_service.point();
+    touch_was_pressed = point.pressed;
+    if(point.pressed) touch_last_point = point;
+
+    if(!was_pressed && point.pressed) {
+        touch_start_point = point;
+        touch_started_ms = now;
+        touch_drag_point = point;
+        touch_dragged = false;
+        return;
+    }
+    // Live drag on the map. Panning has to happen while the finger is down —
+    // waiting for release and turning the gesture into a LEFT/RIGHT key, which
+    // is what used to happen here, navigated away from the map instead of
+    // moving it.
+    if(was_pressed && point.pressed && current_screen == Screen::map &&
+       app_shell.route() == ShellRoute::Analyzer) {
+        const int dx = static_cast<int>(point.x) - static_cast<int>(touch_drag_point.x);
+        const int dy = static_cast<int>(point.y) - static_cast<int>(touch_drag_point.y);
+        if(dx != 0 || dy != 0) {
+            const double mpp = map_meters_per_pixel(
+                hardware_status.snapshot().gps.latitude_degrees);
+            // Drag right moves the world right, so the view centre goes left.
+            map_pan_east_m -= static_cast<double>(dx) * mpp;
+            map_pan_north_m += static_cast<double>(dy) * mpp;
+            map_panned = true;
+            touch_drag_point = point;
+            const int adx = dx < 0 ? -dx : dx;
+            const int ady = dy < 0 ? -dy : dy;
+            if(adx + ady >= 3) touch_dragged = true;
+            map_popup.open = false;
+            // Touch samples arrive every 16 ms and a rebuild is the whole
+            // screen: every LVGL object torn down, the imagery cache missed
+            // (its key moves with the pan), and the covering tile magnified
+            // pixel by pixel. Sixty of those a second is more work than the
+            // chip has, and the freeze the operator felt was the loop losing
+            // that race. Ten a second pans smoothly and leaves the loop air;
+            // release settles the final position exactly.
+            const std::uint32_t drag_now = millis();
+            if(static_cast<std::uint32_t>(drag_now - map_drag_build_ms) >= 100U) {
+                map_drag_build_ms = drag_now;
+                build_current_screen();
+            }
+        }
+        return;
+    }
+    if(was_pressed && !point.pressed) {
+        // The throttled drag above may be up to one interval behind the
+        // finger; the release draws the view where the finger actually let go.
+        if(touch_dragged && current_screen == Screen::map &&
+           app_shell.route() == ShellRoute::Analyzer) {
+            build_current_screen();
+        }
+        const int delta_x = static_cast<int>(touch_last_point.x) -
+                            static_cast<int>(touch_start_point.x);
+        const int delta_y = static_cast<int>(touch_last_point.y) -
+                            static_cast<int>(touch_start_point.y);
+        const int abs_x = delta_x < 0 ? -delta_x : delta_x;
+        const int abs_y = delta_y < 0 ? -delta_y : delta_y;
+        if(touch_dragged) {
+            // The gesture was a pan; it has already been applied.
+            touch_dragged = false;
+        } else if(abs_x >= 40 && abs_x > abs_y && touch_start_point.x <= 24U && delta_x > 0) {
+            handle_navigation_key(LV_KEY_ESC);
+        } else if(abs_x >= 40 && abs_x > abs_y) {
+            handle_navigation_key(delta_x < 0 ? LV_KEY_RIGHT : LV_KEY_LEFT);
+        } else if(abs_y >= 36) {
+            handle_navigation_key(delta_y < 0 ? LV_KEY_DOWN : LV_KEY_UP);
+        } else if(now - touch_started_ms <= 800U) {
+            handle_touch_tap(touch_last_point.x, touch_last_point.y);
+        }
+    }
+}
+
+void stop_capture_session() noexcept
+{
+    bool flushed = true;
+    if(pcap_recording) flushed = pcap_sink.flush() && flushed;
+    if(native_capture_recording) flushed = native_capture_sink.flush() && flushed;
+    pcap_sink.close();
+    native_capture_sink.close();
+    pcap_writer.reset();
+    native_capture_writer.reset();
+    pcap_recording = false;
+    native_capture_recording = false;
+    last_pcap_result = PcapWriteResult::NotStarted;
+    last_native_capture_result = LilysharkCaptureWriteResult::NotStarted;
+    pcap_bandwidth_warning_recorded = false;
+    pcap_synthetic_warning_recorded = false;
+    // Read the reason before close(), which resets the sink for the next card.
+    const lilyshark::CaptureStorageStatus flush_status = native_capture_sink.status();
+    if(!flushed) {
+        sd_io_error = true;
+        capture_storage_status = flush_status;
+        char message[kRuntimeEventMessageCapacity]{};
+        std::snprintf(message, sizeof(message), "Capture stopped; final SD flush failed: %s",
+                      lilyshark::captureStorageStatusSentence(flush_status));
+        record_runtime_event(RuntimeEventSeverity::Error, RuntimeEventType::Storage, message);
+    } else {
+        capture_storage_status = app_settings.capture_enabled
+            ? lilyshark::CaptureStorageStatus::NotOpen
+            : lilyshark::CaptureStorageStatus::CaptureDisabled;
+    }
+}
+
+bool start_capture_session() noexcept
+{
+    if(pcap_recording || native_capture_recording) return true;
+    if(sd_io_error) {
+        pcap_sink.close();
+        native_capture_sink.close();
+        SD.end();
+        sd_mounted = false;
+        sd_io_error = false;
+    }
+    if(!sd_mounted) {
+        const lilyshark::CaptureStorageStatus mount_status = mountTDeckSdStatus(SPI);
+        sd_mounted = mount_status == lilyshark::CaptureStorageStatus::Ok;
+        if(!sd_mounted) capture_storage_status = mount_status;
+    }
+    if(!sd_mounted) {
+        char message[kRuntimeEventMessageCapacity]{};
+        std::snprintf(message, sizeof(message), "Capture requested, but %s",
+                      lilyshark::captureStorageStatusSentence(capture_storage_status));
+        record_runtime_event(RuntimeEventSeverity::Warning, RuntimeEventType::Storage, message);
+        return false;
+    }
+
+    pcap_writer.reset();
+    native_capture_writer.reset();
+    pcap_bandwidth_warning_recorded = false;
+    pcap_synthetic_warning_recorded = false;
+    pcap_path[0] = '\0';
+    native_capture_path[0] = '\0';
+    if(pcap_sink.openNextCapture(pcap_path, sizeof(pcap_path))) {
+        last_pcap_result = pcap_writer.begin();
+        pcap_recording = last_pcap_result == PcapWriteResult::Ok;
+        if(!pcap_recording) pcap_sink.close();
+    }
+    if(native_capture_sink.openNextCapture(native_capture_path, sizeof(native_capture_path),
+                                           kLilysharkCaptureExtension)) {
+        last_native_capture_result = native_capture_writer.begin();
+        native_capture_recording =
+            last_native_capture_result == LilysharkCaptureWriteResult::Ok;
+        // The file header is the first thing the card is asked to hold, so a
+        // card that is full or unwritable fails here. Take the reason before
+        // close() clears it, or the screen is back to "unavailable".
+        capture_storage_status = native_capture_recording
+            ? lilyshark::CaptureStorageStatus::Ok
+            : native_capture_sink.status();
+        if(!native_capture_recording) native_capture_sink.close();
+    } else {
+        capture_storage_status = native_capture_sink.status();
+    }
+
+    if(app_settings.simulate_mode) {
+        if(native_capture_recording) {
+            sd_io_error = false;
+            record_runtime_event(RuntimeEventSeverity::Success, RuntimeEventType::Capture,
+                                 pcap_recording
+                                     ? "Synthetic LSCAP started; PCAP will skip simulated frames"
+                                     : "Synthetic LSCAP session started");
+        } else {
+            char message[kRuntimeEventMessageCapacity]{};
+            std::snprintf(message, sizeof(message), "Synthetic LSCAP not opened: %s",
+                          lilyshark::captureStorageStatusSentence(capture_storage_status));
+            record_runtime_event(RuntimeEventSeverity::Error, RuntimeEventType::Capture,
+                                 pcap_recording
+                                     ? "PCAP cannot store simulation; native LSCAP unavailable"
+                                     : message);
+        }
+        return native_capture_recording;
+    }
+
+    if(native_capture_recording && pcap_recording) {
+        sd_io_error = false;
+        record_runtime_event(RuntimeEventSeverity::Success, RuntimeEventType::Capture,
+                             "New LSCAP and PCAP session started");
+    } else if(native_capture_recording) {
+        sd_io_error = false;
+        record_runtime_event(RuntimeEventSeverity::Warning, RuntimeEventType::Capture,
+                             "New LSCAP session started; PCAP unavailable");
+    } else if(pcap_recording) {
+        sd_io_error = false;
+        record_runtime_event(RuntimeEventSeverity::Warning, RuntimeEventType::Capture,
+                             "PCAP started; native LSCAP unavailable");
+    } else {
+        sd_io_error = true;
+        // Four different card faults used to arrive here as one sentence, so
+        // the event log said "could not be opened" whether the card was full,
+        // write-protected, or gone. Name the one that happened.
+        char message[kRuntimeEventMessageCapacity]{};
+        std::snprintf(message, sizeof(message), "No capture file opened: %s",
+                      lilyshark::captureStorageStatusSentence(capture_storage_status));
+        record_runtime_event(RuntimeEventSeverity::Error, RuntimeEventType::Capture, message);
+    }
+    return native_capture_recording || pcap_recording;
+}
+
+void take_device_screenshot() noexcept
+{
+    const std::uint32_t started_ms = millis();
+    screenshot_attempted = true;
+    if(!sd_mounted) {
+        screenshot_path[0] = '\0';
+        last_screenshot_result = ScreenshotWriteResult::StorageError;
+        Serial.println("Lilyshark screenshot: SD unavailable");
+        record_runtime_event(RuntimeEventSeverity::Error, RuntimeEventType::Screenshot,
+                             "Screenshot failed because no SD card is mounted");
+        last_screenshot_gap_ms = millis() - started_ms;
+        return;
+    }
+
+    // Flush pending LVGL invalidations before reading pixels back from ST7789.
+    lv_refr_now(nullptr);
+    last_screenshot_result = saveTDeckScreenshot(device_display, screenshot_path,
+                                                  sizeof(screenshot_path));
+    last_screenshot_gap_ms = millis() - started_ms;
+    if(last_screenshot_result == ScreenshotWriteResult::Ok) {
+        Serial.printf("Lilyshark screenshot: %s (%lu ms capture gap)\n", screenshot_path,
+                      static_cast<unsigned long>(last_screenshot_gap_ms));
+        char message[96]{};
+        std::snprintf(message, sizeof(message), "%s saved; capture gap %lu ms", screenshot_path,
+                      static_cast<unsigned long>(last_screenshot_gap_ms));
+        record_runtime_event(RuntimeEventSeverity::Success, RuntimeEventType::Screenshot, message);
+    } else {
+        Serial.printf("Lilyshark screenshot failed: %u\n",
+                      static_cast<unsigned>(last_screenshot_result));
+        char message[72]{};
+        std::snprintf(message, sizeof(message), "Screenshot failed with error %u",
+                      static_cast<unsigned>(last_screenshot_result));
+        record_runtime_event(RuntimeEventSeverity::Error, RuntimeEventType::Screenshot, message);
+        if(last_screenshot_result == ScreenshotWriteResult::SinkError ||
+           last_screenshot_result == ScreenshotWriteResult::StorageError) {
+            sd_io_error = true;
+        }
+    }
+    if(current_screen == Screen::events) build_current_screen();
+}
+
+void poll_trackball()
+{
+    const uint32_t now = millis();
+    portENTER_CRITICAL(&trackball_isr_mux);
+    const uint32_t pending = trackball_pending_mask;
+    trackball_pending_mask = 0;
+    portEXIT_CRITICAL(&trackball_isr_mux);
+
+    for(TrackballKey & input : trackball_keys) {
+        if((pending & input.pending_bit) != 0U && now - input.last_event_ms >= 60U) {
+            input.last_event_ms = now;
+            handle_navigation_key(input.key);
+        }
+    }
+}
+
+void poll_keyboard()
+{
+    static uint32_t next_read_ms = 0;
+    static uint32_t next_probe_ms = 0;
+    const uint32_t now = millis();
+    if(!monotonicDeadlineReached(now, next_read_ms)) return;
+    next_read_ms = now + 20;
+
+    if(monotonicDeadlineReached(now, next_probe_ms)) {
+        next_probe_ms = now + 2000U;
+        const bool was_ready = keyboard_ready;
+        keyboard_ready = set_keyboard_brightness(app_settings.keyboard_brightness);
+        if(keyboard_ready != was_ready) {
+            record_runtime_event(keyboard_ready ? RuntimeEventSeverity::Success
+                                                : RuntimeEventSeverity::Warning,
+                                 RuntimeEventType::Hardware,
+                                 keyboard_ready ? "Keyboard reconnected and is ready"
+                                                : "Keyboard stopped responding; trackball remains active");
+            live_data_dirty = true;
+        }
+    }
+    if(!keyboard_ready) return;
+
+    const uint8_t received = Wire.requestFrom(tdeck::keyboard_address, static_cast<uint8_t>(1));
+    if(received == 0) return;
+    if(!Wire.available()) return;
+    const uint8_t key = Wire.read();
+    if(key != 0) handle_navigation_key(key);
+}
+
+bool set_keyboard_brightness(uint8_t value)
+{
+    Wire.beginTransmission(tdeck::keyboard_address);
+    Wire.write(keyboard_brightness_command);
+    Wire.write(value);
+    return Wire.endTransmission() == 0U;
+}
+
+[[noreturn]] void halt_device_startup(const char *message)
+{
+    Serial.printf("Lilyshark fatal: %s\n", message);
+    Serial.flush();
+    while(true) {
+        delay(1000);
+    }
+}
+
+} // namespace
+
+void setup()
+{
+    Serial.begin(115200);
+    Serial.println("Lilyshark starting");
+    setLocalMeshtasticNodeNum(deriveMeshtasticNodeNum(ESP.getEfuseMac()));
+    runtime_event_history.clear();
+    first_frame_event_recorded = false;
+    record_runtime_event(RuntimeEventSeverity::Info, RuntimeEventType::System,
+                         "Firmware boot started");
+
+    pinMode(tdeck::power_enable_pin, OUTPUT);
+    digitalWrite(tdeck::power_enable_pin, HIGH);
+    pinMode(tdeck::sd_cs_pin, OUTPUT);
+    pinMode(tdeck::radio_cs_pin, OUTPUT);
+    pinMode(tdeck::display_cs_pin, OUTPUT);
+    pinMode(tdeck::backlight_pin, OUTPUT);
+    digitalWrite(tdeck::sd_cs_pin, HIGH);
+    digitalWrite(tdeck::radio_cs_pin, HIGH);
+    digitalWrite(tdeck::display_cs_pin, HIGH);
+    digitalWrite(tdeck::backlight_pin, LOW);
+    delay(500);
+
+    pinMode(tdeck::spi_miso_pin, INPUT_PULLUP);
+    SPI.begin(tdeck::spi_sck_pin, tdeck::spi_miso_pin, tdeck::spi_mosi_pin);
+    device_display.begin();
+    applyTDeckDisplayInit(device_display);
+    device_display.setRotation(1);
+    device_display.fillScreen(TFT_BLACK);
+
+    const bool app_settings_loaded = load_app_settings();
+    // Conversations survive a power cycle; losing them on every reboot made the
+    // chat feel like a toy rather than a log of what was said in the field.
+    (void)load_chat_log();
+    // Channel keys the operator typed survive a power cycle too; a key that
+    // had to be re-entered after every reboot would not be worth entering.
+    (void)load_channel_keys();
+    (void)load_identity_pins();
+    // Minted once and kept: this key is how peers address us privately.
+    Serial.printf("Lilyshark identity: %s\n",
+                  load_or_create_pkc_identity() ? "public key ready" : "channel key only");
+    // The MeshCore half of the same idea, and a separate key: on that network
+    // the Ed25519 public key is the address, and its first byte is the path
+    // hash every peer files us under.
+    load_meshcore_advert_clock();
+    if(load_or_create_meshcore_identity()) {
+        Serial.printf("Lilyshark MeshCore identity: %02x%02x%02x%02x\n",
+                      meshcore_public_key[0], meshcore_public_key[1], meshcore_public_key[2],
+                      meshcore_public_key[3]);
+    } else {
+        Serial.println("Lilyshark MeshCore identity: unavailable");
+    }
+    onboarding_complete = app_settings_loaded && app_settings.onboarding_complete;
+
+    lv_init();
+    lv_tick_set_cb(device_tick_ms);
+    lv_display_t * display = lv_display_create(theme::screen_width, theme::screen_height);
+    if(display == nullptr) halt_device_startup("LVGL display allocation failed");
+    lv_display_set_color_format(display, LV_COLOR_FORMAT_RGB565);
+    lv_display_set_buffers(display, device_draw_buffer, nullptr, sizeof(device_draw_buffer),
+                           LV_DISPLAY_RENDER_MODE_PARTIAL);
+    lv_display_set_flush_cb(display, device_flush);
+
+    build_current_screen();
+    lv_refr_now(display);
+    const std::uint32_t splash_started_ms = millis();
+    set_backlight(app_settings.display_brightness == 0U ? 1U : app_settings.display_brightness);
+    Serial.println("Lilyshark display: ready");
+    record_runtime_event(RuntimeEventSeverity::Success, RuntimeEventType::Hardware,
+                         "Display initialized; pink boot mark shown");
+
+    Wire.begin(tdeck::i2c_sda_pin, tdeck::i2c_scl_pin, tdeck::i2c_frequency_hz);
+    keyboard_ready = set_keyboard_brightness(app_settings.keyboard_brightness);
+    const bool touch_ready = touch_service.begin(Wire);
+    Serial.printf("Lilyshark keyboard: %s\n", keyboard_ready ? "ready" : "not found");
+    Serial.printf("Lilyshark touch: %s (0x%02X)\n", touch_ready ? "ready" : "not found",
+                  touch_service.address());
+    record_runtime_event(keyboard_ready && touch_ready
+                             ? RuntimeEventSeverity::Success : RuntimeEventSeverity::Warning,
+                         RuntimeEventType::Hardware,
+                         keyboard_ready && touch_ready
+                             ? "Keyboard, trackball, and touch initialized"
+                             : (!keyboard_ready && !touch_ready
+                                 ? "Keyboard and touch unavailable; trackball remains active"
+                                 : (!keyboard_ready
+                                     ? "Keyboard unavailable; trackball and touch remain active"
+                                     : "Touch unavailable; keyboard and trackball remain active")));
+    hardware_status.begin(app_settings.gps_enabled);
+    update_live_hardware_labels();
+    for(TrackballKey & input : trackball_keys) {
+        pinMode(input.pin, INPUT_PULLUP);
+    }
+    attachInterrupt(tdeck::trackball_up_pin, on_trackball_up, FALLING);
+    attachInterrupt(tdeck::trackball_down_pin, on_trackball_down, FALLING);
+    attachInterrupt(tdeck::trackball_left_pin, on_trackball_left, FALLING);
+    attachInterrupt(tdeck::trackball_right_pin, on_trackball_right, FALLING);
+    attachInterrupt(tdeck::trackball_press_pin, on_trackball_press, FALLING);
+
+    spectrum_buffer = static_cast<uint8_t *>(ps_malloc(spectrum_buffer_size));
+    if(spectrum_buffer == nullptr) {
+        Serial.println("Spectrum unavailable: PSRAM allocation failed");
+        record_runtime_event(RuntimeEventSeverity::Warning, RuntimeEventType::Hardware,
+                             "PSRAM unavailable; spectrum view disabled");
+    }
+
+    lv_indev_t *touch = lv_indev_create();
+    if(touch == nullptr) halt_device_startup("LVGL touch input allocation failed");
+    lv_indev_set_type(touch, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_read_cb(touch, device_touch_read);
+
+    const lilyshark::CaptureStorageStatus boot_mount_status = mountTDeckSdStatus(SPI);
+    sd_mounted = boot_mount_status == lilyshark::CaptureStorageStatus::Ok;
+    capture_storage_status = sd_mounted
+        ? (app_settings.capture_enabled ? lilyshark::CaptureStorageStatus::NotOpen
+                                        : lilyshark::CaptureStorageStatus::CaptureDisabled)
+        : boot_mount_status;
+    if(app_settings.capture_enabled) (void)start_capture_session();
+    // Both boot lines used to end at "unavailable", which was the same word
+    // for a card that was never inserted, a card that refused the file, and a
+    // setting the operator had turned off. That is the line a person reads off
+    // a serial monitor when the deck comes back from the field with an empty
+    // card, so it now names which of those happened.
+    if(pcap_recording) {
+        Serial.printf("Lilyshark SD capture: recording %s\n", pcap_path);
+    } else {
+        Serial.printf("Lilyshark SD capture: unavailable (%s)\n",
+                      lilyshark::captureStorageStatusSentence(capture_storage_status));
+    }
+    if(native_capture_recording) {
+        Serial.printf("Lilyshark native capture: recording %s\n", native_capture_path);
+    } else {
+        Serial.printf("Lilyshark native capture: unavailable (%s)\n",
+                      lilyshark::captureStorageStatusSentence(capture_storage_status));
+    }
+    if(!app_settings.capture_enabled) {
+        record_runtime_event(RuntimeEventSeverity::Info, RuntimeEventType::Capture,
+                             "Capture disabled in Settings; analysis remains in memory");
+    }
+
+    capture_runtime.addDecoder(meshtastic_decoder);
+    capture_runtime.addDecoder(meshcore_decoder);
+    capture_runtime.addDecoder(reticulum_decoder);
+    // Registered last: it enriches recognized enclosing protocols with the
+    // Shelby marker and claims standalone pointer frames itself.
+    capture_runtime.addDecoder(shelby_pointer_decoder);
+    RadioProfile initial_profile = builtinProfiles()[active_profile_index];
+    bool restored_profile = load_saved_profile(initial_profile);
+    bool fallback_profile_save_failed = false;
+    bool radio_ready = radio_service.begin(initial_profile, on_radio_frame, nullptr);
+    if(!radio_ready && restored_profile && !radio_service.status().initialized) {
+        Serial.println("Lilyshark saved profile failed; retrying its built-in preset");
+        restored_profile = false;
+        initial_profile = builtinProfiles()[active_profile_index];
+        radio_ready = radio_service.begin(initial_profile, on_radio_frame, nullptr);
+        if(radio_ready && !save_active_profile()) {
+            fallback_profile_save_failed = true;
+            Serial.println("Lilyshark fallback profile settings were not saved");
+        }
+    }
+    if(app_settings.simulate_mode) {
+        radio_service.stop();
+        radio_service.clearSpectrumResult();
+        simulate_source.reset();
+        reset_analysis_for_source_change();
+    }
+    update_live_radio_label();
+    const char *radio_state = app_settings.simulate_mode ? "simulate mode / SX1262 paused" :
+        (radio_ready ? "listening" :
+         (radio_service.status().initialized ? "recovering" : "failed"));
+    Serial.printf("Lilyshark radio: %s%s (%s, error %d)\n", initial_profile.name,
+                  restored_profile ? " [saved settings]" : "",
+                  radio_state, radio_service.status().last_error);
+    observed_radio_initialized = radio_service.status().initialized;
+    observed_radio_receiving = radio_service.status().receiving;
+    char radio_event[88]{};
+    if(app_settings.simulate_mode) {
+        std::snprintf(radio_event, sizeof(radio_event),
+                      "Simulate mode restored; SX1262 receive paused");
+    } else if(fallback_profile_save_failed) {
+        std::snprintf(radio_event, sizeof(radio_event), "%s: listening, fallback save failed",
+                      initial_profile.name);
+    } else {
+        std::snprintf(radio_event, sizeof(radio_event), "%s: %s, error %d", initial_profile.name,
+                      radio_state, radio_service.status().last_error);
+    }
+    record_runtime_event(app_settings.simulate_mode ? RuntimeEventSeverity::Warning :
+                         (fallback_profile_save_failed ? RuntimeEventSeverity::Warning :
+                         (radio_service.status().receiving ? RuntimeEventSeverity::Success
+                                                           : RuntimeEventSeverity::Warning)),
+                         RuntimeEventType::Radio, radio_event);
+
+    startup_services_complete = true;
+    build_current_screen();
+    lv_refr_now(display);
+    const std::uint32_t splash_elapsed_ms = millis() - splash_started_ms;
+    if(splash_elapsed_ms < 650U) delay(650U - splash_elapsed_ms);
+    app_shell.finishSplash(onboarding_complete);
+    if(onboarding_complete && app_settings.resume_last_view) {
+        const std::size_t index = app_settings.last_primary_diagnostic_index % primary_screens.size();
+        current_screen = primary_screens[index];
+        app_shell.closeToAnalyzer();
+    }
+    build_current_screen();
+    lv_refr_now(display);
+    {
+        // A phone app finds the deck by the Meshtastic service UUID, so the
+        // advertised name only has to be recognisable to a human.
+        char ble_name[24]{};
+        char ble_short[8]{};
+        formatLocalMeshtasticShortName(ble_short, sizeof(ble_short));
+        std::snprintf(ble_name, sizeof(ble_name), "Lilyshark %s", ble_short);
+        Serial.printf("Lilyshark bluetooth: %s\n",
+                      startTDeckBle(ble_name) ? "advertising" : "unavailable");
+    }
+    Serial.println("Lilyshark UI ready");
+    Serial.printf(
+        "LSK ID {\"app\":\"lilyshark\",\"fw\":\"%s\",\"board\":\"t-deck\",\"node\":\"!%08lx\"}\n",
+        firmware_version, static_cast<unsigned long>(localMeshtasticNodeNum()));
+    if (onboarding_complete) announce_local_mesh_identity();
+    record_runtime_event(RuntimeEventSeverity::Success, RuntimeEventType::System,
+                         !onboarding_complete ? "First-run setup ready" :
+                         (app_settings.resume_last_view ? "Last live view ready" : "Home ready"));
+}
+
+#if defined(LILYSHARK_DEVICE)
+std::uint32_t next_meshtastic_packet_id() noexcept
+{
+    static std::uint32_t packet_id = 0;
+    if (packet_id == 0U) {
+        packet_id = localMeshtasticNodeNum() ^ 0x9e3779b9U;
+        if (packet_id == 0U) packet_id = 1U;
+    }
+    return packet_id++;
+}
+
+void announce_local_mesh_identity() noexcept
+{
+    char short_name[8]{};
+    formatLocalMeshtasticShortName(short_name, sizeof(short_name));
+    Serial.printf("Lilyshark mesh identity: !%08lX (%s)\n",
+                  static_cast<unsigned long>(localMeshtasticNodeNum()), short_name);
+    if (!app_settings.simulate_mode && radio_service.status().initialized) {
+        (void)transmit_meshtastic(MeshtasticPort::NodeInfo, nullptr);
+    }
+}
+
+/// Ingest bytes this deck just put on the air, so traffic, captures and the
+/// packet inspector show them like anything else that crossed this radio. Every
+/// protocol's transmit path goes through here: a capture that omitted our own
+/// frames would be a dishonest record of the channel.
+///
+/// Our own frames used to arrive here with no timestamp and no airtime, and
+/// that was not cosmetic. Three things followed. build_utilization() skips
+/// anything older than its sixty-second window, and an unset timestamp is
+/// zero, so after a minute of uptime the airtime screen silently excluded
+/// every frame this deck sent -- the one contributor it is directly
+/// responsible for, and the one that was fifteen times over budget three
+/// commits ago. Both capture writers serialise the timestamp verbatim, so
+/// every .pcap and .lscap recorded our beacons at 1970-01-01, decades before
+/// the traffic around them. And the rolling diagnostics refuse a record with
+/// no timestamp outright, so our transmissions never reached those either.
+void ingest_own_transmission(const std::uint8_t *frame, std::size_t length) noexcept
+{
+    RawFrame raw{};
+    (void)raw.assignPayload(frame, length);
+    const RadioProfile &profile = radio_service.activeProfile();
+    raw.rf.direction = FrameDirection::Transmit;
+    raw.rf.origin = FrameOrigin::Radio;
+    raw.rf.modulation = profile.modulation;
+    raw.rf.center_frequency_hz = profile.center_frequency_hz;
+    raw.rf.bandwidth_hz = profile.bandwidth_hz;
+    raw.rf.spreading_factor = profile.spreading_factor;
+    raw.rf.coding_rate_denominator = profile.coding_rate_denominator;
+    raw.rf.sync_word = profile.sync_word;
+    raw.rf.preamble_symbols = profile.preamble_symbols;
+    raw.rf.tx_power_dbm = profile.tx_power_dbm;
+    raw.rf.profile_id = profile.id;
+    raw.rf.crc = CrcStatus::Valid;
+    raw.rf.timestamp_us = static_cast<std::uint64_t>(esp_timer_get_time());
+    raw.rf.present_fields = RfFieldTimestamp | RfFieldFrequency | RfFieldBandwidth |
+                            RfFieldSpreadingFactor | RfFieldCodingRate | RfFieldSyncWord |
+                            RfFieldPreamble | RfFieldProfile;
+    // Zero means the profile cannot support the calculation -- FSK, or an
+    // uninitialised modem. Leave the field absent in that case instead of
+    // recording no airtime for a frame that plainly occupied the channel.
+    raw.rf.airtime_us = radio_service.airtimeUsFor(length);
+    if (raw.rf.airtime_us != 0U) {
+        raw.rf.present_fields |= RfFieldAirtime;
+    }
+    ingest_analyzer_frame(raw, profile, true);
+    live_data_dirty = true;
+}
+
+/// Encode and send one request, and ingest the transmitted frame so it shows
+/// in traffic and captures like anything else on the air. Shared by messages,
+/// beacons, and Routing acknowledgements.
+bool transmit_meshtastic_request(const MeshtasticEncodeRequest &request) noexcept
+{
+    // Startup, USB-link beacons and explicit sends share this path. A
+    // Meshtastic packet must never be sent using a MeshCore or RNode profile.
+    if (radio_service.activeProfile().protocol_hint != ProtocolId::Meshtastic) return false;
+    std::uint8_t frame[kMaxFrameBytes]{};
+    const std::size_t n = encodeMeshtasticFrame(request, frame, sizeof(frame));
+    if (n == 0) return false;
+    if (!radio_service.transmit(frame, n)) return false;
+    ingest_own_transmission(frame, n);
+    return true;
+}
+
+/// Why a MeshCore advert cannot go out right now, or nullptr when it can. The
+/// strings are what the USB link reports, so a failed send says which of the
+/// preconditions was missing instead of going quiet.
+const char *meshcore_advert_blocker() noexcept
+{
+    if (app_settings.simulate_mode) return "simulate-mode";
+    if (!radio_service.status().initialized) return "radio-unavailable";
+    // The frame is only meaningful under a MeshCore profile. Sent under any
+    // other one it is a well-formed MeshCore packet on a band where no
+    // MeshCore node is listening, so this is gated on the tuned profile rather
+    // than on the operator remembering.
+    if (radio_service.activeProfile().protocol_hint != ProtocolId::MeshCore) {
+        return "not-meshcore-profile";
+    }
+    if (!meshcore_identity_ready) return "no-identity";
+    return nullptr;
+}
+
+/// Build, sign and transmit one advert. Returns nullptr when the frame went
+/// out, or the short reason it did not.
+///
+/// Zero-hop is the ordinary reach: only nodes that hear us directly learn
+/// about us and nobody repeats it, which is what stock companion firmware
+/// sends by default. Flood costs the whole mesh airtime and is reserved for a
+/// deliberate request.
+const char *transmit_meshcore_advert(MeshCoreAdvertReach reach) noexcept
+{
+    const char *blocked = meshcore_advert_blocker();
+    if (blocked != nullptr) return blocked;
+
+    std::uint32_t timestamp = 0;
+    if (!reserve_meshcore_advert_timestamp(timestamp)) return "clock-not-stored";
+
+    MeshCoreAdvertAppData app_data{};
+    app_data.node_type = MeshCoreNodeType::Chat;
+    // One name for this deck on every network it speaks. The helper is named
+    // for Meshtastic because that is where it first appeared, but what it
+    // returns is the deck's own long name, and a node listed under two
+    // different names is a node nobody can correlate.
+    char name[24]{};
+    formatLocalMeshtasticLongName(name, sizeof(name));
+    app_data.name = name;
+    const GpsStatus &gps = hardware_status.snapshot().gps;
+    if (app_settings.gps_enabled && gps.state == GpsState::Fix && gps.position_valid) {
+        app_data.has_location = true;
+        app_data.latitude_micros = meshCoreDegreesToMicros(gps.latitude_degrees);
+        app_data.longitude_micros = meshCoreDegreesToMicros(gps.longitude_degrees);
+    }
+
+    std::uint8_t frame[kMeshCoreMaxFrameBytes]{};
+    const std::size_t n = encodeMeshCoreAdvert(app_data, timestamp, reach, meshcore_public_key,
+                                               meshcore_private_key, frame, sizeof(frame));
+    if (n == 0) return "encode-failed";
+    if (!radio_service.transmit(frame, n)) return "radio-error";
+    ingest_own_transmission(frame, n);
+    return nullptr;
+}
+
+bool transmit_meshtastic(MeshtasticPort port, const char *text, std::uint32_t to_node,
+                         const MeshtasticChannelSeal &seal) noexcept
+{
+    char short_name[8]{};
+    char long_name[24]{};
+    formatLocalMeshtasticShortName(short_name, sizeof(short_name));
+    formatLocalMeshtasticLongName(long_name, sizeof(long_name));
+    MeshtasticEncodeRequest request{};
+    request.from_node = localMeshtasticNodeNum();
+    request.to_node = to_node;
+    request.packet_id = next_meshtastic_packet_id();
+    request.port = port;
+    request.text = text;
+    request.short_name = short_name;
+    request.long_name = long_name;
+    // The header's channel hash names the preset in use. Stamping LongFast
+    // while tuned to the Bay Area's MediumFast slot would make every stock
+    // node in earshot drop us on arrival.
+    request.channel_name = meshtasticDefaultChannelName(
+        shell_active_profile().spreading_factor, shell_active_profile().bandwidth_hz);
+    // A stored key replaces both halves of that: the body is sealed with it
+    // instead of the published PSK, and the header hash is taken over the
+    // key's name, because on a keyed channel the name IS the channel's name.
+    // Which is why the naming screen says to type the channel's own name --
+    // a key named anything else still seals correctly and still reaches
+    // nobody, because every stock node drops the frame on the hash.
+    if (seal.key != nullptr && seal.name != nullptr) {
+        request.channel_key = seal.key;
+        request.channel_name = seal.name;
+    }
+    // Seal it to the recipient when both halves exist: our identity, and a
+    // key they published. Otherwise this stays a channel-key message that
+    // everyone on the channel can read -- the honest fallback, and what the
+    // whole mesh did before public keys existed. A message written in a keyed
+    // channel's conversation is never redirected this way; the encoder refuses
+    // it, so a channel the operator chose cannot be swapped for a person.
+    if (pkc_identity_ready) {
+        request.identity = &pkc_identity;
+        const std::uint8_t *peer = peer_public_key_for(to_node);
+        if (peer != nullptr) {
+            request.peer_public_key = peer;
+            request.extra_nonce = next_meshtastic_packet_id();
+        }
+    }
+    // A direct text asks the peer's radio to confirm receipt; official
+    // firmware answers a want-ack packet with a Routing acknowledgement, and
+    // so do we. Broadcasts stay fire-and-forget like the rest of the channel.
+    request.want_ack =
+        port == MeshtasticPort::TextMessage && to_node != 0xffffffffU && to_node != 0U;
+    const GpsStatus &gps = hardware_status.snapshot().gps;
+    if (gps.state == GpsState::Fix && gps.position_valid) {
+        request.latitude_degrees = gps.latitude_degrees;
+        request.longitude_degrees = gps.longitude_degrees;
+    } else if (phone_fix_usable(millis())) {
+        // No fix of our own. The phone's is a real measurement of a place
+        // within arm's reach of this radio, which is a better answer than
+        // broadcasting no position at all and being unplaceable on every
+        // other operator's map. The deck's own GPS always wins when it has
+        // one -- see PhoneFix.
+        request.latitude_degrees = phone_fix.latitude_degrees;
+        request.longitude_degrees = phone_fix.longitude_degrees;
+    }
+    if (!transmit_meshtastic_request(request)) return false;
+    if (text != nullptr && text[0] != '\0') {
+        std::snprintf(shell_notice, sizeof(shell_notice), "TX  %.40s", text);
+        char event[80]{};
+        std::snprintf(event, sizeof(event), "TX %s  %.44s", request.channel_name, text);
+        record_runtime_event(RuntimeEventSeverity::Success, RuntimeEventType::Radio, event);
+        chat_push("ME", text, true, to_node, nullptr,
+                  request.want_ack ? request.packet_id : 0U, false, seal.name,
+                  seal.fingerprint);
+    }
+    return true;
+}
+
+/// Confirm a received want-ack packet the way official firmware does: an
+/// empty Routing message whose request_id names the packet being confirmed.
+///
+/// With a seal, the acknowledgement goes out on the same keyed channel the
+/// packet arrived on. The caller is responsible for having checked that the
+/// seal really names that channel -- see the ingest path, which compares the
+/// hash it would stamp against the hash the frame carried and stays silent
+/// when they differ.
+void transmit_meshtastic_ack(std::uint32_t to_node, std::uint32_t packet_id,
+                             const MeshtasticChannelSeal &seal) noexcept
+{
+    MeshtasticEncodeRequest request{};
+    request.from_node = localMeshtasticNodeNum();
+    request.to_node = to_node;
+    request.packet_id = next_meshtastic_packet_id();
+    request.port = MeshtasticPort::Routing;
+    request.request_id = packet_id;
+    request.channel_name = meshtasticDefaultChannelName(
+        shell_active_profile().spreading_factor, shell_active_profile().bandwidth_hz);
+    if (seal.key != nullptr && seal.name != nullptr) {
+        request.channel_key = seal.key;
+        request.channel_name = seal.name;
+    }
+    (void)transmit_meshtastic_request(request);
+}
+
+void handle_mesh_tx_command(const char *line) noexcept
+{
+    if (std::strncmp(line, "LSK NODE ", 9) == 0) {
+        // LSK NODE <8-hex id> <lat*1e7> <lon*1e7> <label>
+        unsigned long id = 0;
+        long lat_i = 0;
+        long lon_i = 0;
+        char label[9]{};
+        const int fields = std::sscanf(line + 9, "%8lx %ld %ld %8s", &id, &lat_i, &lon_i, label);
+        if (fields < 3 || id == 0UL || id == 0xffffffffUL) {
+            emit_lsk_println("LSK ERR {\"reason\":\"bad-node\"}");
+            return;
+        }
+        NetRumourNode *slot = nullptr;
+        for (NetRumourNode &candidate : net_rumour_nodes) {
+            if (candidate.id == static_cast<std::uint32_t>(id)) { slot = &candidate; break; }
+        }
+        if (slot == nullptr) {
+            for (NetRumourNode &candidate : net_rumour_nodes) {
+                if (candidate.id == 0U) { slot = &candidate; break; }
+            }
+        }
+        if (slot == nullptr) {
+            // Full: the oldest rumour makes room. Rumours are cheap.
+            slot = &net_rumour_nodes[0];
+            for (NetRumourNode &candidate : net_rumour_nodes) {
+                if (candidate.heard_ms < slot->heard_ms) slot = &candidate;
+            }
+        }
+        slot->id = static_cast<std::uint32_t>(id);
+        std::snprintf(slot->label, sizeof(slot->label), "%s", label);
+        slot->latitude_degrees = static_cast<double>(lat_i) / 1e7;
+        slot->longitude_degrees = static_cast<double>(lon_i) / 1e7;
+        slot->heard_ms = millis();
+        live_data_dirty = true;
+        emit_lsk_println("LSK OK {\"kind\":\"node\"}");
+        return;
+    }
+    // Deliberate advert over USB, for testing next to a stock node. The bare
+    // form matches what the deck sends on its own; the flood form is the
+    // explicit request that costs the whole mesh airtime, which is why it is
+    // never the automatic one.
+    const bool advert_flood = std::strcmp(line, "LSK TX meshcore advert flood") == 0;
+    if (advert_flood || std::strcmp(line, "LSK TX meshcore advert") == 0) {
+        const char *failure = transmit_meshcore_advert(
+            advert_flood ? MeshCoreAdvertReach::Flood : MeshCoreAdvertReach::ZeroHop);
+        if (failure != nullptr) {
+            emit_lsk_printf("LSK ERR {\"proto\":\"meshcore\",\"reason\":\"%s\"}\n", failure);
+            return;
+        }
+        emit_lsk_printf("LSK OK {\"proto\":\"meshcore\",\"kind\":\"advert\",\"reach\":\"%s\"}\n",
+                      advert_flood ? "flood" : "zero-hop");
+        record_runtime_event(RuntimeEventSeverity::Success, RuntimeEventType::System,
+                             advert_flood ? "MeshCore flood advert transmitted"
+                                          : "MeshCore advert transmitted");
+        return;
+    }
+    if (std::strncmp(line, "LSK TX meshcore", 15) == 0) {
+        emit_lsk_println("LSK ERR {\"reason\":\"bad-tx\"}");
+        return;
+    }
+    if (std::strncmp(line, "LSK TX meshtastic text ", 23) == 0) {
+        const char *text = line + 23;
+        const bool ok = transmit_meshtastic(MeshtasticPort::TextMessage, text);
+        emit_lsk_printf("LSK %s {\"proto\":\"meshtastic\",\"kind\":\"text\"}\n", ok ? "OK" : "ERR");
+        if (ok) {
+            record_runtime_event(RuntimeEventSeverity::Success, RuntimeEventType::System,
+                                 "Meshtastic text transmitted");
+        }
+        return;
+    }
+    if (std::strncmp(line, "LSK TX meshtastic dm ", 21) == 0) {
+        const char *cursor = line + 21;
+        std::uint32_t dest = 0;
+        bool any_digit = false;
+        std::uint8_t digits = 0;
+        while (*cursor != '\0' && *cursor != ' ') {
+            if (digits >= 8U) {
+                emit_lsk_println("LSK ERR {\"reason\":\"bad-tx\"}");
+                return;
+            }
+            dest <<= 4U;
+            const char hex = *cursor++;
+            ++digits;
+            if (hex >= '0' && hex <= '9') {
+                dest |= static_cast<std::uint32_t>(hex - '0');
+            } else if (hex >= 'a' && hex <= 'f') {
+                dest |= static_cast<std::uint32_t>(hex - 'a' + 10);
+            } else if (hex >= 'A' && hex <= 'F') {
+                dest |= static_cast<std::uint32_t>(hex - 'A' + 10);
+            } else {
+                emit_lsk_println("LSK ERR {\"reason\":\"bad-tx\"}");
+                return;
+            }
+            any_digit = true;
+        }
+        if (!any_digit || *cursor != ' ' || cursor[1] == '\0') {
+            emit_lsk_println("LSK ERR {\"reason\":\"bad-tx\"}");
+            return;
+        }
+        const char *text = cursor + 1;
+        const bool ok = transmit_meshtastic(MeshtasticPort::TextMessage, text, dest);
+        emit_lsk_printf("LSK %s {\"proto\":\"meshtastic\",\"kind\":\"dm\"}\n", ok ? "OK" : "ERR");
+        if (ok) {
+            chat_remember_peer(dest, nullptr);
+            record_runtime_event(RuntimeEventSeverity::Success, RuntimeEventType::System,
+                                 "Meshtastic DM transmitted");
+        }
+        return;
+    }
+    if (std::strcmp(line, "LSK TX meshtastic position") == 0) {
+        const bool ok = transmit_meshtastic(MeshtasticPort::Position, nullptr);
+        emit_lsk_printf("LSK %s {\"proto\":\"meshtastic\",\"kind\":\"position\"}\n",
+                      ok ? "OK" : "ERR");
+        return;
+    }
+    if (std::strcmp(line, "LSK TX meshtastic nodeinfo") == 0) {
+        const bool ok = transmit_meshtastic(MeshtasticPort::NodeInfo, nullptr);
+        emit_lsk_printf("LSK %s {\"proto\":\"meshtastic\",\"kind\":\"nodeinfo\"}\n",
+                      ok ? "OK" : "ERR");
+        return;
+    }
+    emit_lsk_println("LSK ERR {\"reason\":\"bad-tx\"}");
+}
+#endif
+
+#if defined(LILYSHARK_DEVICE)
+void handle_mesh_inject_command(const char *line) noexcept
+{
+    // A frame heard by a radio somewhere else, relayed here over the
+    // internet by the linked analyzer. It enters through the same ingest
+    // as an over-the-air frame -- nodes, map, chat, notifications, chime
+    // -- marked FrameOrigin::Net so provenance survives: the packet
+    // inspector says NET, the OTA-only PCAP refuses it, and the .lscap
+    // record carries the net-relayed flag. It is never retransmitted on
+    // RF; injecting is hearing, not repeating.
+    const char *cursor = line + 8;
+    std::uint8_t bytes[kMaxFrameBytes]{};
+    std::size_t length = 0;
+    bool bad = *cursor == '\0';
+    while (!bad && *cursor != '\0' && length < kMaxFrameBytes) {
+        std::uint8_t value = 0;
+        for (int nibble = 0; nibble < 2 && !bad; ++nibble) {
+            const char hex = *cursor++;
+            value = static_cast<std::uint8_t>(value << 4U);
+            if (hex >= '0' && hex <= '9') value |= static_cast<std::uint8_t>(hex - '0');
+            else if (hex >= 'a' && hex <= 'f') value |= static_cast<std::uint8_t>(hex - 'a' + 10);
+            else if (hex >= 'A' && hex <= 'F') value |= static_cast<std::uint8_t>(hex - 'A' + 10);
+            else bad = true;
+        }
+        if (!bad) bytes[length++] = value;
+    }
+    if (bad || length == 0U || *cursor != '\0') {
+        emit_lsk_println("LSK ERR {\"reason\":\"bad-inj\"}");
+        return;
+    }
+    RawFrame frame{};
+    (void)frame.assignPayload(bytes, length);
+    const RadioProfile &profile = radio_service.activeProfile();
+    #if defined(ESP_PLATFORM)
+    frame.rf.timestamp_us = static_cast<std::uint64_t>(esp_timer_get_time());
+#else
+    frame.rf.timestamp_us = static_cast<std::uint64_t>(millis()) * 1000ULL;
+#endif
+    frame.rf.center_frequency_hz = profile.center_frequency_hz;
+    frame.rf.bandwidth_hz = profile.bandwidth_hz;
+    frame.rf.spreading_factor = profile.spreading_factor;
+    frame.rf.coding_rate_denominator = profile.coding_rate_denominator;
+    frame.rf.sync_word = profile.sync_word;
+    frame.rf.profile_id = profile.id;
+    frame.rf.present_fields = RfFieldTimestamp | RfFieldFrequency | RfFieldBandwidth;
+    frame.rf.modulation = Modulation::LoRa;
+    frame.rf.direction = FrameDirection::Receive;
+    // The bridging radio validated the CRC before the frame left its air;
+    // relaying preserves that claim rather than re-judging it.
+    frame.rf.crc = CrcStatus::Valid;
+    frame.rf.origin = FrameOrigin::Net;
+    ingest_analyzer_frame(frame, profile, true);
+    emit_lsk_println("LSK OK {\"kind\":\"inj\"}");
+    return;
+}
+#endif
+
+#if defined(LILYSHARK_DEVICE)
+void handle_sweep_link_command(const char *line) noexcept
+{
+    // "LSK SWEEP start" runs the same SX1262 spectral scan the deck's own
+    // SPECTRUM screen starts, with the profile and scan mode currently
+    // selected on the deck. The refusals mirror the on-screen ones, because
+    // the web analyzer must not do what the operator standing at the deck
+    // could not.
+    const char *verb = line + 10;
+    if (std::strcmp(verb, "start") == 0) {
+        if (app_settings.simulate_mode) {
+            emit_lsk_println("LSK ERR {\"reason\":\"simulate-mode\"}");
+            return;
+        }
+        if (survey_running) {
+            emit_lsk_println("LSK ERR {\"reason\":\"survey-running\"}");
+            return;
+        }
+        if (radio_service.spectrumStatus().active()) {
+            emit_lsk_println("LSK ERR {\"reason\":\"sweep-already-running\"}");
+            return;
+        }
+        const SpectrumSweepRequest request = spectrum_request_for_profile(
+            radio_service.activeProfile(), spectrum_scan_mode);
+        if (!radio_service.startSpectrumSweep(request)) {
+            const bool radio_down = radio_service.spectrumStatus().failure ==
+                                    SpectrumSweepFailure::RadioUnavailable;
+            emit_lsk_printf("LSK ERR {\"reason\":\"%s\"}\n",
+                          radio_down ? "radio-unavailable" : "start-failed");
+            return;
+        }
+        // The scan silently pauses packet receive; the event log is how the
+        // operator learns the pause was asked for, not a radio fault.
+        record_runtime_event(RuntimeEventSeverity::Info, RuntimeEventType::Spectrum,
+                             "Web analyzer started a spectrum scan; receive paused");
+        emit_lsk_println("LSK OK {\"kind\":\"sweep\",\"state\":\"started\"}");
+        return;
+    }
+    if (std::strcmp(verb, "stop") == 0) {
+        // Stopping an already-idle sweep succeeds: the caller wanted no sweep
+        // running and none is, and the web side retries stop on reconnect.
+        if (radio_service.spectrumStatus().active()) {
+            radio_service.cancelSpectrumSweep();
+        }
+        emit_lsk_println("LSK OK {\"kind\":\"sweep\",\"state\":\"stopped\"}");
+        return;
+    }
+    emit_lsk_println("LSK ERR {\"reason\":\"bad-sweep\"}");
+}
+
+/// One line per completed sweep pass, whether the pass was started from this
+/// link or from the deck's own SPECTRUM screen. Each frequency point's 33-bin
+/// power histogram collapses to the strongest occupied bin -- the same peak
+/// the deck's trace draws -- and a point the scanner never filled reports the
+/// catch-all floor bin rather than inventing a reading.
+void emit_analyzer_sweep_result() noexcept
+{
+    if (!analyzer_link_active) return;
+    const SpectrumSweepResult &result = radio_service.spectrumResult();
+    if (result.point_count == 0U) return;
+    // f0 and f1 are the OUTER EDGES of the reported bins: the reader places
+    // bin i at f0 + (i + 0.5) * (f1 - f0) / bins. The sweep measures AT
+    // start, start + step, ... which are bin centres, so sending those as the
+    // edges squeezed every reading half a step inward -- the whole trace drawn
+    // a little to the wrong side of where the radio actually listened. Half a
+    // step outward at each end makes the reader's arithmetic land back on the
+    // frequencies the SX1262 was tuned to.
+    const std::uint32_t half_step_hz = result.request.step_hz / 2U;
+    const std::uint32_t first_hz = result.points[0].frequency_hz;
+    const std::uint32_t last_hz = result.points[result.point_count - 1U].frequency_hz;
+    emit_lsk_printf("LSK S {\"f0\":%lu,\"f1\":%lu,\"bins\":%u,\"db\":[",
+                  static_cast<unsigned long>(first_hz > half_step_hz ? first_hz - half_step_hz
+                                                                     : 0U),
+                  static_cast<unsigned long>(last_hz + half_step_hz),
+                  static_cast<unsigned>(result.point_count));
+    for (std::uint16_t point = 0; point < result.point_count; ++point) {
+        const SpectrumBinSummary summary = summarizeSpectrumBins(result.points[point].counts);
+        const std::size_t bin = summary.has_samples
+            ? summary.strongest_nonzero_bin
+            : kSpectrumPowerBinCount - 1U;
+        emit_lsk_printf("%s%d", point == 0U ? "" : ",",
+                      static_cast<int>(spectrumBinDbmX10(bin) / 10));
+    }
+    emit_lsk_println("]}");
+}
+#endif
+
+void handle_analyzer_link_command(const char *line, bool from_ble) noexcept
+{
+    if(std::strcmp(line, "LSK HELLO") == 0) {
+        const bool first_link = !analyzer_link_active;
+        if (from_ble) analyzer_ble_link_active = true;
+        else analyzer_usb_link_active = true;
+        analyzer_link_active = true;
+        analyzer_link_last_telemetry_ms = 0;
+        emit_lsk_printf(
+            "LSK ID {\"app\":\"lilyshark\",\"fw\":\"%s\",\"board\":\"t-deck\",\"node\":\"!%08lx\"}\n",
+            firmware_version, static_cast<unsigned long>(localMeshtasticNodeNum()));
+        if(first_link) {
+            record_runtime_event(RuntimeEventSeverity::Success, RuntimeEventType::System,
+                                 "Web analyzer linked");
+#if defined(LILYSHARK_DEVICE)
+            (void)transmit_meshtastic(MeshtasticPort::NodeInfo, nullptr);
+            if (hardware_status.snapshot().gps.state == GpsState::Fix) {
+                (void)transmit_meshtastic(MeshtasticPort::Position, nullptr);
+            }
+#endif
+        }
+    } else if(std::strcmp(line, "LSK BYE") == 0) {
+        if(analyzer_link_active) {
+            record_runtime_event(RuntimeEventSeverity::Info, RuntimeEventType::System,
+                                 "Web analyzer link closed");
+        }
+        if (from_ble) analyzer_ble_link_active = false;
+        else analyzer_usb_link_active = false;
+        analyzer_link_active = analyzer_usb_link_active || analyzer_ble_link_active;
+#if defined(LILYSHARK_DEVICE)
+    } else if(std::strncmp(line, "LSK TX ", 7) == 0) {
+        handle_mesh_tx_command(line);
+    } else if(std::strncmp(line, "LSK INJ ", 8) == 0) {
+        handle_mesh_inject_command(line);
+    } else if(std::strncmp(line, "LSK SWEEP ", 10) == 0) {
+        handle_sweep_link_command(line);
+#endif
+    }
+}
+
+#if defined(ESP_PLATFORM)
+// The config-dump position survives across loop passes because the BLE queue
+// is eight messages deep and the dump can be longer; encodeApiConfigMessage
+// is a pure function of the index, so stalling on a full queue costs nothing.
+bool ble_config_active = false;
+std::size_t ble_config_index = 0;
+std::uint32_t ble_config_id = 0;
+
+ApiNodeEntry api_self_node() noexcept
+{
+    ApiNodeEntry node{};
+    node.num = localMeshtasticNodeNum();
+    formatLocalMeshtasticShortName(node.label, sizeof(node.label));
+    node.is_self = true;
+    const GpsStatus &gps = hardware_status.snapshot().gps;
+    if (app_settings.gps_enabled && gps.state == GpsState::Fix && gps.position_valid) {
+        node.has_position = true;
+        node.latitude_i = static_cast<std::int32_t>(std::llround(gps.latitude_degrees * 1e7));
+        node.longitude_i = static_cast<std::int32_t>(std::llround(gps.longitude_degrees * 1e7));
+    }
+    return node;
+}
+
+void service_ble_api() noexcept
+{
+    if (::lilyshark::takeLskBleDisconnect()) {
+        analyzer_ble_link_active = false;
+        analyzer_link_active = analyzer_usb_link_active;
+    }
+    // Web analyzer BLE command dispatch and TX draining.
+    char ble_lsk_command[256];
+    while (::lilyshark::takeLskBleCommand(ble_lsk_command, sizeof(ble_lsk_command))) {
+        handle_analyzer_link_command(ble_lsk_command, true);
+    }
+    ::lilyshark::serviceLskBleTx();
+
+    // A phone connecting is an event on par with a node appearing, and it
+    // was invisible: the deck paired silently and the operator learned it
+    // only from the phone's side of the conversation.
+    static bool phone_was_connected = false;
+    static ApiNodeEntry last_reported_self_position{};
+    static std::uint32_t self_position_due_ms = 0U;
+    const bool phone_connected = tdeckBleStatus().connected;
+    if (phone_connected != phone_was_connected) {
+        phone_was_connected = phone_connected;
+        last_reported_self_position = ApiNodeEntry{};
+        self_position_due_ms = millis();
+        std::snprintf(shell_notice, sizeof(shell_notice),
+                      phone_connected ? "PHONE CONNECTED OVER BLUETOOTH"
+                                      : "PHONE DISCONNECTED");
+        chat_notice_until_ms = millis() + 12000U;
+        if (phone_connected) ::lilyshark::playNodeChime();
+        record_runtime_event(RuntimeEventSeverity::Success, RuntimeEventType::System,
+                             phone_connected ? "Phone connected over Bluetooth"
+                                             : "Phone disconnected");
+    }
+
+    // Tell the phone how the deck is doing, on a slow cadence.
+    //
+    // A phone in a pocket cannot see a radio in a bag, and "is it about to
+    // die" is the question an operator asks most often about hardware they
+    // cannot look at. Every five minutes: often enough to catch a battery
+    // falling, rare enough that it costs nothing next to the BLE link's
+    // ordinary traffic. This never touches the air -- it is a fact about this
+    // deck told to the phone holding it, not a packet for the mesh.
+    constexpr std::uint32_t kBleTelemetryPeriodMs = 300000U;
+    static std::uint32_t ble_telemetry_due_ms = 0U;
+    if (phone_connected &&
+        static_cast<std::int32_t>(millis() - ble_telemetry_due_ms) >= 0) {
+        ble_telemetry_due_ms = millis() + kBleTelemetryPeriodMs;
+        const HardwareStatusSnapshot &snapshot = hardware_status.snapshot();
+        ApiDeviceMetrics metrics{};
+        if (snapshot.battery.present) {
+            metrics.has_battery = true;
+            metrics.battery_level = snapshot.battery.approximate_percent;
+            metrics.has_voltage = true;
+            metrics.voltage = static_cast<float>(snapshot.battery.voltage_millivolts) / 1000.0f;
+        }
+        metrics.has_uptime = true;
+        metrics.uptime_seconds = static_cast<std::uint32_t>(millis() / 1000U);
+        std::uint8_t telemetry_frame[128]{};
+        const std::size_t telemetry_length = encodeApiDeviceTelemetry(
+            next_meshtastic_packet_id(), metrics, telemetry_frame,
+            sizeof(telemetry_frame));
+        if (telemetry_length > 0U) (void)queueBleFromRadio(telemetry_frame, telemetry_length);
+    }
+
+    std::uint8_t buffer[512]{};
+    std::size_t length = 0;
+    while ((length = takeBleToRadio(buffer, sizeof(buffer))) > 0U) {
+        ApiToRadio message{};
+        if (!parseApiToRadio(buffer, length, message)) continue;
+        if (message.kind == ApiToRadio::Kind::WantConfig) {
+            ble_config_active = true;
+            ble_config_index = 0;
+            ble_config_id = message.want_config_id;
+        } else if (message.kind == ApiToRadio::Kind::Position) {
+            // Recorded, not acted on immediately: whether it is USED depends
+            // on whether the deck's own GPS has anything better, and that is
+            // decided at the moment of transmitting, not here.
+            const bool first = !phone_fix.valid;
+            phone_fix.valid = true;
+            phone_fix.latitude_degrees = static_cast<double>(message.latitude_i) / 1e7;
+            phone_fix.longitude_degrees = static_cast<double>(message.longitude_i) / 1e7;
+            phone_fix.received_ms = millis();
+            if (first) {
+                record_runtime_event(RuntimeEventSeverity::Info, RuntimeEventType::System,
+                                     "Phone shared its GPS position");
+            }
+        } else if (message.kind == ApiToRadio::Kind::Text) {
+            // The phone is a second keyboard for the same radio: the message
+            // goes on the air, into the deck's own chat log, and earns
+            // DELIVERED the same way a message typed on this keyboard does.
+            //
+            // It also picks the channel. An index the deck cannot resolve is
+            // REFUSED rather than sent on the default: a message the operator
+            // meant for a keyed channel must never go out in the clear
+            // because the key was removed since they chose it.
+            MeshtasticChannelSeal seal{};
+            char seal_fingerprint[kChannelKeyFingerprintDigits + 1]{};
+            const bool have_channel = channel_seal_for_api_index(
+                message.channel, seal, seal_fingerprint, sizeof(seal_fingerprint));
+            const bool sent =
+                have_channel && transmit_meshtastic(MeshtasticPort::TextMessage,
+                                                    message.text, message.to_node, seal);
+            // WHY it failed, not merely that it did.
+            //
+            // Every failure used to be reported as 4, NO_INTERFACE, which
+            // means "there is no radio". The app could only say "not
+            // delivered", so a message refused because the operator picked a
+            // channel this deck no longer holds a key for looked exactly like
+            // a dead radio -- and the one thing an operator could actually do
+            // about it was invisible.
+            //
+            // These are Meshtastic's own Routing.Error values, so a stock
+            // client shows the right words without knowing anything about us.
+            const std::uint32_t routing_error = apiTextRoutingError(
+                sent, have_channel, app_settings.simulate_mode,
+                radio_service.status().initialized, std::strlen(message.text),
+                radio_service.activeProfile().protocol_hint == ProtocolId::Meshtastic);
+            if (!sent) {
+                char why[96]{};
+                std::snprintf(why, sizeof(why), "TX refused (routing %lu): %.40s",
+                              static_cast<unsigned long>(routing_error), message.text);
+                record_runtime_event(RuntimeEventSeverity::Warning,
+                                     RuntimeEventType::Radio, why);
+            }
+            // The app shows "Sending..." until a Routing result names its
+            // packet id; the radio, not the phone, decides when a message has
+            // left. 4 is NO_INTERFACE -- the radio refused or is not there.
+            if (message.packet_id != 0U) {
+                std::uint8_t ack_frame[96]{};
+                const std::size_t ack_length = encodeApiRoutingAck(
+                    localMeshtasticNodeNum(), message.packet_id,
+                    routing_error, ack_frame, sizeof(ack_frame));
+                if (ack_length > 0U) (void)queueBleFromRadio(ack_frame, ack_length);
+            }
+        }
+    }
+    if (!ble_config_active) {
+        // GPS often locks after pairing. Tell the paired phone when our own
+        // measured position changes, instead of leaving its map at the config
+        // dump's missing/old position. This is a local BLE NodeInfo, never a
+        // LoRa transmit. It carries no invented receive signal or timestamp.
+        const auto now_ms = static_cast<std::uint32_t>(millis());
+        if (phone_connected && static_cast<std::int32_t>(now_ms - self_position_due_ms) >= 0) {
+            self_position_due_ms = now_ms + 5000U;
+            const ApiNodeEntry current = api_self_node();
+            if (apiSelfPositionNeedsReport(current, last_reported_self_position)) {
+                std::uint8_t position_frame[128]{};
+                const std::size_t position_length = encodeApiNodeInfo(
+                    current, position_frame, sizeof(position_frame));
+                if (position_length > 0U && queueBleFromRadio(position_frame, position_length)) {
+                    last_reported_self_position = current;
+                }
+            } else if (!current.has_position) {
+                // An absent NodeInfo.position does not revoke a prior fix.
+                // Keep the phone's last reported position, but re-report on
+                // reacquisition even when the coordinates have not moved.
+                last_reported_self_position.has_position = false;
+            }
+        }
+        return;
+    }
+
+    std::array<LiveNodeSummary, 8> heard{};
+    const std::size_t heard_count = collect_live_nodes(heard);
+    ApiNodeEntry nodes[9]{};
+    std::size_t node_count = 0;
+    nodes[node_count] = api_self_node();
+    ++node_count;
+    for (std::size_t index = 0; index < heard_count && node_count < 9U; ++index) {
+        const LiveNodeSummary &summary = heard[index];
+        // The phone speaks Meshtastic; nodes heard on other protocols would
+        // be nonsense entries in its node list.
+        if (summary.protocol != ProtocolId::Meshtastic) continue;
+        if (summary.id == localMeshtasticNodeNum()) continue;
+        ApiNodeEntry &entry = nodes[node_count++];
+        entry.num = summary.id;
+        std::snprintf(entry.label, sizeof(entry.label), "%s", summary.label);
+        entry.has_snr = summary.frames > 0U;
+        entry.snr_x10 = summary.latest_snr_x10;
+        if (summary.has_position) {
+            entry.has_position = true;
+            entry.latitude_i = static_cast<std::int32_t>(
+                std::llround(summary.latitude_degrees * 1e7));
+            entry.longitude_i = static_cast<std::int32_t>(
+                std::llround(summary.longitude_degrees * 1e7));
+        }
+    }
+
+    // The channels the phone may send on, in the order channel_seal_for_api_index
+    // resolves them: the primary first, then this deck's stored keys by slot.
+    // Names only -- the keys stay on the deck and the deck does the sealing.
+    std::array<ApiChannelEntry, kChannelKeyCapacity + 1U> api_channels{};
+    std::size_t api_channel_count = 1U;
+    std::snprintf(api_channels[0].name, sizeof(api_channels[0].name), "%s",
+                  meshtasticDefaultChannelName(shell_active_profile().spreading_factor,
+                                               shell_active_profile().bandwidth_hz));
+    api_channels[0].is_default = true;
+    for (std::size_t slot = 0; slot < channel_keys.size() &&
+                               api_channel_count < api_channels.size(); ++slot) {
+        const char *name = channel_keys.name(slot);
+        if (name == nullptr || name[0] == '\0') continue;
+        std::snprintf(api_channels[api_channel_count].name,
+                      sizeof(api_channels[api_channel_count].name), "%s", name);
+        ++api_channel_count;
+    }
+
+    std::uint8_t frame[512]{};
+    while (ble_config_active) {
+        // The version gates app features, so the leading 2.6.0 keeps a stock
+        // app from refusing us; the suffix is what this firmware really is.
+        const std::size_t frame_length = encodeApiConfigMessage(
+            radio_service.activeProfile(),
+            !app_settings.simulate_mode && radio_service.status().initialized,
+            ble_config_index, ble_config_id, "2.6.0-lilyshark.8", nodes, node_count,
+            api_channels.data(), api_channel_count, frame, sizeof(frame));
+        if (frame_length == 0U) {
+            ble_config_active = false;
+            break;
+        }
+        if (!queueBleFromRadio(frame, frame_length)) break;
+        ++ble_config_index;
+    }
+}
+#endif
+
+void loop()
+{
+    poll_trackball();
+    poll_keyboard();
+    poll_touch();
+    hardware_status.poll();
+    if(!app_settings.simulate_mode) radio_service.poll();
+
+    // Web-analyzer link: consume newline-delimited commands from USB CDC.
+    while(Serial.available() > 0) {
+        const char received = static_cast<char>(Serial.read());
+        if(received == '\n' || received == '\r') {
+            if(!analyzer_link_line_discarding && analyzer_link_line_length > 0U) {
+                analyzer_link_line[analyzer_link_line_length] = '\0';
+                handle_analyzer_link_command(analyzer_link_line, false);
+            }
+            analyzer_link_line_length = 0;
+            analyzer_link_line_discarding = false;
+        } else if(analyzer_link_line_discarding) {
+            continue;
+        } else if(analyzer_link_line_length + 1U < sizeof(analyzer_link_line)) {
+            analyzer_link_line[analyzer_link_line_length++] = received;
+        } else {
+            analyzer_link_line_length = 0;
+            analyzer_link_line_discarding = true;
+        }
+    }
+
+#if defined(ESP_PLATFORM)
+    service_ble_api();
+#endif
+
+    if(chat_log_dirty && static_cast<std::int32_t>(millis() - chat_log_save_due_ms) >= 0) {
+        (void)write_chat_log();
+        chat_log_dirty = false;
+    }
+
+    const uint32_t now = millis();
+    service_identity_pins(now);
+    bool redraw = false;
+
+#if defined(LILYSHARK_DEVICE)
+    // Beacon on the mesh, not on the cable. This used to be gated on
+    // analyzer_link_active, so a device with no laptop attached never
+    // announced its position — which is exactly the field case, and it meant
+    // two T-Decks could never place each other on a map. The radio is the
+    // product; USB is an accessory.
+    if(!app_settings.simulate_mode && radio_service.status().initialized) {
+        const RadioProfile &beacon_profile = radio_service.activeProfile();
+        // Beacon in the language of the band you are tuned to. Meshtastic
+        // NodeInfo on MeshCore's channel is noise nobody can read, and the
+        // deck now has something better to say there.
+        if(beacon_profile.protocol_hint == ProtocolId::Meshtastic) {
+            const GpsStatus &beacon_gps = hardware_status.snapshot().gps;
+            const bool have_fix = beacon_gps.state == GpsState::Fix && beacon_gps.position_valid;
+            if(have_fix &&
+               (mesh_beacon_last_position_ms == 0U ||
+                static_cast<std::uint32_t>(now - mesh_beacon_last_position_ms) >=
+                    kPositionBeaconMs)) {
+                // First fix goes out immediately: a peer should see you arrive,
+                // not a minute later.
+                mesh_beacon_last_position_ms = now == 0U ? 1U : now;
+                (void)transmit_meshtastic(MeshtasticPort::Position, nullptr);
+            }
+            if(mesh_beacon_last_nodeinfo_ms == 0U ||
+               static_cast<std::uint32_t>(now - mesh_beacon_last_nodeinfo_ms) >=
+                   kNodeInfoBeaconMs) {
+                mesh_beacon_last_nodeinfo_ms = now == 0U ? 1U : now;
+                (void)transmit_meshtastic(MeshtasticPort::NodeInfo, nullptr);
+            }
+        } else if(beacon_profile.protocol_hint == ProtocolId::MeshCore &&
+                  meshcore_identity_ready) {
+            // Arriving on a MeshCore profile advertises at once — a node
+            // walking into range should appear while someone is still looking
+            // at the screen — and after that only every kMeshCoreAdvertMs.
+            // Leaving the profile clears the marker, so coming back is an
+            // arrival again.
+            // Arriving on a MeshCore profile used to advertise immediately,
+            // unconditionally. That let the profile picker become a transmit
+            // button: flipping between two MeshCore profiles put an advert on
+            // the air per press, with no floor at all. The spacing is not a
+            // performance tuning knob -- it is this deck's share of a channel
+            // everyone else is also trying to use -- so it now holds whatever
+            // the operator does with the picker. A first advert still goes out
+            // at once, because nothing has been spent yet.
+            const bool arrived = meshcore_advert_profile_id != beacon_profile.id;
+            const bool never_advertised = meshcore_last_advert_ms == 0U;
+            if(never_advertised ||
+               static_cast<std::uint32_t>(now - meshcore_last_advert_ms) >=
+                   kMeshCoreAdvertMs) {
+                (void)arrived;
+                // The attempt is paced whether or not it succeeded: a deck
+                // that cannot advertise must not spend the loop retrying, and
+                // the reason is already on the event log.
+                meshcore_advert_profile_id = beacon_profile.id;
+                meshcore_last_advert_ms = now == 0U ? 1U : now;
+                const char *failure = transmit_meshcore_advert(MeshCoreAdvertReach::ZeroHop);
+                if(failure != nullptr) {
+                    char message[80]{};
+                    std::snprintf(message, sizeof(message), "MeshCore advert not sent: %s",
+                                  failure);
+                    record_runtime_event(RuntimeEventSeverity::Warning, RuntimeEventType::Radio,
+                                         message);
+                }
+            }
+        }
+        if(beacon_profile.protocol_hint != ProtocolId::MeshCore) meshcore_advert_profile_id = 0U;
+    }
+#endif
+
+    if(analyzer_link_active &&
+       static_cast<std::uint32_t>(now - analyzer_link_last_telemetry_ms) >= 2000U) {
+        analyzer_link_last_telemetry_ms = now;
+        const HardwareStatusSnapshot &hardware = hardware_status.snapshot();
+        const FrameRecord *newest = capture_runtime.frames().newest();
+        const RadioProfile &link_profile = radio_service.activeProfile();
+        // Signal numbers share the newest frame's presence and direction. A
+        // transmitted or relayed frame may carry zero-filled storage without
+        // any receive measurement; zero remains valid when its bit is present.
+        const auto latest_fields = static_cast<unsigned long>(
+            newest != nullptr ? newest->raw.rf.present_fields : 0U);
+        const auto latest_direction = static_cast<unsigned>(
+            newest != nullptr ? newest->raw.rf.direction : FrameDirection::Unknown);
+        if(hardware.gps.state == GpsState::Fix && hardware.gps.position_valid) {
+            emit_lsk_printf(
+                "LSK T {\"bat\":\"%s\",\"gps\":\"%s\",\"profile\":\"%s\",\"frames\":%lu,"
+                "\"rssi_x10\":%d,\"snr_x10\":%d,\"latest_pf\":%lu,\"latest_dir\":%u,"
+                "\"sim\":%s,\"lat\":%.6f,\"lon\":%.6f,"
+                "\"mv\":%lu,\"pct\":%u,\"sat\":%u,\"freq_hz\":%lu,\"sf\":%u,\"bw_hz\":%lu,"
+                "\"rx\":%lu,\"crc\":%lu,\"drop_crc\":%lu,\"drop_bad\":%lu,"
+                "\"drop_nosrc\":%lu,\"drop_sd\":%lu,\"sd\":\"%s\"}\n",
+                hardware.battery_label, hardware.gps_label, link_profile.name,
+                static_cast<unsigned long>(newest != nullptr ? newest->sequence : 0U),
+                newest != nullptr ? static_cast<int>(newest->raw.rf.rssi_dbm_x10) : 0,
+                newest != nullptr ? static_cast<int>(newest->raw.rf.snr_db_x10) : 0,
+                latest_fields, latest_direction,
+                app_settings.simulate_mode ? "true" : "false",
+                hardware.gps.latitude_degrees, hardware.gps.longitude_degrees,
+                static_cast<unsigned long>(hardware.battery.voltage_millivolts),
+                static_cast<unsigned>(hardware.battery.approximate_percent),
+                static_cast<unsigned>(hardware.gps.satellites),
+                static_cast<unsigned long>(link_profile.center_frequency_hz),
+                static_cast<unsigned>(link_profile.spreading_factor),
+                static_cast<unsigned long>(link_profile.bandwidth_hz),
+                static_cast<unsigned long>(radio_service.status().received_frames),
+                static_cast<unsigned long>(radio_service.status().crc_errors),
+                static_cast<unsigned long>(heard_but_unreported.crc_failed),
+                static_cast<unsigned long>(heard_but_unreported.malformed),
+                static_cast<unsigned long>(heard_but_unreported.no_source),
+                static_cast<unsigned long>(capture_unwritten.total()),
+                lilyshark::captureStorageStatusLabel(capture_storage_status));
+        } else {
+            emit_lsk_printf(
+                "LSK T {\"bat\":\"%s\",\"gps\":\"%s\",\"profile\":\"%s\",\"frames\":%lu,"
+                "\"rssi_x10\":%d,\"snr_x10\":%d,\"latest_pf\":%lu,\"latest_dir\":%u,\"sim\":%s,"
+                "\"mv\":%lu,\"pct\":%u,\"sat\":%u,\"freq_hz\":%lu,\"sf\":%u,\"bw_hz\":%lu,"
+                "\"rx\":%lu,\"crc\":%lu,\"drop_crc\":%lu,\"drop_bad\":%lu,"
+                "\"drop_nosrc\":%lu,\"drop_sd\":%lu,\"sd\":\"%s\"}\n",
+                hardware.battery_label, hardware.gps_label, link_profile.name,
+                static_cast<unsigned long>(newest != nullptr ? newest->sequence : 0U),
+                newest != nullptr ? static_cast<int>(newest->raw.rf.rssi_dbm_x10) : 0,
+                newest != nullptr ? static_cast<int>(newest->raw.rf.snr_db_x10) : 0,
+                latest_fields, latest_direction,
+                app_settings.simulate_mode ? "true" : "false",
+                static_cast<unsigned long>(hardware.battery.voltage_millivolts),
+                static_cast<unsigned>(hardware.battery.approximate_percent),
+                static_cast<unsigned>(hardware.gps.satellites),
+                static_cast<unsigned long>(link_profile.center_frequency_hz),
+                static_cast<unsigned>(link_profile.spreading_factor),
+                static_cast<unsigned long>(link_profile.bandwidth_hz),
+                static_cast<unsigned long>(radio_service.status().received_frames),
+                static_cast<unsigned long>(radio_service.status().crc_errors),
+                static_cast<unsigned long>(heard_but_unreported.crc_failed),
+                static_cast<unsigned long>(heard_but_unreported.malformed),
+                static_cast<unsigned long>(heard_but_unreported.no_source),
+                static_cast<unsigned long>(capture_unwritten.total()),
+                lilyshark::captureStorageStatusLabel(capture_storage_status));
+        }
+    }
+    // Synthetic traffic exercises the real decoder, analyzer and native
+    // capture path. The live radio is stopped, and PCAP explicitly excludes
+    // synthetic frames because LoRaTap v0 has no provenance field.
+    if(app_settings.simulate_mode && simulate_source.due(now)) {
+        const RadioProfile &profile = radio_service.activeProfile();
+        const RawFrame frame = simulate_source.next(now,
+                                                    profile.center_frequency_hz,
+                                                    profile.bandwidth_hz,
+                                                    profile.spreading_factor,
+                                                    profile.coding_rate_denominator,
+                                                    profile.id,
+                                                    profile.protocol_hint);
+        ingest_analyzer_frame(frame, profile, true);
+        redraw = true;
+    }
+
+    const RadioStatus &radio_status = radio_service.status();
+    if(radio_status.initialized != observed_radio_initialized ||
+       radio_status.receiving != observed_radio_receiving) {
+        char message[80]{};
+        const char *state = radio_status.receiving ? "listening" :
+                            (radio_status.initialized ? "recovering" : "offline");
+        std::snprintf(message, sizeof(message), "SX1262 %s; error %d", state,
+                      radio_status.last_error);
+        record_runtime_event(radio_status.receiving ? RuntimeEventSeverity::Success
+                                                    : RuntimeEventSeverity::Warning,
+                             RuntimeEventType::Radio, message);
+        observed_radio_initialized = radio_status.initialized;
+        observed_radio_receiving = radio_status.receiving;
+    }
+    const SpectrumSweepStatus &spectrum_status = radio_service.spectrumStatus();
+    if(spectrum_status.state != observed_spectrum_state ||
+       spectrum_status.points_completed != observed_spectrum_points) {
+        if(spectrum_status.state != observed_spectrum_state) {
+            char message[88]{};
+            if(spectrum_status.state == SpectrumSweepState::Complete) {
+                std::snprintf(message, sizeof(message), "Scan complete with %u frequency points",
+                              spectrum_status.points_completed);
+                record_runtime_event(RuntimeEventSeverity::Success, RuntimeEventType::Spectrum,
+                                     message);
+#if defined(LILYSHARK_DEVICE)
+                emit_analyzer_sweep_result();
+#endif
+            } else if(spectrum_status.state == SpectrumSweepState::Failed) {
+                std::snprintf(message, sizeof(message), "Scan failed: cause %u, radio %d, restore %d",
+                              static_cast<unsigned>(spectrum_status.failure),
+                              spectrum_status.radio_error, spectrum_status.restore_error);
+                record_runtime_event(RuntimeEventSeverity::Error, RuntimeEventType::Spectrum,
+                                     message);
+            } else if(spectrum_status.state == SpectrumSweepState::Cancelled) {
+                std::snprintf(message, sizeof(message), "Scan cancelled after %u frequency points",
+                              spectrum_status.points_completed);
+                record_runtime_event(RuntimeEventSeverity::Warning, RuntimeEventType::Spectrum,
+                                     message);
+            }
+        }
+        observed_spectrum_state = spectrum_status.state;
+        observed_spectrum_points = spectrum_status.points_completed;
+        if(current_screen == Screen::spectrum) redraw = true;
+    }
+    if(survey_running) {
+        const std::uint32_t since_last_accounting = now - survey_last_accounted_ms;
+        survey_last_accounted_ms = now;
+        // Count only time in which the receiver is genuinely listening. Radio
+        // recovery and spectrum standby must not make a 60-second survey claim
+        // observation time that never occurred.
+        if((app_settings.simulate_mode || radio_status.receiving) &&
+           !spectrum_status.active()) {
+            const std::uint32_t remaining = 60000U - survey_elapsed_ms;
+            survey_elapsed_ms += since_last_accounting < remaining
+                ? since_last_accounting : remaining;
+        }
+        if(survey_elapsed_ms >= 60000U) {
+            survey_running = false;
+            survey_has_result = true;
+            char message[88]{};
+            const SurveySnapshot survey = survey_accumulator.snapshot();
+            std::snprintf(message, sizeof(message), "Survey complete: %llu frames, %lu sources",
+                          static_cast<unsigned long long>(survey.total_frames),
+                          static_cast<unsigned long>(survey.unique_sources));
+            record_runtime_event(RuntimeEventSeverity::Success, RuntimeEventType::Survey, message);
+            redraw = true;
+        }
+    }
+    if(now - last_hardware_ui_refresh_ms >= 1000U) {
+        last_hardware_ui_refresh_ms = now;
+        (void)rolling_diagnostics.advanceTo(now);
+        const bool hardware_labels_changed = update_live_hardware_labels();
+        const bool radio_label_changed = update_live_radio_label();
+        redraw = hardware_labels_changed || radio_label_changed || redraw;
+    }
+    if(now - last_capture_flush_ms >= 5000U) {
+        last_capture_flush_ms = now;
+        if(pcap_recording && !pcap_sink.flush()) {
+            pcap_recording = false;
+            sd_io_error = true;
+            last_pcap_result = PcapWriteResult::SinkError;
+            pcap_sink.close();
+            record_runtime_event(RuntimeEventSeverity::Error, RuntimeEventType::Storage,
+                                 "PCAP flush failed; recording stopped");
+            live_data_dirty = true;
+        }
+        if(native_capture_recording && !native_capture_sink.flush()) {
+            native_capture_recording = false;
+            sd_io_error = true;
+            last_native_capture_result = LilysharkCaptureWriteResult::SinkError;
+            capture_storage_status = native_capture_sink.status();
+            native_capture_sink.close();
+            // Bytes this sink accepted never reached the card, so the file on
+            // it is short by an unknown amount. Say which fault, and leave the
+            // count to the frames that arrive after this: inventing a number
+            // for the bytes already lost would be worse than naming the cause.
+            char message[kRuntimeEventMessageCapacity]{};
+            std::snprintf(message, sizeof(message), "LSCAP flush failed: %s",
+                          lilyshark::captureStorageStatusSentence(capture_storage_status));
+            record_runtime_event(RuntimeEventSeverity::Error, RuntimeEventType::Storage, message);
+            live_data_dirty = true;
+        }
+    }
+    if(live_data_dirty && now - last_ui_refresh_ms >= 250U) {
+        live_data_dirty = false;
+        last_ui_refresh_ms = now;
+        if(current_screen != Screen::map) {
+            redraw = true;
+        }
+    }
+    const bool scan_active = app_shell.route() == ShellRoute::Analyzer &&
+                             current_screen == Screen::spectrum &&
+                             radio_service.spectrumStatus().active();
+    const bool shell_time_driven = app_shell.route() == ShellRoute::Home ||
+                                   app_shell.route() == ShellRoute::OnboardingReadiness ||
+                                   app_shell.route() == ShellRoute::Storage ||
+                                   app_shell.route() == ShellRoute::DeviceStatus;
+    const bool time_driven_screen = shell_time_driven ||
+                                    (app_shell.route() == ShellRoute::Analyzer &&
+                                     (current_screen == Screen::survey ||
+                                      current_screen == Screen::events ||
+                                      current_screen == Screen::protocols ||
+                                      current_screen == Screen::nodes ||
+                                      current_screen == Screen::node_detail ||
+                                      current_screen == Screen::map ||
+                                      current_screen == Screen::utilization ||
+                                      current_screen == Screen::timeline));
+    // This cadence is for AMBIENT change only -- a new position, a node
+    // heard -- because every direct interaction with the map already rebuilds
+    // the screen on the spot: the zoom chips, the layer chip, trackball pan
+    // and click, and touch drag all call build_current_screen() themselves.
+    //
+    // The map was singled out for 200 ms on the theory that being dragged and
+    // zoomed made it need a faster tick. It does not, and the tick was not
+    // free: a rebuild tears down and recreates every LVGL object on the
+    // screen, then re-checks the imagery cache whose key is quantised to
+    // pixels -- so at deep zoom ordinary GPS jitter missed the cache and
+    // repainted 320x204 pixels of layered double-precision noise, five times
+    // a second, on a chip with no hardware doubles. Sitting still on the map
+    // cost more than doing anything else on the device, and it competed with
+    // the input handling, which is what made pressing the buttons feel slow.
+    const std::uint32_t dynamic_interval_ms = scan_active ? 150U : 1000U;
+    if((scan_active || time_driven_screen) &&
+       now - last_dynamic_ui_refresh_ms >= dynamic_interval_ms) {
+        last_dynamic_ui_refresh_ms = now;
+        redraw = true;
+    }
+    if(redraw) build_current_screen();
+
+    lv_timer_handler();
+    delay(5);
+}
+
+#endif

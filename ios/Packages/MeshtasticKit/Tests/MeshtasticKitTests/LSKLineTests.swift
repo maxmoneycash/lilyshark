@@ -3,7 +3,7 @@
 //  MeshtasticKitTests
 //
 //  Every line below is built from the firmware's own printf format string in
-//  src/sim_main.cpp, field for field and in the same order, so a change on
+//  firmware/src/sim_main.cpp, field for field and in the same order, so a change on
 //  either side shows up here rather than on a bench.
 //
 

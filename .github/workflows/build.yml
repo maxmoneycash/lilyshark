@@ -86,7 +86,7 @@ jobs:
         # The guard, not the comment above, is what keeps this honest: a runner
         # image can change its default Xcode without anyone here noticing, and
         # the failure that causes is a silent warning rather than a red build.
-        run: python3 scripts/check_ios_toolchain.py
+        run: python3 scripts/checks/check_ios_toolchain.py
 
       - name: Build the iOS simulator app
         run: ./scripts/build_ios.sh
@@ -139,7 +139,7 @@ jobs:
           sdl2-config --version
 
       - name: Adapt the simulator target for Linux
-        run: sed -i '/^[[:space:]]*-arch x86_64$/d' platformio.ini
+        run: sed -i '/^[[:space:]]*-arch x86_64$/d' firmware/platformio.ini
 
       - name: Test and build every release surface
         run: ./scripts/test_all.sh
@@ -203,7 +203,7 @@ jobs:
           - Verify downloads with `SHA256SUMS`.
           - Keep `lilyshark-tdeck.elf` for crash-symbol decoding; do not flash it.
 
-          Read the [flashing guide](https://github.com/maxmoneycash/lilyshark/blob/__RELEASE_TAG__/docs/FLASHING.md) before installing.
+          Read the [flashing guide](https://github.com/maxmoneycash/lilyshark/blob/__RELEASE_TAG__/docs/guide/flashing.md) before installing.
           EOF
           sed -i "s/__RELEASE_TAG__/${GITHUB_REF_NAME}/g" release-notes.md
           gh release create "${GITHUB_REF_NAME}" dist/* \

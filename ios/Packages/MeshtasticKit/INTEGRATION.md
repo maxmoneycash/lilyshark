@@ -40,7 +40,7 @@ Published state, all `@Published` on `ObservableObject`: `connectionState`,
 `.nodeInfo`, `.text`, `.position`, `.routing`, `.loraConfig`, `.configComplete` or `.other`.
 `nil` means malformed, which on this link is a symptom rather than noise (see
 **Not verified** #4). Pure functions over `Data`, pinned by hand-computed vectors
-shared with the firmware's `test/meshtastic_api` and the web client's
+shared with the firmware's `firmware/test/meshtastic_api` and the web client's
 `meshtasticProto.test`.
 
 `Bridge/MeshtasticIdentity.swift` — the one definition of how a 32-bit node
@@ -198,7 +198,7 @@ Stated plainly, because each of these will otherwise be discovered as a bug.
    node list in the app.
 
 2. **The deck supports a limited ToRadio conversation.** `parseApiToRadio`
-   (`src/core/meshtastic_api.cpp`) handles `want_config_id`, `disconnect`, and a
+   (`firmware/src/core/meshtastic_api.cpp`) handles `want_config_id`, `disconnect`, and a
    `packet` carrying text or phone position. A phone position is held as a
    fallback for Meshtastic transmissions when the board lacks a usable fix;
    it does not set a MeshCore advert position. Channel edits, config writes,

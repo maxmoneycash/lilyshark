@@ -1,15 +1,15 @@
 /**
  * Field Receipts witness keys — the webapp implementation.
  *
- * The derivation is frozen in docs/protocol/field-receipts.md ("Witness key
+ * The derivation is frozen in docs/shelby/field-receipts.md ("Witness key
  * derivation (normative)") and pinned by WITNESS-VECTOR-1:
  *
  *   witness_key     = SHA-256(payload || u32le(rounded_freq_hz) || u32le(time_bucket))
  *   rounded_freq_hz = ((freq_hz + 12500) // 25000) * 25000   (round half-up)
  *   time_bucket     = unix_seconds // 60
  *
- * scripts/field_receipts.py is the reference implementation and
- * src/shelby/witness_key.cpp the firmware twin; eligibility order and reason
+ * scripts/receipts/field_receipts.py is the reference implementation and
+ * firmware/src/shelby/witness_key.cpp the firmware twin; eligibility order and reason
  * tokens here match both. Version 1 .lscap records carry only boot-relative
  * ticks, so deriving a key needs a wall-clock anchor (the unix time of tick 0)
  * supplied by the caller — a frame without one is ineligible. Synthetic frames
@@ -26,7 +26,7 @@ export const WITNESS_KEY_SIZE = 32;
 
 /**
  * Reasons a frame yields no witness key, in the order they are checked.
- * Tokens are identical to the Python reference (scripts/field_receipts.py)
+ * Tokens are identical to the Python reference (scripts/receipts/field_receipts.py)
  * and the C++ labels (witnessEligibilityLabel), so diagnostics line up
  * across all three implementations.
  */
@@ -41,7 +41,7 @@ export type WitnessIneligibleReason =
 export type WitnessEligibility = "eligible" | WitnessIneligibleReason;
 
 /**
- * WITNESS-VECTOR-1, as published in docs/protocol/field-receipts.md.
+ * WITNESS-VECTOR-1, as published in docs/shelby/field-receipts.md.
  * Every implementation in the repository is tested byte-exact against it.
  */
 export const WITNESS_VECTOR_1 = {

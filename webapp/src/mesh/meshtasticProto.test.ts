@@ -1,6 +1,6 @@
 /**
  * The browser side of the Meshtastic BLE conversation, held to the same
- * hand-computed wire bytes the firmware's test/meshtastic_api pins. If either
+ * hand-computed wire bytes the firmware's firmware/test/meshtastic_api pins. If either
  * end drifts, one of the two suites fails, and the pairing bug is caught on a
  * desk instead of over a Bluetooth link.
  */

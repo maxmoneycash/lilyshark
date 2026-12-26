@@ -4,7 +4,7 @@ import XCTest
 final class LoRaAirtimeEstimateTests: XCTestCase {
     func testCanonicalFirmwareVectorAcrossCodingRates() throws {
         // Canonical SF7/125 kHz, 13-byte, CRC-on, explicit-header fixture from
-        // test/lora_airtime/test_lora_airtime.cpp. Five coded blocks cost 5...8
+        // firmware/test/lora_airtime/test_lora_airtime.cpp. Five coded blocks cost 5...8
         // symbols each; using the rate's index instead underestimates airtime.
         let expected: [(rate: Int, symbols: Int, airtime: Double)] = [
             (5, 33, 46.336), (6, 38, 51.456),

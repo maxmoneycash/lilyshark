@@ -3,7 +3,7 @@
  *
  * The firmware source defines this GATT service, but a physical BLE session
  * and a released build have not been verified. The browser half implements
- * the service documented in `docs/lsk-ble-contract.md`.
+ * the service documented in `docs/reference/lsk-ble-contract.md`.
  *
  * It is shipped rather than stubbed because the contract is only real if
  * something holds it to a shape — chunking, reassembly, notify handling and
@@ -26,7 +26,7 @@ import {
 
 /* ── the contract ────────────────────────────────────────────────────────── */
 
-/** Primary service the device advertises. See docs/lsk-ble-contract.md. */
+/** Primary service the device advertises. See docs/reference/lsk-ble-contract.md. */
 export const LSK_BLE_SERVICE_UUID = '6c736b00-9c1d-4b7a-b3f2-1d0e5a7c4e10';
 /** Browser → device. Write-without-response, MTU-chunked, newline-framed. */
 export const LSK_BLE_RX_CHARACTERISTIC_UUID = '6c736b01-9c1d-4b7a-b3f2-1d0e5a7c4e10';

@@ -26,10 +26,10 @@ non-transferable on-chain points for corroborated observations.
 | `lilyshark::field_points` — non-transferable points: witness corroboration and anchor claims | `contracts/field-points/`; 7/7 Move unit tests pass |
 | Both modules published and exercised end to end on Aptos devnet | Publish `0xdea76b51…e8349d`; anchor `0x3537f1e9…41284`; claim `0x2a447b1d…769c70`; witness pair `0xed3ecd46…8aec25` / `0x731b8bd5…12e772`; resulting `points_breakdown` = (35, 10, 25, 1) |
 | The browser publishes a capture to Shelby, anchors it, and verifies the round trip | `webapp/services/pulse-api/`, `webapp/src/components/TrafficTab.tsx` |
-| 82-byte `SHLB` pointer format, golden-vectored across C++, TypeScript, Python | `docs/shelby-pointer-format.md` + three implementations + tests |
-| Witness-key derivation frozen and golden-vectored across the same three languages | `docs/protocol/field-receipts.md` (`WITNESS-VECTOR-1`), `scripts/field_receipts.py`, `src/shelby/witness_key.cpp`, `webapp/src/lib/witnessKey.ts` |
-| Deterministic season scorer over public chain events | `scripts/field_receipts_score.py`, 32 tests |
-| Measured mesh-capacity research behind the design | `analysis/`, and the 63-page whitepaper on the site's PAPER tab |
+| 82-byte `SHLB` pointer format, golden-vectored across C++, TypeScript, Python | `docs/reference/shelby-pointer-format.md` + three implementations + tests |
+| Witness-key derivation frozen and golden-vectored across the same three languages | `docs/shelby/field-receipts.md` (`WITNESS-VECTOR-1`), `scripts/receipts/field_receipts.py`, `firmware/src/shelby/witness_key.cpp`, `webapp/src/lib/witnessKey.ts` |
+| Deterministic season scorer over public chain events | `scripts/receipts/field_receipts_score.py`, 32 tests |
+| Measured mesh-capacity research behind the design | `research/`, and the 63-page whitepaper on the site's PAPER tab |
 
 Devnet is periodically wiped, so those transactions are a dated proof that
 the path works, not a durable deployment. Making it durable is Milestone 1.
@@ -63,7 +63,7 @@ met (witness corroboration in TRAFFIC and leaderboard panel).*
 
 **Milestone 4 — Season 0, run in public ($7,000).**
 Publish the frozen season rules (already drafted at
-`docs/protocol/season-0.md`), run one quarter of real contributor
+`docs/shelby/season-0.md`), run one quarter of real contributor
 activity, publish the scorer output and a written post-mortem including
 what the sybil-clique analysis found. *Artifact: the season's public
 standings and the post-mortem.*
@@ -82,7 +82,7 @@ standings and the post-mortem.*
   that network at testnet scale.
 - **It is deliberately token-free.** Points are non-transferable by
   construction: no transfer function, no supply, no market. That is a
-  design choice documented in `docs/protocol/field-receipts.md` and
+  design choice documented in `docs/shelby/field-receipts.md` and
   argued from the DePIN failure record — a network that pays for
   hardware presence gets spoofed hardware. We would rather be the
   example that shows on-chain verification working without an emission

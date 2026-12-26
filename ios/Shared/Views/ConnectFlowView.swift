@@ -22,7 +22,7 @@
 //    4. Fail well. If the link drops or never becomes ready, say so, say what
 //       usually fixes it, and offer to search again.
 //
-//  A Lilyshark deck does not ask for a Bluetooth PIN (src/device/tdeck_ble.cpp
+//  A Lilyshark deck does not ask for a Bluetooth PIN (firmware/src/device/tdeck_ble.cpp
 //  enables no BLE security), so there is no pairing step to explain. If a
 //  future firmware adds one, iOS shows its own pairing prompt over this screen.
 //

@@ -3,7 +3,7 @@
 	"fixtures": [
 		{
 			"name": "outer-header",
-			"source": "test/core_runtime/test_core_runtime.cpp testMeshtasticOuterHeader (makeMeshtasticFrame)",
+			"source": "firmware/test/core_runtime/test_core_runtime.cpp testMeshtasticOuterHeader (makeMeshtasticFrame)",
 			"hex": "ffffffff78563412dec0ad0bbb2a5678aabbcc",
 			"result": "matched",
 			"state": "header-only",
@@ -28,7 +28,7 @@
 		},
 		{
 			"name": "default-key-text",
-			"source": "test/meshtastic_payload/test_meshtastic_payload.cpp kFrame / testReadsTextMessageFromRealFrame",
+			"source": "firmware/test/meshtastic_payload/test_meshtastic_payload.cpp kFrame / testReadsTextMessageFromRealFrame",
 			"hex": "ffffffff2c1b6a330100a0516308000057fa914692e8224c0dfedb603e2d33e5b67605643cee9dd0554781d7265a",
 			"result": "matched",
 			"state": "payload-decoded",
@@ -54,7 +54,7 @@
 		},
 		{
 			"name": "default-key-position",
-			"source": "constructed — test/meshtastic_payload/test_meshtastic_payload.cpp testReadsPositionPayload builds this ciphertext at runtime (lat_i=374419000, lon_i=-1221430000, from=0x11223344, id=0x55667788); ciphertext here was produced with OpenSSL AES-128-CTR under the published default PSK, wrapped in an outer header built per meshtastic_decoder.cpp with the LongFast channel hash 0x08 pinned by testLongFastHashMatchesKnownFrame",
+			"source": "constructed — firmware/test/meshtastic_payload/test_meshtastic_payload.cpp testReadsPositionPayload builds this ciphertext at runtime (lat_i=374419000, lon_i=-1221430000, from=0x11223344, id=0x55667788); ciphertext here was produced with OpenSSL AES-128-CTR under the published default PSK, wrapped in an outer header built per meshtastic_decoder.cpp with the LongFast channel hash 0x08 pinned by testLongFastHashMatchesKnownFrame",
 			"hex": "ffffffff44332211887766550008000019e09e5692b577933d1698176c0c",
 			"result": "matched",
 			"state": "payload-decoded",
@@ -72,7 +72,7 @@
 		},
 		{
 			"name": "zero-sender",
-			"source": "test/core_runtime/test_core_runtime.cpp testMeshtasticMalformedFramesRemainInspectable (zero_sender)",
+			"source": "firmware/test/core_runtime/test_core_runtime.cpp testMeshtasticMalformedFramesRemainInspectable (zero_sender)",
 			"hex": "ffffffff00000000dec0ad0bbb2a5678aabbcc",
 			"result": "malformed",
 			"state": "malformed",
@@ -83,14 +83,14 @@
 		},
 		{
 			"name": "short-frame",
-			"source": "test/core_runtime/test_core_runtime.cpp testMeshtasticMalformedFramesRemainInspectable (short_frame)",
+			"source": "firmware/test/core_runtime/test_core_runtime.cpp testMeshtasticMalformedFramesRemainInspectable (short_frame)",
 			"hex": "010203",
 			"result": "malformed",
 			"state": "malformed"
 		},
 		{
 			"name": "shelby-pointer-payload",
-			"source": "test/shelby_registry/test_shelby_registry.cpp makeMeshtasticFrameWithPointer / nestedPointerEnrichesWithoutReplacingMeshtasticDecode (pointer bytes encoded per src/shelby/shelby_pointer.cpp from makePointer())",
+			"source": "firmware/test/shelby_registry/test_shelby_registry.cpp makeMeshtasticFrameWithPointer / nestedPointerEnrichesWithoutReplacingMeshtasticDecode (pointer bytes encoded per firmware/src/shelby/shelby_pointer.cpp from makePointer())",
 			"hex": "ffffffff78563412dec0ad0ba32a567853484c420105202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f0010000000b33f7100000100",
 			"result": "matched",
 			"state": "header-only",

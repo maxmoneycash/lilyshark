@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Emit, parse, scan, and verify Shelby off-grid pointers.
 
-The wire format is documented in docs/shelby-pointer-format.md and mirrors
-include/lilyshark/shelby/shelby_pointer.h exactly: 82 bytes, little-endian,
+The wire format is documented in docs/reference/shelby-pointer-format.md and mirrors
+firmware/include/lilyshark/shelby/shelby_pointer.h exactly: 82 bytes, little-endian,
 magic "SHLB". This is the reference tooling for the connected side of the
 link — a LoRa node carries the pointer, and a machine like this one resolves
 it against the actual blob bytes.

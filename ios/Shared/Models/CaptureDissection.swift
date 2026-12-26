@@ -1,6 +1,6 @@
 import Foundation
 
-/// RF decoding, profile-gated like src/core/*_decoder.cpp.
+/// RF decoding, profile-gated like firmware/src/core/*_decoder.cpp.
 /// This layer does not decrypt, authenticate a sender, or infer a protocol.
 struct CaptureDissection: Sendable {
     struct Field: Identifiable, Sendable {

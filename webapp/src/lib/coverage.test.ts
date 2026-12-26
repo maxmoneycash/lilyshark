@@ -9,7 +9,7 @@
  * test below that says it must fail.
  *
  * The cell names are the ones geohash.test.ts already pins against
- * scripts/field_receipts_score.py, so a bucketing bug shows up as a wrong
+ * scripts/receipts/field_receipts_score.py, so a bucketing bug shows up as a wrong
  * cell name rather than as a rectangle nobody checks.
  */
 

@@ -13,7 +13,7 @@ This memo settles three questions with evidence: what changed in the mesh
 world, what Lilyshark should be, and where the money is. The work it
 commits to is structured across the project roadmap; the protocol
 it introduces is specified in
-[field-receipts.md](../protocol/field-receipts.md). Sources were pulled
+[field-receipts.md](../shelby/field-receipts.md). Sources were pulled
 August 2026; links inline.
 
 ## 1. What actually happened to the mesh world
@@ -88,7 +88,7 @@ economy our whitepaper bet on, live at prototype scale — the bet stands,
 the token trade does not exist yet.
 
 So the protocol work is sequenced to be real at every step —
-**[Field Receipts](../protocol/field-receipts.md)**: witness attestation
+**[Field Receipts](../shelby/field-receipts.md)**: witness attestation
 (two independent receivers corroborating one transmission — the primitive
 Helium's proof-of-coverage needed and faked), coverage cells with
 novelty-weighted scoring (Hivemapper's proven mechanic), and

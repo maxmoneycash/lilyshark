@@ -16,10 +16,10 @@ Things this project deliberately does and does not do:
 - **The firmware holds keys, in plaintext flash.** Its own private key for direct
   messages, any channel keys you add, and the public keys of nodes it has heard.
   Anyone holding the deck can read them. See
-  [channel key security](docs/channel-key-security.md).
+  [channel key security](docs/security/channel-key-security.md).
 - **A node's first key is kept.** A different one is reported on WATCH and is not
   used until the operator accepts it. See
-  [identity watch](docs/identity-watch.md).
+  [identity watch](docs/security/identity-watch.md).
 - **The analyzer holds no Shelby keys.** The Shelby pointer's `encrypted` flag is
   a claim the radio heard; decryption happens where the key lives.
 - **Untrusted bytes are verified before use.** A Shelby pointer is a claim

@@ -2,10 +2,10 @@
  * Meshtastic structural dissector.
  *
  * Ports the firmware decoders byte for byte:
- * - src/core/meshtastic_decoder.cpp — the 16-byte outer radio header
+ * - firmware/src/core/meshtastic_decoder.cpp — the 16-byte outer radio header
  *   (verified there against meshtastic/firmware RadioInterface.h at commit
  *   34680833b88b37bbcffca0b31dffe45f29e9d35c);
- * - src/core/meshtastic_payload.cpp — the default-key payload reader.
+ * - firmware/src/core/meshtastic_payload.cpp — the default-key payload reader.
  *
  * The payload reader applies the *published* default channel PSK that every
  * Meshtastic radio ships with, then any user-supplied channel keys,
@@ -40,7 +40,7 @@ export const MESHTASTIC_FLAG = {
 
 /**
  * The published default channel key shipped in every Meshtastic device
- * (include/lilyshark/protocols/meshtastic_payload.h, kMeshtasticDefaultPsk).
+ * (firmware/include/lilyshark/protocols/meshtastic_payload.h, kMeshtasticDefaultPsk).
  */
 export const MESHTASTIC_DEFAULT_PSK = Uint8Array.from([
 	0xd4, 0xf1, 0xbb, 0x3a, 0x20, 0x29, 0x07, 0x59, 0xf0, 0xbc, 0xff, 0xab, 0xcf,
@@ -83,11 +83,11 @@ export function meshtasticPortLabel(portnum: number): string {
 }
 
 /* ────────────────────────────────────────────────────────────────────────────
- * AES counter mode — port of src/crypto/aes128.cpp.
+ * AES counter mode — port of firmware/src/crypto/aes128.cpp.
  *
  * Encryption direction only: counter mode uses the forward cipher for both
  * encrypting and decrypting. Checked against the same FIPS-197 vector the
- * firmware pins in test/meshtastic_payload/test_meshtastic_payload.cpp.
+ * firmware pins in firmware/test/meshtastic_payload/test_meshtastic_payload.cpp.
  *
  * The firmware ships AES-128 only (kAes128KeySize); this port additionally
  * accepts 32-byte keys (14-round AES-256, the size Meshtastic uses for

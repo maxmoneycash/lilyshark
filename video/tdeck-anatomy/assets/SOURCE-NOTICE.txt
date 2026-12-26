@@ -12,7 +12,7 @@ LILYGO retains rights to its designs. The repository does not specify a hardware
 The photographs and fitted model were supplied for the LilyShark project. This product
 visualization does not establish permission to manufacture LILYGO hardware.
 
-The source master was optimized losslessly for LilyShark by scripts/model/optimize-tdeck.mjs:
+The source master was optimized losslessly for LilyShark by scripts/generate/model/optimize-tdeck.mjs:
 mesh positions, normals and triangle topology were verified unchanged; photo textures use
 quality-98 WebP while key legends and other small print use lossless WebP.
 For gadgets.sh, scripts/models/teardown-tdeck-master.py groups existing nodes into eight

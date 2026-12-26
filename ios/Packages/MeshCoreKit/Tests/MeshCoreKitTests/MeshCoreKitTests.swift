@@ -90,7 +90,7 @@ final class MeshCoreKitTests: XCTestCase {
         //
         // An earlier version of this comment claimed the firmware's LiPo table
         // and the app's "disagree because they are different tables". That was
-        // invented. src/device/battery_model.cpp:15-18 and
+        // invented. firmware/src/device/battery_model.cpp:15-18 and
         // BatteryProfile.swift:139-149 are the SAME curve — the app's is the
         // firmware's with 3750/3850/3950 dropped, and those points sit exactly
         // on the app's interpolation. Both give 64 at 3.92 V. The real

@@ -5,7 +5,7 @@
  *
  * Everything here is derived from the semantic announce tier in
  * dissect/rnode.ts, which is itself a port of readReticulumAnnounce in
- * src/core/reticulum_decoder.cpp. That tier reads only what length and flag
+ * firmware/src/core/reticulum_decoder.cpp. That tier reads only what length and flag
  * arithmetic prove about a cleartext announce header and payload layout. No
  * key is held, no signature is checked, and no application payload byte is
  * interpreted — so nothing in this module may claim otherwise. The announced

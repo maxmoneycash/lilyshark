@@ -2,86 +2,86 @@
   {
     "id": "what-you-can-see",
     "title": "What Lilyshark can show",
-    "path": "/docs/what-you-can-see.md",
-    "source": "docs/what-you-can-see.md"
+    "path": "/docs/guide/what-you-can-see.md",
+    "source": "docs/guide/what-you-can-see.md"
   },
   {
     "id": "quickstart",
     "title": "Quickstart \u2014 evaluate Lilyshark in ten minutes",
-    "path": "/docs/quickstart.md",
-    "source": "docs/quickstart.md"
+    "path": "/docs/guide/quickstart.md",
+    "source": "docs/guide/quickstart.md"
   },
   {
     "id": "hardware",
     "title": "Lilyshark on real hardware",
-    "path": "/docs/hardware.md",
-    "source": "docs/hardware.md"
+    "path": "/docs/guide/hardware.md",
+    "source": "docs/guide/hardware.md"
   },
   {
     "id": "architecture",
     "title": "Architecture",
-    "path": "/docs/architecture.md",
-    "source": "docs/architecture.md"
+    "path": "/docs/reference/architecture.md",
+    "source": "docs/reference/architecture.md"
   },
   {
     "id": "why-shelby",
     "title": "Why Shelby \u2014 and why not the obvious alternatives",
-    "path": "/docs/why-shelby.md",
-    "source": "docs/why-shelby.md"
+    "path": "/docs/shelby/why-shelby.md",
+    "source": "docs/shelby/why-shelby.md"
   },
   {
     "id": "shelby-off-grid",
     "title": "Shelby off-grid: blobs over a 200-byte pipe",
-    "path": "/docs/shelby-off-grid.md",
-    "source": "docs/shelby-off-grid.md"
+    "path": "/docs/shelby/shelby-off-grid.md",
+    "source": "docs/shelby/shelby-off-grid.md"
   },
   {
     "id": "shelby-pointer-format",
     "title": "Shelby off-grid pointer format (`SHLB`)",
-    "path": "/docs/shelby-pointer-format.md",
-    "source": "docs/shelby-pointer-format.md"
+    "path": "/docs/reference/shelby-pointer-format.md",
+    "source": "docs/reference/shelby-pointer-format.md"
   },
   {
     "id": "lilyshark-capture-format",
     "title": "Lilyshark capture format (`.lscap`)",
-    "path": "/docs/lilyshark-capture-format.md",
-    "source": "docs/lilyshark-capture-format.md"
+    "path": "/docs/reference/lilyshark-capture-format.md",
+    "source": "docs/reference/lilyshark-capture-format.md"
   },
   {
     "id": "flashing",
     "title": "Flashing Lilyshark on a LILYGO T-Deck",
-    "path": "/docs/FLASHING.md",
-    "source": "docs/FLASHING.md"
+    "path": "/docs/guide/flashing.md",
+    "source": "docs/guide/flashing.md"
   },
   {
     "id": "recording-ui",
     "title": "Record the complete T-Deck interface",
-    "path": "/docs/RECORDING_UI.md",
-    "source": "docs/RECORDING_UI.md"
+    "path": "/docs/development/recording-ui.md",
+    "source": "docs/development/recording-ui.md"
   },
   {
     "id": "results-evidence",
     "title": "Shelby prototype indexer snapshot",
-    "path": "/docs/analysis/results_evidence.md",
-    "source": "analysis/results_evidence.md"
+    "path": "/docs/research/results_evidence.md",
+    "source": "research/results_evidence.md"
   },
   {
     "id": "results-scaling",
     "title": "Shelby \u00d7 LoRa: scaling relationships, 2025\u20132033",
-    "path": "/docs/analysis/results.md",
-    "source": "analysis/results.md"
+    "path": "/docs/research/results.md",
+    "source": "research/results.md"
   },
   {
     "id": "results-counterfactuals",
     "title": "Counterfactuals: without content-addressed network storage",
-    "path": "/docs/analysis/results_counterfactuals.md",
-    "source": "analysis/results_counterfactuals.md"
+    "path": "/docs/research/results_counterfactuals.md",
+    "source": "research/results_counterfactuals.md"
   },
   {
     "id": "analysis-readme",
     "title": "Analysis: Shelby \u00d7 LoRa, modeled and measured",
-    "path": "/docs/analysis/README.md",
-    "source": "analysis/README.md"
+    "path": "/docs/research/README.md",
+    "source": "research/README.md"
   },
   {
     "id": "samples",

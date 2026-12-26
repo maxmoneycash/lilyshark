@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/brand/lilyshark-wordmark-pink.svg" alt="Lilyshark" width="520">
+  <img src="design/brand/lilyshark-wordmark-pink.svg" alt="Lilyshark" width="520">
 </p>
 
 <h1 align="center">Lilyshark</h1>
@@ -9,7 +9,7 @@
   <a href="#project-status"><img alt="Status: developer alpha" src="https://img.shields.io/badge/status-developer%20alpha-FF4F9D"></a>
   <a href="#target-hardware"><img alt="Target: LILYGO T-Deck" src="https://img.shields.io/badge/target-LILYGO%20T--Deck-66F05A"></a>
   <a href="https://lvgl.io/"><img alt="LVGL 9.3" src="https://img.shields.io/badge/LVGL-9.3-71D8DF"></a>
-  <a href="docs/most-wanted.md"><img alt="Sample Most-Wanted Cells" src="https://img.shields.io/badge/cells-sample%20only-FF4F9D"></a>
+  <a href="docs/shelby/most-wanted.md"><img alt="Sample Most-Wanted Cells" src="https://img.shields.io/badge/cells-sample%20only-FF4F9D"></a>
   <a href="LICENSE"><img alt="License: GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-F0F4EF"></a>
 </p>
 
@@ -76,7 +76,7 @@ only listens.
 The hard part is that LoRa lets damaged frames through, and the damage lands
 where Meshtastic puts the signature. WATCH tells a signature the radio damaged
 from one that was forged, so sixty simulated days of honest traffic raise no
-alerts. [How it works, and what it cannot catch →](docs/identity-watch.md)
+alerts. [How it works, and what it cannot catch →](docs/security/identity-watch.md)
 It is not in a published release yet; build the firmware from source to try it.
 
 <table>
@@ -109,7 +109,7 @@ a native app that carries the same mesh onto a phone, a Mac and a watch.
 
 | | Where | What it does |
 | --- | --- | --- |
-| **Firmware** | `src/`, `include/` | Captures LoRa frames off the SX1262 with their radio measurements. Writes `.lscap` and LoRaTap PCAP to microSD. |
+| **Firmware** | `firmware/src/`, `firmware/include/` | Captures LoRa frames off the SX1262 with their radio measurements. Writes `.lscap` and LoRaTap PCAP to microSD. |
 | **Analyzer** | [`webapp/`](webapp/) — live at **[lilyshark.com](https://lilyshark.com)** | A terminal-style web app. **TRAFFIC** opens captures with a frame list, RF metadata, hex dump, statistics, Shelby-pointer decode, and a guarded two-capture comparison. **SNIFFER** adds a protocol dissection tree and exports LoRaTap PCAP, CSV, or JSON. **SPECTRUM** draws sweeps from a USB-linked deck. Mesh conversation uses supported radio transports; the LSK analyzer Bluetooth option remains disabled pending physical validation. The app opens with no capture or radio data until one is connected or an explicitly labelled sample or simulation is selected. Local capture inspection works offline after installation; remote feeds require internet. |
 | **App** | [`ios/`](ios/) | A native iOS, macOS and watchOS client, built on [PommeCore](https://github.com/mbedworth/PommeCore) (Apache 2.0, by Michael P. Bedworth) with a `MeshtasticKit` package added beside its MeshCore one. It exists because Apple does not permit Web Bluetooth, so lilyshark.com can never reach a deck from an iPhone — and it brings a real macOS client with it. Build it with `./scripts/build_ios.sh`. |
 
@@ -347,7 +347,7 @@ These images come from the working LVGL simulator and use the exact 320x240 devi
 
 <p align="center"><sub>Deterministic synthetic RF telemetry: packet arrivals, protocol health, a deep-band spectrum sweep, node histories, survey progress, airtime, Timeline, and Events. Packet-derived views pause during the sweep because the T-Deck has one SX1262.</sub></p>
 
-The animation is generated from 118 verified 320x240 simulator frames with [`scripts/generate_readme_media.sh`](scripts/generate_readme_media.sh). The complete [87-step recording tour](docs/RECORDING_UI.md) also visits every setup, menu, tool, detail, confirmation, and analyzer route through the real input handlers.
+The animation is generated from 118 verified 320x240 simulator frames with [`scripts/generate/generate_readme_media.sh`](scripts/generate/generate_readme_media.sh). The complete [87-step recording tour](docs/development/recording-ui.md) also visits every setup, menu, tool, detail, confirmation, and analyzer route through the real input handlers.
 
 The early composition studies that set this visual language, and how each maps
 to a real screen, are in [design/references](design/references/README.md).
@@ -384,7 +384,7 @@ Returning users can start at Home or resume the last live view. Settings exposes
 | `6` | **Airtime** | Summarizes observed airtime, frame rate, CRC failures, and recent activity. |
 | `T` | **Timeline** | Places packet rate, SNR trend, CRC failures, and diagnostic event markers on one synchronized 60-second axis. |
 | `7` | **Events** | Reports radio, profile, capture, PCAP, screenshot, settings, and hardware state in a scrollable history. |
-| `W` | **Watch** | Lists signs that a Meshtastic node is using another's identity, alerts first. Enter opens one, `X` clears it, and `A` twice accepts a node's new key. See [identity watch](docs/identity-watch.md). |
+| `W` | **Watch** | Lists signs that a Meshtastic node is using another's identity, alerts first. Enter opens one, `X` clears it, and `A` twice accepts a node's new key. See [identity watch](docs/security/identity-watch.md). |
 
 `8` opens Settings. `M` or `0` opens Home. Left and Right move through the primary diagnostic views; reaching either end returns to Home instead of wrapping invisibly.
 
@@ -448,7 +448,7 @@ the stored key's channel when its name and header hash agree, and it refuses
 to send a public-key acknowledgement for a frame opened by a stored key.
 Stored-key plaintext is not forwarded to the paired phone: that API cannot
 label which key opened it. The key and channel boundaries are detailed in
-[channel key security](docs/channel-key-security.md).
+[channel key security](docs/security/channel-key-security.md).
 
 ## Protocol coverage
 
@@ -456,7 +456,7 @@ Decoding is profile-gated because these LoRa protocols do not all carry an unamb
 
 | Protocol | Included profiles | Fields decoded today | Current boundary |
 | --- | --- | --- | --- |
-| **Meshtastic** | US LongFast, 906.875 MHz, 250 kHz, SF11, CR 4/5 | Outer header, source, destination, packet ID, channel hash/hint, hop limit/start, next hop, relay byte, broadcast/ACK/MQTT flags; supported default-channel and stored-key payloads | A channel without its key remains opaque. The T-Deck supports stored 16-byte channel keys; see [key security](docs/channel-key-security.md). |
+| **Meshtastic** | US LongFast, 906.875 MHz, 250 kHz, SF11, CR 4/5 | Outer header, source, destination, packet ID, channel hash/hint, hop limit/start, next hop, relay byte, broadcast/ACK/MQTT flags; supported default-channel and stored-key payloads | A channel without its key remains opaque. The T-Deck supports stored 16-byte channel keys; see [key security](docs/security/channel-key-security.md). |
 | **MeshCore** | Current US recommendation at 910.525 MHz/62.5 kHz/SF7; legacy 915 MHz/250 kHz/SF10 | Version 1 route type, payload type, encoded path shape, transport codes, group channel, ACK checksum, structural length validation; supported advertisement fields in the web dissector | Protected direct, group, and anonymous payloads stay opaque. Live over-air validation remains pending. |
 | **Reticulum / RNode** | Documented EU example at 867.2 MHz plus a tunable 915 MHz US starting point, both 125 kHz/SF8 | RNode shim, split marker, Reticulum header type, packet and destination type, context, hops, hash prefixes, outer-header protection marker. LXMF messages that were never encrypted are read out of the payload: destination and source hashes, timestamp, title, body, and a count of structured fields | RNode PHY settings are deployment-defined. IFAC-marked content stays opaque and unverified without an interface key. LXMF to a SINGLE destination is encrypted end to end and stays that way. The included profiles are starting points, not universal Reticulum channels. |
 | **Unknown LoRa** | User code can add `RadioProfile` entries | Raw frame, integrity state, and all RF metadata supplied by the radio | No protocol labels are invented. The frame is still inspectable and exportable. |
@@ -491,7 +491,7 @@ Insert a writable microSD card before boot. Lilyshark mounts it, creates `/lilys
 
 | Output | Path | Use |
 | --- | --- | --- |
-| Lilyshark capture | `/lilyshark/capture-####.lscap` | Protocol-neutral format that preserves every recorded RF field and supports settings such as 62.5 kHz bandwidth. Version 1.1 marks each synthetic frame in metadata bit 2. The layout is documented in [docs/lilyshark-capture-format.md](docs/lilyshark-capture-format.md). |
+| Lilyshark capture | `/lilyshark/capture-####.lscap` | Protocol-neutral format that preserves every recorded RF field and supports settings such as 62.5 kHz bandwidth. Version 1.1 marks each synthetic frame in metadata bit 2. The layout is documented in [docs/reference/lilyshark-capture-format.md](docs/reference/lilyshark-capture-format.md). |
 | LoRaTap PCAP | `/lilyshark/capture-####.pcap` | Standard PCAP with DLT 270 LoRaTap records for Wireshark and compatible tools. Synthetic frames are skipped because LoRaTap v0 cannot carry their provenance. |
 | Screenshot | `/lilyshark/screenshot-####.bmp` | Pixel-exact 320x240, uncompressed 24-bit BMP captured from the device display when `S` is pressed. |
 
@@ -556,15 +556,15 @@ the bundled sample carries its pointer, and the analyzer's **RESOLVE** button
 fetches it in the browser with no Lilyshark server in between; open
 <https://lilyshark.com/#resolve> to watch it. A Move contract anchors the same
 commitment on chain. The addresses, transactions and commands to check each
-step are in [the off-grid design](docs/shelby-off-grid.md#running-on-shelbynet).
+step are in [the off-grid design](docs/shelby/shelby-off-grid.md#running-on-shelbynet).
 
 ## Download
 
-The public [GitHub Releases page](https://github.com/maxmoneycash/lilyshark/releases) contains the current T-Deck factory image, application-only image, debug symbols, and SHA-256 checksums. For a fresh install, use the [prebuilt-release steps](docs/FLASHING.md#install-the-prebuilt-developer-alpha); a local firmware build is not required. Do not flash the `.elf` file.
+The public [GitHub Releases page](https://github.com/maxmoneycash/lilyshark/releases) contains the current T-Deck factory image, application-only image, debug symbols, and SHA-256 checksums. For a fresh install, use the [prebuilt-release steps](docs/guide/flashing.md#install-the-prebuilt-developer-alpha); a local firmware build is not required. Do not flash the `.elf` file.
 
 ## Flash a T-Deck
 
-> Adding a new deck to an existing mesh? [docs/join-the-mesh.md](docs/join-the-mesh.md)
+> Adding a new deck to an existing mesh? [docs/guide/join-the-mesh.md](docs/guide/join-the-mesh.md)
 > is the whole path — clone, flash, verify it hears, and put your own location's
 > imagery on a microSD card.
 
@@ -580,7 +580,7 @@ For a scripted install, the guarded flash script accepts an explicit serial devi
 
 `./scripts/flash_tdeck.sh --auto` proceeds only when it finds exactly one eligible USB modem or ACM serial device. The script stops when the port, artifact, or checksum is ambiguous. After flashing, `scripts/smoke_tdeck.py` records a bounded 115200-baud startup log and checks the display, touch, storage, radio, and UI milestones without sending data to the device.
 
-Use the factory image for a fresh install. The application-only image at `0x10000` is for updates on a T-Deck that already has the matching Lilyshark bootloader and partition table. Full instructions, serial monitoring, expected files, and recovery boundaries are in [docs/FLASHING.md](docs/FLASHING.md).
+Use the factory image for a fresh install. The application-only image at `0x10000` is for updates on a T-Deck that already has the matching Lilyshark bootloader and partition table. Full instructions, serial monitoring, expected files, and recovery boundaries are in [docs/guide/flashing.md](docs/guide/flashing.md).
 
 ## Build and test
 
@@ -656,7 +656,7 @@ framebuffers with the checked-in expectations:
 ```
 
 Recording the interface, regenerating the README media and soaking the
-simulator are covered in the [recording guide](docs/RECORDING_UI.md).
+simulator are covered in the [recording guide](docs/development/recording-ui.md).
 
 On Apple Silicon with Homebrew:
 
@@ -685,32 +685,32 @@ The scan state machine gives the SX1262 exclusive ownership during a sweep. It h
 ## Repository layout
 
 ```text
-include/lilyshark/core/       Protocol-neutral records, profiles, store, spectrum model, and WATCH
-include/lilyshark/protocols/  Meshtastic, MeshCore, and Reticulum decoder interfaces
-include/lilyshark/device/     T-Deck radio, status, touch, screenshot, and SD services
-include/lilyshark/export/     LSCAP and LoRaTap writer interfaces
-include/lilyshark/shelby/     Shelby off-grid pointer format and its frame decoder
-include/lilyshark/ui/         Packet presentation and derived-node policy
-src/core/                     Decoder registry, profiles, decoders, and spectrum helpers
-src/device/                   ESP32-S3 and T-Deck hardware implementations
-src/export/                   Capture encoders
-src/shelby/                   Shelby pointer encode, decode, and in-frame detection
+firmware/include/lilyshark/core/       Protocol-neutral records, profiles, store, spectrum model, and WATCH
+firmware/include/lilyshark/protocols/  Meshtastic, MeshCore, and Reticulum decoder interfaces
+firmware/include/lilyshark/device/     T-Deck radio, status, touch, screenshot, and SD services
+firmware/include/lilyshark/export/     LSCAP and LoRaTap writer interfaces
+firmware/include/lilyshark/shelby/     Shelby off-grid pointer format and its frame decoder
+firmware/include/lilyshark/ui/         Packet presentation and derived-node policy
+firmware/src/core/                     Decoder registry, profiles, decoders, and spectrum helpers
+firmware/src/device/                   ESP32-S3 and T-Deck hardware implementations
+firmware/src/export/                   Capture encoders
+firmware/src/shelby/                   Shelby pointer encode, decode, and in-frame detection
 webapp/                       Terminal-style web app: analyzer, mesh client, Shelby explorer (Vite + React)
 webapp/src/lib/lscap.ts       .lscap and Shelby-pointer readers, matching the firmware
 webapp/src/mesh/              Terminal analyzer: radio link, store, screens, theme
 webapp/src/mesh/screens/      Terminal screens: TRAFFIC (analyzer), SHELBY, PAPER, mesh client
 samples/                      Deterministic demo capture with a Shelby pointer at sequence 9
-src/ui/                       Shared packet labels and UI admission rules
-src/sim_main.cpp              Shared LVGL screens plus simulator and T-Deck shells
-src/fonts/                    Generated LVGL font sources
+firmware/src/ui/                       Shared packet labels and UI admission rules
+firmware/src/sim_main.cpp              Shared LVGL screens plus simulator and T-Deck shells
+firmware/src/fonts/                    Generated LVGL font sources
 test/                         Sanitizer-backed host tests
 scripts/                      Test, release-build, factory-image, and safe-flash tooling
 scripts/shelby_pointer.py     Shelby pointer reference tooling: emit, parse, scan, verify
-assets/brand/                 Pink transparent SVG wordmark and monochrome variants
-assets/device/                Embedded-wordmark generation notes and placement contract
+design/brand/                 Pink transparent SVG wordmark and monochrome variants
+firmware/assets/device/                Embedded-wordmark generation notes and placement contract
 design/previews/              Captures from the working simulator
 design/references/            Ten target hardware mockups and their screen map
-experiments/ios6/             Isolated 320×240 iOS 6 UI lab (not firmware)
+design/ios6-lab/             Isolated 320×240 iOS 6 UI lab (not firmware)
 docs/                         Quickstart, architecture, off-grid design, format specs, guides
 .github/workflows/            Reproducible test and firmware artifact build
 ```
@@ -779,19 +779,19 @@ The standalone C++ tests compile with warnings as errors and run under AddressSa
 
 ## Documentation
 
-- [docs/quickstart.md](docs/quickstart.md) — evaluate the project in ten minutes, no radio required
-- [docs/architecture.md](docs/architecture.md) — the whole system on one page
-- [docs/identity-watch.md](docs/identity-watch.md) — WATCH: what it catches, how, and what it cannot
-- [docs/shelby-off-grid.md](docs/shelby-off-grid.md) — the off-grid design: blobs over a 200-byte pipe
-- [docs/shelby-pointer-format.md](docs/shelby-pointer-format.md) — the 82-byte `SHLB` pointer wire format
-- [docs/lilyshark-capture-format.md](docs/lilyshark-capture-format.md) — the `.lscap` capture format
-- [docs/FLASHING.md](docs/FLASHING.md) — flash a T-Deck · [docs/RECORDING_UI.md](docs/RECORDING_UI.md) — record the UI
+- [docs/guide/quickstart.md](docs/guide/quickstart.md) — evaluate the project in ten minutes, no radio required
+- [docs/reference/architecture.md](docs/reference/architecture.md) — the whole system on one page
+- [docs/security/identity-watch.md](docs/security/identity-watch.md) — WATCH: what it catches, how, and what it cannot
+- [docs/shelby/shelby-off-grid.md](docs/shelby/shelby-off-grid.md) — the off-grid design: blobs over a 200-byte pipe
+- [docs/reference/shelby-pointer-format.md](docs/reference/shelby-pointer-format.md) — the 82-byte `SHLB` pointer wire format
+- [docs/reference/lilyshark-capture-format.md](docs/reference/lilyshark-capture-format.md) — the `.lscap` capture format
+- [docs/guide/flashing.md](docs/guide/flashing.md) — flash a T-Deck · [docs/development/recording-ui.md](docs/development/recording-ui.md) — record the UI
 - [webapp/README.md](webapp/README.md) — the web app's architecture, development, and deployment
 - [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) · [CHANGELOG.md](CHANGELOG.md)
 
 ## License and project names
 
-Lilyshark is licensed under [GPL-3.0](LICENSE). Barlow Condensed and IBM Plex Mono are distributed under the SIL Open Font License; their license texts are included in [assets/fonts](assets/fonts).
+Lilyshark is licensed under [GPL-3.0](LICENSE). Barlow Condensed and IBM Plex Mono are distributed under the SIL Open Font License; their license texts are included in [firmware/assets/fonts](firmware/assets/fonts).
 
 The web terminal's JetBrains Mono build is distributed under the SIL Open Font License (`webapp/src/mesh/assets/fonts/OFL.txt`). See [`NOTICE.md`](NOTICE.md).
 

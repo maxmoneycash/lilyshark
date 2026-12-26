@@ -3,20 +3,20 @@
    the lilyshark app; the lilyshark theme is the default set of vars and
    theme.ts:applyTheme() overrides them inline on the wrapper. */
 
-/* JetBrains Mono empaquetada (OFL, ver assets/fonts/OFL.txt). La versión de
+/* JetBrains Mono empaquetada (OFL, ver firmware/assets/fonts/OFL.txt). La versión de
    Google Fonts / fontsource recorta U+2580–259F y descuadra las barras ASCII;
    este woff2 es el release completo. font-display: block evita el parpadeo
    con la fuente de respaldo, que tiene otro avance. */
 @font-face {
 	font-family: "JetBrains Mono";
-	src: url("./assets/fonts/JetBrainsMono-Regular.woff2") format("woff2");
+	src: url("./firmware/assets/fonts/JetBrainsMono-Regular.woff2") format("woff2");
 	font-weight: 400;
 	font-style: normal;
 	font-display: block;
 }
 @font-face {
 	font-family: "JetBrains Mono";
-	src: url("./assets/fonts/JetBrainsMono-Bold.woff2") format("woff2");
+	src: url("./firmware/assets/fonts/JetBrainsMono-Bold.woff2") format("woff2");
 	font-weight: 700;
 	font-style: normal;
 	font-display: block;

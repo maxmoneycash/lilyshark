@@ -1,7 +1,7 @@
 // Self-check: node --import tsx --test src/lib/export/export.test.ts
 //
 // The pcap golden bytes below are copied from the firmware writer's own
-// tests in test/pcap_export/test_pcap_export.cpp, so the TypeScript and C++
+// tests in firmware/test/pcap_export/test_pcap_export.cpp, so the TypeScript and C++
 // writers are pinned to the same output. If either changes shape, one of
 // these fixtures breaks first.
 import assert from "node:assert";

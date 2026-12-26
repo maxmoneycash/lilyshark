@@ -10,7 +10,7 @@ import Foundation
 /// A command a host can write down the analyzer link.
 ///
 /// Every case corresponds to a branch of `handle_analyzer_link_command` in
-/// `src/sim_main.cpp` or of a handler it calls. Use `encoded()` rather than
+/// `firmware/src/sim_main.cpp` or of a handler it calls. Use `encoded()` rather than
 /// `line` when the values came from anywhere but a literal: the deck's line
 /// buffer is finite and it discards an over-long command **silently**, so a
 /// caller that never checks gets no error and no effect.
@@ -39,8 +39,8 @@ public enum LSKCommand: Equatable, Sendable {
     ///
     /// **The current firmware ignores this line.**
     /// `handle_analyzer_link_command` routes to `handle_mesh_tx_command` only
-    /// on the `"LSK TX "` prefix (`src/sim_main.cpp:16174`), and that
-    /// function's `"LSK NODE "` branch (`src/sim_main.cpp:15880`) is therefore
+    /// on the `"LSK TX "` prefix (`firmware/src/sim_main.cpp:16174`), and that
+    /// function's `"LSK NODE "` branch (`firmware/src/sim_main.cpp:15880`) is therefore
     /// unreachable: a `LSK NODE` line falls off the end of the dispatcher's
     /// if/else chain with no reply and no effect. The builder is here so the
     /// app already speaks the grammar the firmware means to accept, and
@@ -69,7 +69,7 @@ public enum LSKCommand: Equatable, Sendable {
     }
 
     /// The deck reads a command into `char analyzer_link_line[240]`
-    /// (`src/sim_main.cpp:397`) and only stores a byte while
+    /// (`firmware/src/sim_main.cpp:397`) and only stores a byte while
     /// `length + 1 < 240`, so 239 characters is the longest line it can hold.
     /// A longer one resets the buffer mid-line: the command is lost and its
     /// tail is then parsed as a line of its own.
@@ -133,7 +133,7 @@ public enum LSKCommand: Equatable, Sendable {
             try Self.validateFreeText(text)
         case .injectFrame(let bytes):
             guard !bytes.isEmpty else { throw LSKCommandError.emptyFrame }
-            // kMaxFrameBytes in include/lilyshark/core/raw_frame.h.
+            // kMaxFrameBytes in firmware/include/lilyshark/core/raw_frame.h.
             guard bytes.count <= 255 else {
                 throw LSKCommandError.frameTooLong(bytes: bytes.count, limit: 255)
             }

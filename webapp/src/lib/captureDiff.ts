@@ -16,7 +16,7 @@
  * CONFIRMED byte for byte, so a hash collision can never fabricate a pair.
  *
  * The clock is the hard half. .lscap timestamps are each device's own
- * boot-relative monotonic microseconds (docs/lilyshark-capture-format.md) —
+ * boot-relative monotonic microseconds (docs/reference/lilyshark-capture-format.md) —
  * two radios that heard the same transmission report two unrelated numbers.
  * So the offset between the two clocks is ESTIMATED from at least two distinct
  * shared payloads whose time differences agree. Frames then pair up one-to-one

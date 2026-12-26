@@ -1,7 +1,7 @@
 /**
  * geohash.ts against the Python side.
  *
- * Every expectation here was read out of scripts/field_receipts_score.py
+ * Every expectation here was read out of scripts/receipts/field_receipts_score.py
  * itself, e.g.
  *
  *   python3 -c "import sys; sys.path.insert(0,'scripts'); \

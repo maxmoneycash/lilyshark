@@ -11,7 +11,7 @@ public struct LoRaAirtimeEstimate: Equatable, Sendable {
     public let bitRate: Double
 
     /// Semtech AN1200.13 section 4, with the SX1262 SF5/6 constants used by
-    /// RadioLib and this repository's src/core/lora_airtime.cpp.
+    /// RadioLib and this repository's firmware/src/core/lora_airtime.cpp.
     /// https://www.mouser.com/pdfdocs/semtech-lora-modem-design.pdf
     public init?(
         spreadingFactor: Int,

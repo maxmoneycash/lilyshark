@@ -482,7 +482,7 @@ func batteryRowContent(_ reading: BatteryReading, voltage: Double = 0) -> (text:
         // report.
         //
         // Not "different tables" — an earlier comment here claimed that and it
-        // was invented. src/device/battery_model.cpp and BatteryProfile.swift
+        // was invented. firmware/src/device/battery_model.cpp and BatteryProfile.swift
         // are the same curve, and agree. What differs is per-device
         // calibration, which is applied on the MeshCore path only.
         let text = voltage > 0

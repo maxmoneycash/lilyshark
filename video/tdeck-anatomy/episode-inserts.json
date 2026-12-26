@@ -1,5 +1,5 @@
 {
-  "source_plan": "docs/content/series-plan-v2.md (6 October 2026)",
+  "source_plan": "video/series/series-plan-v2.md (6 October 2026)",
   "fps": 30,
   "inserts": {
     "assembly": {"study": "teardown", "title": "How the handheld fits together", "start": 3.4, "end": 6.8, "note": "Use the open hold to introduce the hardware. The ten-second source can also play in full."},

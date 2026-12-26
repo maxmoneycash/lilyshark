@@ -27,7 +27,7 @@ import "./shelby.css";
  * fullnode.
  */
 
-/** Byte layout of the pointer, mirroring include/lilyshark/shelby/shelby_pointer.h. */
+/** Byte layout of the pointer, mirroring firmware/include/lilyshark/shelby/shelby_pointer.h. */
 const LAYOUT: [string, string, string][] = [
   ["0..3", "magic", '"SHLB" — lets a decoder find one behind any protocol header'],
   ["4", "version", "1"],

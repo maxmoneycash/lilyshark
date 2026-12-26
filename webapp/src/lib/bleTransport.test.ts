@@ -175,7 +175,7 @@ test('the option only becomes usable once firmware advertises the service', () =
 
 test('shipped firmware does not advertise LSK over BLE yet', () => {
   // This constant is the single place the claim lives. Flipping it without
-  // shipping the firmware in docs/lsk-ble-contract.md is the lie this test
+  // shipping the firmware in docs/reference/lsk-ble-contract.md is the lie this test
   // exists to make deliberate.
   assert.equal(LSK_BLE_FIRMWARE_STATUS, 'absent');
   assert.equal(bleLinkAvailability({ bluetooth: {} }).usable, false);

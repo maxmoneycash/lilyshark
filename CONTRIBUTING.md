@@ -4,15 +4,15 @@
 
 | Path | What lives there |
 | --- | --- |
-| `src/`, `include/lilyshark/` | Firmware: device runtime, decoders, exports, views, Shelby pointer |
-| `src/sim_main.cpp` | Device entry point and the SDL simulator in one translation unit |
+| `firmware/src/`, `firmware/include/lilyshark/` | Firmware: device runtime, decoders, exports, views, Shelby pointer |
+| `firmware/src/sim_main.cpp` | Device entry point and the SDL simulator in one translation unit |
 | `test/` | Host tests — one directory per component, C++ and Python |
 | `scripts/` | Host tooling (`lscap.py`, `shelby_pointer.py`, builds, release) |
 | `docs/` | Format specifications and architecture notes |
 | `samples/` | Deterministic demo captures |
 | `webapp/` | Vite + React analyzer and Shelby network explorer (see `webapp/README.md`) |
-| `experiments/ios6/` | Isolated 320×240 iOS 6 UI lab (not firmware) |
-| `boards/`, `platformio.ini` | PlatformIO targets: `t-deck` (device) and `simulator` (host) |
+| `design/ios6-lab/` | Isolated 320×240 iOS 6 UI lab (not firmware) |
+| `firmware/boards/`, `platformio.ini` | PlatformIO targets: `t-deck` (device) and `simulator` (host) |
 
 ## Ground rules
 

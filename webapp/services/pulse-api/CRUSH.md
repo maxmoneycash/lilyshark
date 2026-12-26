@@ -27,7 +27,7 @@ Shelby Pulse API is a Node.js/TypeScript Express service that provides real-time
 ## Code Organization
 
 ```
-src/
+firmware/src/
 ├── index.ts           # Main entry point, Express app setup
 ├── config.ts          # Environment configuration with Zod validation
 ├── logger.ts          # Pino logging setup
@@ -86,7 +86,7 @@ src/
 
 - Target: ES2022, Module: CommonJS
 - Strict mode enabled
-- Source in `src/`, compiled to `dist/`
+- Source in `firmware/src/`, compiled to `dist/`
 - Includes: `src/**/*`, Excludes: node_modules
 
 ## Dependencies

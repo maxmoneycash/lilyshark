@@ -9,7 +9,7 @@
  * fact appearing three times, and each copy's own tests certifying it.
  *
  * So there is one table now, and its authority is named: the profile list in
- * src/core/builtin_profiles.cpp. When a profile is added or repurposed there,
+ * firmware/src/core/builtin_profiles.cpp. When a profile is added or repurposed there,
  * this is the single place that has to follow.
  */
 
@@ -17,7 +17,7 @@
 export type ProfileProtocol = "meshtastic" | "meshcore" | "reticulum" | "custom" | "unknown";
 
 /**
- * Profile id to protocol, mirroring src/core/builtin_profiles.cpp:
+ * Profile id to protocol, mirroring firmware/src/core/builtin_profiles.cpp:
  *   1 MESHTASTIC US LF, 2 MESHCORE US, 3 MESHCORE LEGACY,
  *   4 MESHTASTIC BAY MF, 5 RNODE EXAMPLE US, 6 RNODE EU 868,
  *   7 RNODE US FAST.

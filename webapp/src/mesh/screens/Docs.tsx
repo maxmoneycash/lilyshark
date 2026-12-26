@@ -98,7 +98,7 @@ function RetryButton({
 	);
 }
 
-/** Repository docs published by scripts/sync_docs_to_webapp.py. */
+/** Repository docs published by scripts/generate/sync_docs_to_webapp.py. */
 export default function Docs() {
 	const [docs, setDocs] = useState<DocEntry[]>([]);
 	const [location, setLocation] = useState(() =>

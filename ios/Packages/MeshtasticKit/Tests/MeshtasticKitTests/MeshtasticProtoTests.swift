@@ -3,7 +3,7 @@
 //  MeshtasticKitTests
 //
 //  The phone side of the Meshtastic BLE conversation, held to the same
-//  hand-computed wire bytes that the firmware's test/meshtastic_api and the web
+//  hand-computed wire bytes that the firmware's firmware/test/meshtastic_api and the web
 //  client's meshtasticProto.test pin. If any of the three ends drifts, one of
 //  the three suites fails, and the pairing bug is caught on a desk instead of
 //  over a Bluetooth link.
@@ -15,7 +15,7 @@ import XCTest
 final class MeshtasticProtoTests: XCTestCase {
 
     func testActiveRadioConfigsMatchFirmwareVectors() throws {
-        // Exact encoder output, also pinned in test/meshtastic_api.
+        // Exact encoder output, also pinned in firmware/test/meshtastic_api.
         let vectors: [(String, Double, Double, UInt32, UInt32, Bool, Int32)] = [
             ("2a16321418fa01200b2805380140034801500a7500b86244", 906.875, 250, 11, 5, true, 10),
             ("2a18321618fa0120092805380140034801500a582d7500486444", 913.125, 250, 9, 5, true, 10),
@@ -151,7 +151,7 @@ final class MeshtasticProtoTests: XCTestCase {
 
     func testPositionPacketIsTheVectorTheFirmwareParses() {
         // The other half of the pairing check: these exact bytes appear in
-        // test/meshtastic_api/test_meshtastic_api.cpp, so if either side's
+        // firmware/test/meshtastic_api/test_meshtastic_api.cpp, so if either side's
         // idea of the Position message drifts, one of the two suites fails on
         // a desk instead of the deck silently never learning where it is.
         //

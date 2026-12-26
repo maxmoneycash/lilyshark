@@ -1,6 +1,6 @@
 /**
- * Dissector registry — port of src/core/decoder_registry.cpp plus the
- * firmware's registration order in src/sim_main.cpp: Meshtastic, MeshCore,
+ * Dissector registry — port of firmware/src/core/decoder_registry.cpp plus the
+ * firmware's registration order in firmware/src/sim_main.cpp: Meshtastic, MeshCore,
  * Reticulum, then the Shelby pointer decoder last.
  *
  * Decoding is profile-gated exactly as in the firmware: each protocol decoder
@@ -8,7 +8,7 @@
  * LoRa traffic stays Unknown rather than being guessed at. The Shelby pointer
  * scan is profile-independent — a pointer is identified by its own magic —
  * and is merged as secondary application metadata: it never replaces the
- * enclosing protocol's decode (src/shelby/shelby_pointer_decoder.cpp).
+ * enclosing protocol's decode (firmware/src/shelby/shelby_pointer_decoder.cpp).
  */
 
 import type { ShelbyPointer } from "../lscap";
@@ -22,7 +22,7 @@ import { dissectRNode } from "./rnode";
 import type { Dissection, DissectNode, DissectOptions } from "./types";
 import { hex, node } from "./types";
 
-/** ProtocolId in include/lilyshark/core/protocol.h, as profile hints. */
+/** ProtocolId in firmware/include/lilyshark/core/protocol.h, as profile hints. */
 export type ProtocolHint =
 	| "unknown"
 	| "meshtastic"
@@ -237,7 +237,7 @@ function attachShelbySubtree(
  * Dissect one captured frame under a radio profile's protocol hint —
  * DecoderRegistry::decode. The hint gates which structural decoder engages;
  * "unknown" and "custom" hints never guess, matching
- * testUnknownFallbackDoesNotGuessProtocol in test/core_runtime.
+ * testUnknownFallbackDoesNotGuessProtocol in firmware/test/core_runtime.
  */
 export function dissectFrame(
 	bytes: Uint8Array,

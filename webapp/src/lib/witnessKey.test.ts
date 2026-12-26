@@ -1,6 +1,6 @@
 // Self-check: node --import tsx --test src/lib/witnessKey.test.ts
 //
-// The witness-key derivation is frozen (docs/protocol/field-receipts.md,
+// The witness-key derivation is frozen (docs/shelby/field-receipts.md,
 // "Witness key derivation (normative)") and pinned by WITNESS-VECTOR-1;
 // this file holds the webapp implementation to the published bytes, the
 // rounding/bucket edges, and the spec's eligibility rules — including the

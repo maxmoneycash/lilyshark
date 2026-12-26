@@ -80,9 +80,9 @@ Flightradar24 ships free receivers weekly to people in coverage gaps
 because a receiver in an empty cell is worth more than its margin. Same
 logic here, at hobby scale:
 
-- Publish the [most-wanted cells](../../scripts/field_receipts_score.py)
+- Publish the [most-wanted cells](../../scripts/receipts/field_receipts_score.py)
   (`most-wanted --markdown`) alongside the store.
-- The checked-in [list](../most-wanted.md) is synthetic test data. Replace it
+- The checked-in [list](../shelby/most-wanted.md) is synthetic test data. Replace it
   only after obtaining authenticated live receipts and publishing the input
   provenance; it cannot determine who receives a gap credit today.
 - Applicants in a most-wanted cell get a discount, or a free unit when
@@ -102,7 +102,7 @@ project has no interest in the edges of them:
   as GPL-3.0 §6 requires.
 - Buyers can rebuild and reflash: the release is reproducible
   (`scripts/verify_reproducible_release.sh`) and the flashing route is
-  documented (`docs/FLASHING.md`, plus the browser flasher).
+  documented (`docs/guide/flashing.md`, plus the browser flasher).
 - **No locked bootloader, no signed-firmware lockout, no "premium
   firmware" tier.** The thing being sold is a tested unit, not access to
   the software — that distinction is the whole ethical difference from

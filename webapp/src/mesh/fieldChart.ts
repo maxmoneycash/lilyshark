@@ -1,6 +1,6 @@
 /** T-Deck field chart: streets, parks, water, contours on #07100F.
  *
- *  Pixel-faithful port of `paint_field_pixels` in src/sim_main.cpp. Web CHART
+ *  Pixel-faithful port of `paint_field_pixels` in firmware/src/sim_main.cpp. Web CHART
  *  tiles use the same east/north hash, 120 m street cells, and dark-chart
  *  colors as the device painter when Esri tiles are missing.
  */
@@ -259,7 +259,7 @@ export function terrariumMeters(red: number, green: number, blue: number): numbe
 	return red * 256 + green + blue / 256 - 32768;
 }
 
-/** Gold index lines from Mapzen terrarium RGB, matching scripts/fetch_satellite_map.py. */
+/** Gold index lines from Mapzen terrarium RGB, matching scripts/maps/fetch_satellite_map.py. */
 export function paintTerrariumContourPixels(
 	pixels: Uint8ClampedArray,
 	rgba: Uint8ClampedArray,

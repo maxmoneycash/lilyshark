@@ -3,7 +3,7 @@
 /// Two primitives are credited here, both checkable on-chain:
 ///
 /// - **Witness attestation.** A witness key identifies one over-the-air
-///   transmission (see docs/protocol/field-receipts.md for the key
+///   transmission (see docs/shelby/field-receipts.md for the key
 ///   derivation). When a second, distinct account attests the same key
 ///   inside the attestation window, both accounts earn witness points —
 ///   independent corroboration is the protocol's anti-spoof primitive.

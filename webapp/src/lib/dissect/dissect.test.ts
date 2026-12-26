@@ -320,7 +320,7 @@ test("a bare Shelby pointer with no outer protocol decodes as Custom", () => {
 
 /* ────────────────────────────────────────────────────────────────────────────
  * Reticulum announce, semantic tier. The port must agree with
- * readReticulumAnnounce in src/core/reticulum_decoder.cpp field for field,
+ * readReticulumAnnounce in firmware/src/core/reticulum_decoder.cpp field for field,
  * and must never claim more than length-and-flag arithmetic proves.
  * ──────────────────────────────────────────────────────────────────────── */
 
@@ -1121,7 +1121,7 @@ test("Meshtastic routing payload unpacks routing error reason codes and request 
 });
 
 // Bytes from the protobuf package Meshtastic publishes, printed by
-// test/meshtastic_payload/generate_official_vectors.py. The vectors above are
+// firmware/test/meshtastic_payload/generate_official_vectors.py. The vectors above are
 // ours, so they cannot catch a misreading of mesh.proto that we share.
 test("Meshtastic messages from the official encoder are read", () => {
 	const payloadOf = (hex: string, packetId: number) => {

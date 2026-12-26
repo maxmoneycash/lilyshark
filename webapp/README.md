@@ -36,7 +36,7 @@ browser (Vite + React)
   nodes; advertisement dates and directory update dates stay separate. Saved
   positions remain available after a failed refresh or page reload. My mesh
   shows radio contacts separately. Survey coverage remains an optional feed.
-  [Map architecture and verification](../docs/coverage-map.md) covers the
+  [Map architecture and verification](../docs/reference/coverage-map.md) covers the
   matching native implementation, authorized data feeds and remaining field checks.
 - **`api/[...path].ts`** — Vercel catch-all that proxies API calls to the
   backend with CORS headers. No secrets here; the network data is public.
@@ -83,8 +83,8 @@ For a future firmware-image update, regenerate the web and iOS Deck images below
 This replaces the restored production PNGs with current simulator output:
 
 ```sh
-python3 scripts/generate_intro_frames.py
-python3 scripts/generate_intro_frames.py --check
+python3 scripts/generate/generate_intro_frames.py
+python3 scripts/generate/generate_intro_frames.py --check
 ```
 
 Run these commands from the repository root. The exporter builds the simulator,
@@ -112,7 +112,7 @@ The versioned model is
 [`public/models/tdeck-plus/tdeck-plus-v5.glb`](public/models/tdeck-plus/tdeck-plus-v5.glb)
 (4.1 MB). See the [asset README](public/models/tdeck-plus/README.md) for provenance,
 LCD material/UV conventions, validation, and reproduction commands for
-[`scripts/model/optimize-tdeck.mjs`](../scripts/model/optimize-tdeck.mjs).
+[`scripts/generate/model/optimize-tdeck.mjs`](../scripts/generate/model/optimize-tdeck.mjs).
 Use a new versioned filename when changing the model so caches cannot keep an
 older asset.
 

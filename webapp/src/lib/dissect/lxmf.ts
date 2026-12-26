@@ -1,4 +1,4 @@
-/** Structural LXMF reader. The reference-generated vectors in test/lxmf pin
+/** Structural LXMF reader. The reference-generated vectors in firmware/test/lxmf pin
  * [timestamp, title, content, fields, optional stamp] and both framing forms.
  * Opportunistic packets omit the destination hash carried by Reticulum.
  * Signature and stamp presence is reported without claiming verification. */

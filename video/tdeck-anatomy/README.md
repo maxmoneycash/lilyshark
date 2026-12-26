@@ -233,7 +233,7 @@ The first batch is two silent 12-second inserts, each in 16:9 and 9:16 at 30 fps
 | Assembly grouping | `~/gadgets-sh/scripts/models/teardown-tdeck-master.py` | Eight existing groups |
 | Board registrations | `~/gadgets-sh/public/tdeck-board-data.js` | 11 major packages and 39 small relief packages |
 | Circuit study | `~/gadgets-sh/docs/tdeck-circuit-exploration.md` | Verified U1, U5 and U0 registrations; source limits |
-| Existing video preferences | `docs/content/editing-preferences.md` | Silent inserts, readable holds, Lilyshark branding |
+| Existing video preferences | `video/series/editing-preferences.md` | Silent inserts, readable holds, Lilyshark branding |
 
 Original work is left in place. These scripts make a new, packed Blender scene.
 

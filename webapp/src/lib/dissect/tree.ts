@@ -18,7 +18,7 @@ import type { Dissection, DissectNode } from "./types";
 
 /**
  * Protocol hint for a frame's capture profile ID. The table itself lives in
- * lib/profileProtocol.ts, which names src/core/builtin_profiles.cpp as its
+ * lib/profileProtocol.ts, which names firmware/src/core/builtin_profiles.cpp as its
  * authority; this is only the dissector's name for the same answer. It used
  * to be a second copy of that table, and the copy said profile 4 was
  * Reticulum long after the firmware had made it MESHTASTIC BAY MF — a wrong
@@ -33,7 +33,7 @@ export function profileProtocolHint(profileId: number | null): ProtocolHint {
 /**
  * Protocol hint for a live frame off the device link, which reports both a
  * capture profile and the protocol name its own decoder settled on
- * (protocolName in include/lilyshark/core/protocol.h).
+ * (protocolName in firmware/include/lilyshark/core/protocol.h).
  *
  * The profile is the firmware's own answer and wins whenever it named one.
  * Profile 0 is the firmware's unknown profile, and is also what an older

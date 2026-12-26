@@ -39,7 +39,7 @@ trust.
 | [MeshMapper wardriving app](https://wiki.meshmapper.net/app_getting_started/) | MeshCore BLE, GPS sessions, mobile and Chromium clients | Do not build a generic second MeshCore wardriving app as the initial pitch. |
 | [MeshMapper modes](https://wiki.meshmapper.net/app_wardriving_modes/) | Manual, hybrid, active, passive RX plus discovery requests, trace, and smart ping deferral | “Passive mode,” low-airtime surveys, and targeted traces are already served. Note that its Passive mode still sends discovery requests. |
 | [MeshMapper leaderboards](https://wiki.meshmapper.net/leaderboards/) | First-explorer and airtime-saver credit | Points for new cells or restraint are not unique acquisition mechanics. |
-| [MeshMapper FAQ](https://wiki.meshmapper.net/faq/) | Regional operation and a prohibition on unauthorized scraping or undocumented API access | Use only an authorized documented regional coverage grant; the current Lilyshark [coverage adapter](../coverage-map.md) has no such live credential here. |
+| [MeshMapper FAQ](https://wiki.meshmapper.net/faq/) | Regional operation and a prohibition on unauthorized scraping or undocumented API access | Use only an authorized documented regional coverage grant; the current Lilyshark [coverage adapter](../reference/coverage-map.md) has no such live credential here. |
 | [Meshtastic link planner](https://github.com/meshtastic/meshtastic_linkplanner) | Terrain-based coverage prediction | Distinguish a predicted path from measured reception. |
 | [MeshCore Rx Log converter](https://github.com/aaronb/wireshark-meshcore) | Export and Wireshark inspection of MeshCore observations | Packet trees and export are a baseline; make the full decision workflow better. |
 
@@ -79,7 +79,7 @@ graphic.
 
 ## Find users and test the purchase
 
-Use the [sample capture quickstart](../quickstart.md) to make the interface
+Use the [sample capture quickstart](../guide/quickstart.md) to make the interface
 evaluable with no hardware. Pair it with one annotated example report that
 shows the reasoning and its limits. Once a deck passes the storage and scan
 checks, invite five repeater maintainers, four firmware developers or vendors,
@@ -138,7 +138,7 @@ external source, and keep it apart from the connected receiver's observations.
 Do not synthesize routes, individual ping history, or contributor uploads from
 aggregate cells.
 
-The checked-in [Most-Wanted list](../most-wanted.md) is generated from
+The checked-in [Most-Wanted list](../shelby/most-wanted.md) is generated from
 synthetic fixtures in a future example week. It is now marked as sample in
 both Markdown and JSON. It must not steer a real event or hardware giveaway.
 A live list needs authenticated inputs, provenance, update time, regional
@@ -146,7 +146,7 @@ permission, and a review of whether the cell data exposes a person's route.
 
 ## Points, Shelby, and a commercial offer
 
-The [Season 0 rules](../protocol/season-0.md) define non-transferable points
+The [Season 0 rules](../shelby/season-0.md) define non-transferable points
 with no monetary value. The witness graph method demonstrates blind spots in
 synthetic populations and does not prove independent radio reception. A
 capture commitment attests to bytes, not location, receiver control, or

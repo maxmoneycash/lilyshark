@@ -9,7 +9,7 @@
  * merely round the same way.
  *
  * This is a straight port of `geohash_decode`, `geohash_encode` and
- * `geohash_neighbors` in scripts/field_receipts_score.py — the same
+ * `geohash_neighbors` in scripts/receipts/field_receipts_score.py — the same
  * bisection in the same order, including the edge cases — so a cell named
  * in either place means the same box. geohash.test.ts pins the port against
  * values read out of that script.
@@ -32,7 +32,7 @@ export interface GeohashBox {
 
 /**
  * The cross-implementation vector. 57.64911 N, 10.40744 E (Skagen, Denmark)
- * encodes to `u4pru` at length 5 in scripts/field_receipts_score.py; the
+ * encodes to `u4pru` at length 5 in scripts/receipts/field_receipts_score.py; the
  * box is what that script's `geohash_decode("u4pru")` returns.
  */
 export const GEOHASH5_VECTOR = {

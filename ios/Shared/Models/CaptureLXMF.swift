@@ -2,7 +2,7 @@ import Foundation
 
 /// Clear opportunistic LXMF: source hash + signature + MessagePack array.
 /// The destination is carried by the enclosing Reticulum header. The vectors
-/// in test/lxmf/fixtures.h pin this layout against the reference stack.
+/// in firmware/test/lxmf/fixtures.h pin this layout against the reference stack.
 enum CaptureLXMF {
     static func fields(in bytes: [UInt8], offset: Int) -> [CaptureDissection.Field]? {
         guard offset >= 0, offset <= bytes.count, bytes.count - offset > 80 else { return nil }
