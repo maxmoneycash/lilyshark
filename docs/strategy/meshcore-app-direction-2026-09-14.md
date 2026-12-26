@@ -66,7 +66,7 @@ utilities. Finish the connections between them and verify their real results.
 Keep the existing contact-book/group tools under **Messages → More → Manage
 contacts**. Do not destroy group membership or conversation history to simplify
 the inbox. The implementation and its simulator evidence are tracked in
-[the QA report](../meshcore-ux-qa-2026-09-14.md).
+the September 14 QA pass.
 
 ### 2. Make delivery understandable — UI implemented September 15
 
@@ -74,7 +74,7 @@ Message status and an explicit message-action menu now open Details. The sheet
 explains radio acceptance, recipient or room-server acknowledgement, reported
 failure, retry, and saved reception values. It updates during an active retry.
 Copy, quote, forward, and applicable reactions have a visible menu entry point.
-See the [implementation and simulator evidence](../message-delivery-qa-2026-09-15.md).
+The implementation was checked in the simulator.
 
 Source inspection changed two assumptions in the original plan: the attempt
 counter resets between phases, so it is not a total transmission count; the
@@ -96,7 +96,7 @@ protocol validation distinct from the completed presentation work.
 
 The node → map → conversation → return loop is implemented, with missing-position
 actions, explicit internet layers, and honest unknown fix time/accuracy. See
-[the implementation and QA](../node-map-qa-2026-09-15.md). The next step is real
+the September 15 implementation. The next step is real
 per-radio retention after disconnect: active stores currently clear, unlike the
 offline UI fixture. Position-specific metadata and offline basemap preparation
 remain separate work.

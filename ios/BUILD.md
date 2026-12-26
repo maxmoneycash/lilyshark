@@ -347,8 +347,7 @@ resulting `PommeCore.app` is a real bundle (`Assets.car`, localized `.lproj` dir
 resources), not an empty directory. No network access and no Apple account were needed.
 
 These clean-clone results are historical checkpoints. The current CI checks are
-listed above, and current package counts are recorded in
-`docs/verification/continuation-2026-09-06.md`.
+listed above.
 
 ## Signing: what needs a human
 

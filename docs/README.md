@@ -75,8 +75,6 @@ The quantitative case, kept separate from the claims it supports.
 | [protocol/field-receipts.md](protocol/field-receipts.md) | How a field receipt is produced and what it proves. |
 | [protocol/witness-graph-method.md](protocol/witness-graph-method.md) | The witness graph, and its method. |
 | [protocol/season-0.md](protocol/season-0.md) | Season 0, with its rules in `protocol/season-0-rules.json`. |
-| [verification/continuation-2026-09-06.md](verification/continuation-2026-09-06.md) | Recovered work, verification results, and remaining work from the September 6 continuation. |
-| [continuation-status.md](continuation-status.md) | Recovered chats, September 13 analyzer changes, validation, and remaining work. |
 
 ## Plans and direction
 
@@ -90,17 +88,6 @@ matters.
 | [design-guidance.md](design-guidance.md) | Verified design skills and the shared iOS/web map direction. |
 | [strategy/2026-q3-direction.md](strategy/2026-q3-direction.md) | Where this is going. |
 | [strategy/meshcore-app-direction-2026-09-14.md](strategy/meshcore-app-direction-2026-09-14.md) | MeshCore app priorities, competitor baseline, and release criteria. |
-| [connect-onboarding-2026-09-29.md](connect-onboarding-2026-09-29.md) | First launch, the guided connect flow (radar, live steps, arrival), the trail demo, and when permissions are asked. |
-| [glass-chat-ui-2026-09-28.md](glass-chat-ui-2026-09-28.md) | The chat ported to Liquid Glass after Appllama's Astra design: bubbles, runs, composer, node orbs, phone inbox. |
-| [meshcore-ux-qa-2026-09-14.md](meshcore-ux-qa-2026-09-14.md) | Inbox, node roles, compose, and room/repeater UI changes with simulator evidence. |
-| [overnight-web-qa-2026-09-18.md](overnight-web-qa-2026-09-18.md) | Intro sizing on phones, map footer, Mesh and Config labels, iOS CI fix, and the tunnel-plus-render-service verification loop. |
-| [overnight-web-qa-2026-09-16.md](overnight-web-qa-2026-09-16.md) | Simple intro, real web map, explicit demo, draft/history fixes, and 654-test browser/build validation. |
-| [mobile-intro-qa-2026-09-15.md](mobile-intro-qa-2026-09-15.md) | Larger mobile T-Deck, scrolling over the model, rotation, and responsive browser checks. |
-| [real-mesh-map-qa-2026-09-15.md](real-mesh-map-qa-2026-09-15.md) | Real MeshCore directory, source/freshness evidence, cached nodes, and encrypted offline radio browsing. |
-| [node-map-qa-2026-09-15.md](node-map-qa-2026-09-15.md) | Node/map/conversation navigation, explicit layers, position evidence, and consistent text sizing. |
-| [message-delivery-qa-2026-09-15.md](message-delivery-qa-2026-09-15.md) | Message evidence, retry details, visible actions, quote sizing, and accessibility verification. |
-| [connected-ui-qa-2026-09-14.md](connected-ui-qa-2026-09-14.md) | What the iPhone app lets people do after connecting: Mesh start tab, actions, and navigation. |
-| [native-analyzer-qa-2026-09-14.md](native-analyzer-qa-2026-09-14.md) | Native iPhone walkthrough: Spectrum Clear button, named traffic filter menus, Radio rows at large text. |
 | [strategy/hardware-offering.md](strategy/hardware-offering.md) | What a hardware offering would be. |
 | [strategy/gadgets-sh-and-custom-hardware.md](strategy/gadgets-sh-and-custom-hardware.md) | Gadget gallery plans and the direction for an original hardware product. |
 | [strategy/lilyshark-original-device-brief.md](strategy/lilyshark-original-device-brief.md) | Working proposal for a first original Lilyshark device: buyer, defining session, and what the T-Deck stays for. |

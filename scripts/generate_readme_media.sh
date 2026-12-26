@@ -44,20 +44,6 @@ render_png() {
   magick "${source}" -strip -define png:exclude-chunk=date,time "${destination}"
 }
 
-render_png "${static_dir}/shell-01.ppm" "${preview_dir}/splash-simulator.png"
-render_png "${static_dir}/shell-03.ppm" "${preview_dir}/onboarding-simulator.png"
-render_png "${static_dir}/shell-08.ppm" "${preview_dir}/home-simulator.png"
-render_png "${static_dir}/shell-10.ppm" "${preview_dir}/settings-simulator.png"
-render_png "${static_dir}/analyzer-01.ppm" "${preview_dir}/traffic-simulator.png"
-render_png "${static_dir}/analyzer-02.ppm" "${preview_dir}/traffic-filter-simulator.png"
-render_png "${static_dir}/analyzer-03.ppm" "${preview_dir}/protocols-simulator.png"
-render_png "${static_dir}/analyzer-04.ppm" "${preview_dir}/protocol-detail-simulator.png"
-# Use the deterministic mid-sweep frame so the still shows measured progress,
-# not the intentionally empty pre-scan state protected by the render golden.
-render_png "${live_dir}/live-040.ppm" "${preview_dir}/spectrum-simulator.png"
-render_png "${static_dir}/analyzer-08.ppm" "${preview_dir}/packet-detail-simulator.png"
-render_png "${static_dir}/analyzer-12.ppm" "${preview_dir}/timeline-simulator.png"
-
 # Keep the complete README gallery on the same exact-pixel contract as
 # --render-test. These names are referenced individually throughout README.md.
 analyzer_preview_names=(

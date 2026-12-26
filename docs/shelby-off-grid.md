@@ -103,6 +103,73 @@ python3 scripts/shelby_pointer.py verify blob.shlb downloaded-bytes.bin
 - **Chunk consistency is structural.** `chunked` ⇔ `chunk count > 1` is
   enforced by every implementation, so partial content cannot pass as whole.
 
+## Running on shelbynet
+
+The loop is live, not planned. A field capture is stored on shelbynet right now —
+object `captures/field-capture-0846.lscap`, owner
+`0x34946d19fb18115046c807b8f48845a515efe107892bb9cc49c6f197a6998728`, commitment
+`0x6ab9566563ba70a73965f89a46edf3d49978c5091b8da8786e8cb58a449a32c9` — uploaded with
+`webapp/scripts/shelby-put.ts` through the official Shelby SDK (commitment
+generation, on-chain registration, chunkset upload, commit ack). The bundled
+sample's frame 9 carries that blob's real coordinates, and the analyzer's
+**RESOLVE** button walks the whole path in the browser with no Lilyshark server in
+between: commitment → object name on the shelbynet indexer → bytes from the Shelby
+RPC → the capture opens — or click <https://lilyshark.com/#resolve> to watch it
+run: the link opens the analyzer, loads the sample, and resolves the pointer by
+itself. Fetch it yourself:
+
+```
+curl https://shelby.shelbynet.shelby.xyz/shelby/v1/blobs/0x34946d19fb18115046c807b8f48845a515efe107892bb9cc49c6f197a6998728/captures/field-capture-0846.lscap
+```
+
+### On-chain anchor: the capture registry
+
+The blob and the pointer answer *where the bytes are*; a Move contract on the same
+network answers *who vouched for them and when*. `contracts/capture-registry/`
+publishes `lilyshark::capture_registry`, deployed at
+
+```
+0x34946d19fb18115046c807b8f48845a515efe107892bb9cc49c6f197a6998728::capture_registry
+```
+
+Registering a capture records the publisher, the 32-byte blob commitment, the
+claimed size, and the lease expiry, and emits a `CaptureRegistered` event. The
+field capture above is anchored as entry 0 — same commitment on the radio, in the
+blob store, and on the chain — so the chain of custody reads RF capture → Shelby
+blob → on-chain anchor, each step checkable against the last. Query it against the
+live network:
+
+```
+aptos move view \
+  --url https://api.shelbynet.aptoslabs.com/v1 \
+  --function-id 0x34946d19fb18115046c807b8f48845a515efe107892bb9cc49c6f197a6998728::capture_registry::capture_at \
+  --args address:0x34946d19fb18115046c807b8f48845a515efe107892bb9cc49c6f197a6998728 u64:0
+```
+
+Deployment tx `0x09dab1e8f99df0feed757503c8e89179d80db2bd861ce8d81348c137b81ec904`,
+anchor tx `0x5c56d7bfce7c45a7d16c242a45e9d7f9711511fd4b3fd8f1f152dfaac1a73aee`.
+
+> **Status:** the pointer codec, the cross-protocol decoder, the capture format,
+> upload via the Shelby SDK, in-browser resolution, and the on-chain registry are
+> built, tested (ASan/UBSan on the C++ side), and running against shelbynet. The
+> remaining piece is on-device: firmware invoking the upload directly from the
+> T-Deck's companion gateway.
+
+The code behind it:
+
+```
+include/lilyshark/shelby/shelby_pointer.h    82-byte wire format, magic "SHLB"
+src/shelby/shelby_pointer.cpp                encode / decode / locate
+src/shelby/shelby_pointer_decoder.cpp        finds pointers inside captured frames
+webapp/src/lib/lscap.ts                      the same format, read in TypeScript
+```
+
+![ShelbyPointer 82-byte wire format: magic SHLB, version, flags, 32-byte blob commitment, 32-byte owner account address, blob size, expiry, chunk index, and chunk count, all little-endian](../design/diagrams/shelby-pointer-format.svg)
+
+![Open stack from LILYGO T-Deck hardware through open radio protocols, Lilyshark firmware, the Shelby pointer convention, and Shelby storage on Aptos to the Lilyshark webapp](../design/diagrams/stack.svg)
+
+An interactive 3D walkthrough of this flow — the T-Deck, the mesh, the pointer in flight, and the Shelby resolution — ships with the webapp and is served at `/demo` on its deployment, from [webapp/public/demo](../webapp/public/demo). It includes a scripted record mode; [DEMO.md](DEMO.md) is the matching video production guide.
+
 ## Status
 
 Built and tested: the pointer codec (C++/TypeScript/Python, cross-checked

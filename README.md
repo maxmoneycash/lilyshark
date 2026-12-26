@@ -53,14 +53,47 @@ The diagnostic views change as the radio environment changes. Frames enter the T
 > two units -- position and NodeInfo beacons at -65 dBm with zero CRC errors --
 > and direct messages pass between them in both directions.
 >
-> Still untested on hardware: microSD capture writes, touch calibration
+> Still untested on hardware: WATCH, microSD capture writes, touch calibration
 > against a known reference, spectrum-scan recovery, and any live MeshCore or
 > Reticulum/RNode traffic, for which no second implementation has been on the
 > air here. Treat those paths as unverified until they get the same treatment.
 
+## WATCH: is that node who it says it is?
+
+A Meshtastic node number is a claim. The channel key proves that a sender
+belongs to the channel, not which member it is, so anyone who can read a
+channel can speak in it as anyone else. On the default channel that is
+everybody.
+
+Press `W` and the deck lists the evidence that somebody is doing it: forged
+signatures; swapped, withdrawn or shared keys; a forged ham-mode claim that
+switches a node's private messages off
+([CVE-2025-55292](https://nvd.nist.gov/vuln/detail/CVE-2025-55292)); messages
+rewritten under the same packet id; a radio transmitting under your own node
+number; two radios taking turns on one number; and floods of invented nodes. It
+only listens.
+
+The hard part is that LoRa lets damaged frames through, and the damage lands
+where Meshtastic puts the signature. WATCH tells a signature the radio damaged
+from one that was forged, so sixty simulated days of honest traffic raise no
+alerts. [How it works, and what it cannot catch →](docs/identity-watch.md)
+It is not in a published release yet; build the firmware from source to try it.
+
+<table>
+  <tr>
+    <td width="50%"><img src="design/previews/firmware/watch.png" alt="WATCH listing a node using your number, a swapped key and a rewritten message"></td>
+    <td width="50%"><img src="design/previews/firmware/watch-detail.png" alt="One WATCH finding opened: what was heard and what to do"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Findings, alerts first</sub></td>
+    <td align="center"><sub>One finding, and what to do about it</sub></td>
+  </tr>
+</table>
+
 ## Contents
 
-- **Overview** — [Two halves: the device and the analyzer](#two-halves-the-device-and-the-analyzer) · [What Lilyshark shows](#what-lilyshark-shows)
+- **Security** — [WATCH](#watch-is-that-node-who-it-says-it-is)
+- **Overview** — [Three surfaces](#three-surfaces-the-device-the-analyzer-and-the-app) · [What Lilyshark shows](#what-lilyshark-shows)
 - **The interface** — [Every screen, rendered by the firmware](#every-screen-rendered-by-the-firmware) · [Interface](#interface) · [Device controls](#device-controls)
 - **Radio and protocols** — [Protocol coverage](#protocol-coverage) · [Radio capture and spectrum scanning](#radio-capture-and-spectrum-scanning)
 - **Captures and storage** — [Capture files and screenshots](#capture-files-and-screenshots) · [Shelby off-grid storage](#shelby-storage-for-captures-and-a-pointer-that-fits-one-lora-frame)
@@ -146,14 +179,18 @@ Try it without a radio: open [lilyshark.com](https://lilyshark.com), press **SAM
 - Local GPS state and position when a compatible receiver is attached
 - Operational events for radio state, active profile, capture files, PCAP limits, and screenshots
 - Native `.lscap`, LoRaTap PCAP, and 24-bit BMP output on microSD
+- Signs that a Meshtastic node is using somebody else's identity, each with what to do about it
 
 ## Every screen, rendered by the firmware
 
-These are not mockups: all 38 frames below are the simulator's own
+These are not mockups: all 41 frames below are the simulator's own
 pixel-locked `--render-test` output at the device's exact 320x240
 layout, the same images the test suite hashes on every build. The
 intro at [lilyshark.com](https://lilyshark.com) cycles through every
 one of them on the device.
+
+<details>
+<summary><strong>Show all 41 screens</strong></summary>
 
 ### Analyzer views
 
@@ -197,10 +234,14 @@ one of them on the device.
   <tr>
     <td width="25%"><img src="design/previews/firmware/events.png" alt="Events — device history"></td>
     <td width="25%"><img src="design/previews/firmware/messages.png" alt="Messages — every decoded text message, newest first"></td>
+    <td width="25%"><img src="design/previews/firmware/watch.png" alt="Watch — signs that a node is not who it claims to be"></td>
+    <td width="25%"><img src="design/previews/firmware/watch-detail.png" alt="Watch detail — one finding and what to do"></td>
   </tr>
   <tr>
     <td align="center"><sub>Events — device history</sub></td>
     <td align="center"><sub>Messages — every text message heard</sub></td>
+    <td align="center"><sub>Watch — impersonation findings</sub></td>
+    <td align="center"><sub>Watch detail</sub></td>
   </tr>
 </table>
 
@@ -292,6 +333,8 @@ one of them on the device.
   </tr>
 </table>
 
+</details>
+
 ## Interface
 
 The 320x240 interface gives the display to telemetry. It uses condensed labels, monospaced values, one-pixel rules, compact plots, and high-contrast selection. Lime marks live or healthy data, cyan marks navigation and information, amber marks warnings, and coral marks faults.
@@ -306,73 +349,8 @@ These images come from the working LVGL simulator and use the exact 320x240 devi
 
 The animation is generated from 118 verified 320x240 simulator frames with [`scripts/generate_readme_media.sh`](scripts/generate_readme_media.sh). The complete [87-step recording tour](docs/RECORDING_UI.md) also visits every setup, menu, tool, detail, confirmation, and analyzer route through the real input handlers.
 
-<table>
-  <tr>
-    <td width="50%"><img src="design/previews/splash-simulator.png" alt="Pink Lilyshark wordmark on the firmware splash screen"></td>
-    <td width="50%"><img src="design/previews/onboarding-simulator.png" alt="Lilyshark onboarding screen explaining packet, radio, network, and capture diagnostics"></td>
-  </tr>
-  <tr>
-    <td align="center"><sub>First visible frame</sub></td>
-    <td align="center"><sub>What the firmware can diagnose</sub></td>
-  </tr>
-  <tr>
-    <td><img src="design/previews/home-simulator.png" alt="Lilyshark Home screen with analyzer and Settings routes"></td>
-    <td><img src="design/previews/settings-simulator.png" alt="Lilyshark Settings menu"></td>
-  </tr>
-  <tr>
-    <td align="center"><sub>Home</sub></td>
-    <td align="center"><sub>Settings</sub></td>
-  </tr>
-</table>
-
-<table>
-  <tr>
-    <td width="50%"><img src="design/previews/traffic-filter-simulator.png" alt="Traffic Filter with protocol, decode-state, and CRC predicates"></td>
-    <td width="50%"><img src="design/previews/protocols-simulator.png" alt="Rolling protocol health for Meshtastic, MeshCore, Reticulum, custom, unknown, and malformed frames"></td>
-  </tr>
-  <tr>
-    <td align="center"><sub>Traffic Filter</sub></td>
-    <td align="center"><sub>Protocols</sub></td>
-  </tr>
-  <tr>
-    <td><img src="design/previews/packet-detail-simulator.png" alt="Five-tab packet inspector showing decoded packet facts"></td>
-    <td><img src="design/previews/timeline-simulator.png" alt="Synchronized RF Timeline for packet rate, signal, CRC failures, and events"></td>
-  </tr>
-  <tr>
-    <td align="center"><sub>Packet inspector</sub></td>
-    <td align="center"><sub>RF Timeline</sub></td>
-  </tr>
-</table>
-
-<table>
-  <tr>
-    <td width="50%"><img src="design/previews/traffic-simulator.png" alt="Lilyshark traffic screen running in the LVGL simulator"></td>
-    <td width="50%"><img src="design/previews/spectrum-simulator.png" alt="Lilyshark spectrum screen running in the LVGL simulator"></td>
-  </tr>
-  <tr>
-    <td align="center"><sub>Live traffic</sub></td>
-    <td align="center"><sub>Spectrum</sub></td>
-  </tr>
-</table>
-
-The early hardware mockups below established the compact visual language. They are historical composition studies, not a promise that every sketched field is available from received frames; the exact simulator frames above are the current implementation contract.
-
-<p align="center">
-  <img src="design/references/07-spectrum-waterfall.png" width="760" alt="Early Lilyshark spectrum composition study shown on a LILYGO T-Deck">
-</p>
-
-<table>
-  <tr>
-    <td width="50%"><img src="design/references/09-live-traffic.png" alt="Early Lilyshark live packet traffic composition study"></td>
-    <td width="50%"><img src="design/references/01-node-detail.png" alt="Early Lilyshark node detail composition study"></td>
-  </tr>
-  <tr>
-    <td align="center"><sub>Dense frame feed with a clear focused row</sub></td>
-    <td align="center"><sub>Signal-history density study; current firmware shows only attributable SNR/RSSI activity</sub></td>
-  </tr>
-</table>
-
-All ten historical references and their relationship to the implemented routes live in [design/references](design/references/README.md).
+The early composition studies that set this visual language, and how each maps
+to a real screen, are in [design/references](design/references/README.md).
 
 ### Product shell
 
@@ -406,6 +384,7 @@ Returning users can start at Home or resume the last live view. Settings exposes
 | `6` | **Airtime** | Summarizes observed airtime, frame rate, CRC failures, and recent activity. |
 | `T` | **Timeline** | Places packet rate, SNR trend, CRC failures, and diagnostic event markers on one synchronized 60-second axis. |
 | `7` | **Events** | Reports radio, profile, capture, PCAP, screenshot, settings, and hardware state in a scrollable history. |
+| `W` | **Watch** | Lists signs that a Meshtastic node is using another's identity, alerts first. Enter opens one, `X` clears it, and `A` twice accepts a node's new key. See [identity watch](docs/identity-watch.md). |
 
 `8` opens Settings. `M` or `0` opens Home. Left and Right move through the primary diagnostic views; reaching either end returns to Home instead of wrapping invisibly.
 
@@ -424,6 +403,7 @@ The simulator drives these views with deterministic synthetic RF telemetry. A fi
 | `8` | Open Settings |
 | `9` | Open Protocols |
 | `T` | Open Timeline |
+| `W` | Open Watch: signs that a Meshtastic node is not who it claims to be |
 | `X` from Traffic | Open Traffic Filter; use Up/Down to choose a predicate, Left/Right to change it, `R` to reset, and Enter to apply |
 | `P` | Open the five-preset radio-profile picker with the active preset focused |
 | Trackball on Map | Roll to pan. Press to step the zoom inward through neighbourhood, town, streets, houses, then back out wide. Return to your own position with the on-screen MAP chip, which appears once you have panned |
@@ -497,24 +477,6 @@ No decoder here attacks a cipher. A Meshtastic channel using the published defau
 
 These are explicit starting profiles, not automatic protocol detection. Choose settings that match the network and comply with the rules for your location before capturing traffic.
 
-## Architecture: off-grid data over Shelby
-
-A flooded LoRa mesh pays for every payload byte many times over. Measured against Meshtastic's discrete-event simulator, delivery costs R = 7.36 transmissions per delivered message at realistic density — against the 3 to 5 usually assumed — and reach falls from 68.6% to 25.8% as nodes are added, because every relay consumes shared channel time. Airtime is the scarce resource, and it shrinks as the network grows.
-
-Lilyshark therefore never asks the mesh to carry content. It carries an 82-byte `ShelbyPointer`: a fixed-layout reference to a blob stored on the Shelby storage protocol. The pointer rides inside a normal Meshtastic, MeshCore, or Reticulum payload — it is a payload convention, not a new link layer — so the same encoding works on all three protocols and unmodified nodes forward it untouched. Any node with an IP path, such as a phone or a base station, acts as a gateway: it resolves the pointer and moves the actual bytes over IP, where bandwidth is not shared with the mesh.
-
-![Off-grid data flow: the 82-byte Shelby pointer crosses the LoRa mesh, a gateway resolves it, and the full blob moves over IP between the gateway and Shelby storage](design/diagrams/architecture.svg)
-
-The 82 bytes hold a magic, version, flags, a 32-byte blob commitment, a 32-byte owner account address, blob size, expiry, and chunk index/count, which leaves headroom inside one LoRa frame (~200 practical payload bytes in Meshtastic) for the enclosing protocol's own header. The exact layout, encoder, decoder, and payload detector are in [include/lilyshark/shelby/shelby_pointer.h](include/lilyshark/shelby/shelby_pointer.h).
-
-![ShelbyPointer 82-byte wire format: magic SHLB, version, flags, 32-byte blob commitment, 32-byte owner account address, blob size, expiry, chunk index, and chunk count, all little-endian](design/diagrams/shelby-pointer-format.svg)
-
-Shelby, built on Aptos, provides the storage side: persistent, paid, verifiable blob reads and writes that a mesh with no IP path can still reference. The commitment identifies the content and the owner address identifies the paying account, so a gateway can fetch or post the blob without trusting the mesh. The Lilyshark webapp resolves pointers seen in captures and displays both the capture data and the state of the Shelby network.
-
-![Open stack from LILYGO T-Deck hardware through open radio protocols, Lilyshark firmware, the Shelby pointer convention, and Shelby storage on Aptos to the Lilyshark webapp](design/diagrams/stack.svg)
-
-An interactive 3D walkthrough of this flow — the T-Deck, the mesh, the pointer in flight, and the Shelby resolution — ships with the webapp and is served at `/demo` on its deployment, from [webapp/public/demo](webapp/public/demo). It includes a scripted record mode; [docs/DEMO.md](docs/DEMO.md) is the matching video production guide.
-
 ## Radio capture and spectrum scanning
 
 The T-Deck target configures the onboard SX1262 for one active profile at a time. Its receive path records valid frames and CRC mismatches, then immediately returns the radio to receive mode. The in-memory UI store holds the newest 64 records while microSD capture keeps writing beyond that window.
@@ -573,87 +535,28 @@ Saving a BMP uses the display and microSD on the shared SPI bus. Reception stays
 
 ## Shelby: storage for captures, and a pointer that fits one LoRa frame
 
-A capture is only worth something if you can prove it is the same bytes the radio
-heard, so captures belong in content-addressed storage rather than on a card that
-can be edited. Lilyshark uses [Shelby](https://shelby.xyz) for that, and the
-analyzer can fetch a capture by Shelby blob name and parse it in the browser.
+A capture is only worth something if you can prove it is the bytes the radio
+heard, so captures belong in content-addressed storage rather than on a card
+that can be edited. Lilyshark uses [Shelby](https://shelby.xyz), built on Aptos.
 
-Reaching Shelby from off-grid needed a design rather than a wire. **A LoRa node has
-no IP path, so it cannot call Shelby.** It does not need to: the mesh moves ~200
-usable bytes per frame, far too small for a payload and far larger than a blob
-reference. So the radio carries an 82-byte **Shelby pointer** and a node with
-connectivity moves the bytes.
+A LoRa node has no IP path, so it cannot reach Shelby, and a mesh frame carries
+about 200 usable bytes. So the radio carries an 82-byte **Shelby pointer**: a
+blob commitment, owner account, size, expiry and chunk position, inside an
+ordinary Meshtastic, MeshCore or Reticulum payload. Any node with an IP path
+moves the bytes. It is a payload convention rather than a new link layer, so
+stock nodes relay it untouched. Keeping the radio's share small is a measured
+decision: against Meshtastic's own simulator, a flooded mesh spends **R = 7.36**
+transmissions per delivered message, and reach falls from 68.6% to 25.8% as
+nodes are added.
 
-```
-include/lilyshark/shelby/shelby_pointer.h    82-byte wire format, magic "SHLB"
-src/shelby/shelby_pointer.cpp                encode / decode / locate
-src/shelby/shelby_pointer_decoder.cpp        finds pointers inside captured frames
-webapp/src/lib/lscap.ts                      the same format, read in TypeScript
-```
+![Off-grid data flow: the 82-byte Shelby pointer crosses the LoRa mesh, a gateway resolves it, and the full blob moves over IP between the gateway and Shelby storage](design/diagrams/architecture.svg)
 
-The pointer carries a blob commitment, owner account, size, expiry, and chunk
-position. It is deliberately **not a new link layer** — it is an application payload
-convention, which is why one encoding works inside Meshtastic, MeshCore, and
-Reticulum alike, and why a node running stock firmware relays it without knowing
-what it is. Decoding rejects inconsistent chunk state, so a receiver can never
-mistake one part of a split blob for a complete one. The C++ encoder and the
-TypeScript decoder are cross-checked byte for byte.
-
-Keeping the over-the-air object small is a measured decision, not a stylistic one:
-against Meshtastic's own discrete-event simulator a flooded mesh spends **R = 7.36**
-transmissions per delivered message at realistic density, and reach falls from 68.6%
-to 25.8% as nodes are added. Airtime is the scarce resource, so send a reference and
-let a connected node carry the payload.
-
-The loop is live, not planned. A field capture is stored on shelbynet right now —
-object `captures/field-capture-0846.lscap`, owner
-`0x34946d19fb18115046c807b8f48845a515efe107892bb9cc49c6f197a6998728`, commitment
-`0x6ab9566563ba70a73965f89a46edf3d49978c5091b8da8786e8cb58a449a32c9` — uploaded with
-`webapp/scripts/shelby-put.ts` through the official Shelby SDK (commitment
-generation, on-chain registration, chunkset upload, commit ack). The bundled
-sample's frame 9 carries that blob's real coordinates, and the analyzer's
-**RESOLVE** button walks the whole path in the browser with no Lilyshark server in
-between: commitment → object name on the shelbynet indexer → bytes from the Shelby
-RPC → the capture opens — or click <https://lilyshark.com/#resolve> to watch it
-run: the link opens the analyzer, loads the sample, and resolves the pointer by
-itself. Fetch it yourself:
-
-```
-curl https://shelby.shelbynet.shelby.xyz/shelby/v1/blobs/0x34946d19fb18115046c807b8f48845a515efe107892bb9cc49c6f197a6998728/captures/field-capture-0846.lscap
-```
-
-### On-chain anchor: the capture registry
-
-The blob and the pointer answer *where the bytes are*; a Move contract on the same
-network answers *who vouched for them and when*. `contracts/capture-registry/`
-publishes `lilyshark::capture_registry`, deployed at
-
-```
-0x34946d19fb18115046c807b8f48845a515efe107892bb9cc49c6f197a6998728::capture_registry
-```
-
-Registering a capture records the publisher, the 32-byte blob commitment, the
-claimed size, and the lease expiry, and emits a `CaptureRegistered` event. The
-field capture above is anchored as entry 0 — same commitment on the radio, in the
-blob store, and on the chain — so the chain of custody reads RF capture → Shelby
-blob → on-chain anchor, each step checkable against the last. Query it against the
-live network:
-
-```
-aptos move view \
-  --url https://api.shelbynet.aptoslabs.com/v1 \
-  --function-id 0x34946d19fb18115046c807b8f48845a515efe107892bb9cc49c6f197a6998728::capture_registry::capture_at \
-  --args address:0x34946d19fb18115046c807b8f48845a515efe107892bb9cc49c6f197a6998728 u64:0
-```
-
-Deployment tx `0x09dab1e8f99df0feed757503c8e89179d80db2bd861ce8d81348c137b81ec904`,
-anchor tx `0x5c56d7bfce7c45a7d16c242a45e9d7f9711511fd4b3fd8f1f152dfaac1a73aee`.
-
-> **Status:** the pointer codec, the cross-protocol decoder, the capture format,
-> upload via the Shelby SDK, in-browser resolution, and the on-chain registry are
-> built, tested (ASan/UBSan on the C++ side), and running against shelbynet. The
-> remaining piece is on-device: firmware invoking the upload directly from the
-> T-Deck's companion gateway.
+The loop runs today on shelbynet. A field capture is stored as a blob, frame 9 of
+the bundled sample carries its pointer, and the analyzer's **RESOLVE** button
+fetches it in the browser with no Lilyshark server in between; open
+<https://lilyshark.com/#resolve> to watch it. A Move contract anchors the same
+commitment on chain. The addresses, transactions and commands to check each
+step are in [the off-grid design](docs/shelby-off-grid.md#running-on-shelbynet).
 
 ## Download
 
@@ -752,33 +655,8 @@ framebuffers with the checked-in expectations:
 .pio/build/simulator/program --render-test
 ```
 
-Run the automatic presentation tour for a screen recording:
-
-```sh
-./scripts/run_ui_demo.sh
-```
-
-On macOS 14 or newer, `./scripts/run_ui_demo.sh --record` binds a
-desktop-independent ScreenCaptureKit recorder to the dedicated Lilyshark
-simulator window, holds on the pink splash until capture is active, then drives
-one complete pass through the real UI navigation while deterministic synthetic
-telemetry continues to move. The Retina window capture remains intact if
-another app covers it or the user changes Spaces. Use `--record-manual` only
-when automatic window capture is unavailable. See the [recording
-guide](docs/RECORDING_UI.md) for the full shot list and output options.
-
-Regenerate the exact README screenshots and the deterministic live GIF after an intentional UI change:
-
-```sh
-./scripts/generate_readme_media.sh
-```
-
-Run the simulator as one long-lived process that rebuilds every view once per second. With no argument, the runner stops after 24 hours and fails on an early exit or fatal diagnostic:
-
-```sh
-./scripts/soak_simulator.sh       # 24 hours
-./scripts/soak_simulator.sh 60    # one-minute check
-```
+Recording the interface, regenerating the README media and soaking the
+simulator are covered in the [recording guide](docs/RECORDING_UI.md).
 
 On Apple Silicon with Homebrew:
 
@@ -807,7 +685,7 @@ The scan state machine gives the SX1262 exclusive ownership during a sweep. It h
 ## Repository layout
 
 ```text
-include/lilyshark/core/       Protocol-neutral records, profiles, store, and spectrum model
+include/lilyshark/core/       Protocol-neutral records, profiles, store, spectrum model, and WATCH
 include/lilyshark/protocols/  Meshtastic, MeshCore, and Reticulum decoder interfaces
 include/lilyshark/device/     T-Deck radio, status, touch, screenshot, and SD services
 include/lilyshark/export/     LSCAP and LoRaTap writer interfaces
@@ -852,7 +730,7 @@ The T-Deck is the first hardware target. The capture record, decoder registry, a
 
 | Area | Evidence in this repository | Physical T-Deck status |
 | --- | --- | --- |
-| Product shell and analyzer UI | Exact 320x240 framebuffer comparisons cover 14 analyzer routes, six onboarding stages, Home, menus, confirmations, all five packet tabs, extra HEX pages, and Event Detail. Interaction tests cover keyboard, trackball-equivalent navigation, mouse/touch hit targets, back-stack behavior, first-run persistence, filtering, and failure rollback. | Running on two T-Deck Plus units |
+| Product shell and analyzer UI | Exact 320x240 framebuffer comparisons cover 15 analyzer routes, six onboarding stages, Home, menus, confirmations, all five packet tabs, extra HEX pages, and Event Detail. Interaction tests cover keyboard, trackball-equivalent navigation, mouse/touch hit targets, back-stack behavior, first-run persistence, filtering, and failure rollback. | Running on two T-Deck Plus units |
 | Embedded wordmark | A generated 264x128 A8 mask keeps the SVG's antialiased edge detail, lives in flash, and is recolored Lily Pink at draw time. A source/payload hash test and device-shell framebuffer check protect the asset. | Confirmed on the 320x240 panel |
 | T-Deck hardware target | Pinned PlatformIO builds app, factory, and ELF artifacts. A host test checks every command, data byte, and delay in the panel initialization sequence against LilyGO T-Deck commit `274ddaa`. TFT_eSPI 2.5.43 is pinned with the upstream one-line SPI2 register fix at [`880ec0e`](https://github.com/maxmoneycash/TFT_eSPI/commit/880ec0e4657c0de56d28cc250bdbbe863386021e), and a compile-time guard rejects an invalid ESP32-S3 register base. The device shell also runs against host peripheral fakes. | Boots and drives the panel on two units |
 | SX1262 frame capture | The real radio service runs against host fakes covering configure, IRQ/read/rearm order, CRC mismatch, retry, scan, restore, and recovery | Receives live traffic (rx counter climbing, 0 CRC errors); long-run recovery pending |
@@ -866,6 +744,7 @@ The T-Deck is the first hardware target. The capture record, decoder registry, a
 | Touch, keyboard, and trackball | Input services compile; host tests cover the touch transform and polling deadlines across the 32-bit `millis()` rollover | On-device input, calibration, and interaction tests pending |
 | Battery and optional GPS | Battery model tests; TinyGPS++ hardware service compiles | GPS fix observed (up to 12 satellites); ADC calibration against a reference pending |
 | Spectrum scan | Request/result tests plus radio restore state machine | Experimental; complete hardware validation pending |
+| WATCH (identity) | Meshtastic's own signature vectors, every attack staged through the real radio path in the device-shell test, 60 simulated days of honest traffic without an alert, and the same tests built with the pinned ESP32-S3 toolchain and run in Espressif's emulator | Not yet run on hardware |
 
 The standalone C++ tests compile with warnings as errors and run under AddressSanitizer and UndefinedBehaviorSanitizer. The simulator renders every analyzer and product-shell route into a full 320x240 RGB565 buffer and checks exact pixels, content thresholds, and uniqueness. A separate region-based motion test proves that eleven live diagnostic views change through the production update path; packet selection remains a deliberate snapshot. The telemetry model has sanitizer-backed tests for deterministic replay, bounded state, rolling windows, scan-time capture pause, and changing measurements. The serial checker is fixture-tested and reads without writing to the port. Alpha.7 also executes the real device setup and loop under the sanitizers through host peripheral fakes, including first-frame/backlight ordering, six-stage onboarding persistence, missing-hardware recovery, menu navigation, settings rollback, a radio frame flowing into both capture formats and the UI, five packet tabs, HEX paging, Traffic Filter, Protocol Detail, and event-history detail. These checks do not replace the pending physical display and input smoke tests. The checked-in GitHub Actions workflow runs the same suite, builds both targets, and uploads firmware artifacts after a successful workflow run.
 
@@ -888,7 +767,9 @@ The standalone C++ tests compile with warnings as errors and run under AddressSa
 - [x] Advertise Meshtastic's client BLE service and answer the app's configuration handshake with identity, node list, channel, and LoRa config.
 - [x] Bridge texts both ways between a paired phone and the mesh, through the same transmit path as the deck's own keyboard.
 - [x] Forward node positions to the paired phone, at pairing and live as they arrive.
+- [x] Report signs that a Meshtastic node is using another's identity (WATCH), telling radio damage from forgery.
 - [ ] Apply settings the phone app writes back.
+- [ ] Run WATCH against a live mesh on hardware.
 - [ ] Capture known MeshCore and RNode fixtures over the air and compare bytes with desktop captures.
 - [ ] Calibrate touch orientation, battery voltage, and spectral power against known references.
 - [ ] Exercise scan cancellation, SD removal, CRC bursts, missing peripherals, and radio recovery.
@@ -900,6 +781,7 @@ The standalone C++ tests compile with warnings as errors and run under AddressSa
 
 - [docs/quickstart.md](docs/quickstart.md) — evaluate the project in ten minutes, no radio required
 - [docs/architecture.md](docs/architecture.md) — the whole system on one page
+- [docs/identity-watch.md](docs/identity-watch.md) — WATCH: what it catches, how, and what it cannot
 - [docs/shelby-off-grid.md](docs/shelby-off-grid.md) — the off-grid design: blobs over a 200-byte pipe
 - [docs/shelby-pointer-format.md](docs/shelby-pointer-format.md) — the 82-byte `SHLB` pointer wire format
 - [docs/lilyshark-capture-format.md](docs/lilyshark-capture-format.md) — the `.lscap` capture format

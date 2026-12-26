@@ -160,3 +160,24 @@ physical T-Deck receiving over-the-air traffic.
 
 Record narration afterward in an editor. The scripted visual pass keeps the
 timing steady and avoids keyboard noise.
+
+## Regenerate the README media
+
+After an intentional UI change, rebuild the README's screenshots, the 41-frame
+firmware gallery and the deterministic live GIF from the simulator's own
+pixel-locked frames:
+
+```sh
+./scripts/generate_readme_media.sh
+```
+
+## Soak the simulator
+
+Run the simulator as one long-lived process that rebuilds every view once per
+second. With no argument the runner stops after 24 hours, and it fails on an
+early exit or a fatal diagnostic:
+
+```sh
+./scripts/soak_simulator.sh       # 24 hours
+./scripts/soak_simulator.sh 60    # one-minute check
+```
