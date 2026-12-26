@@ -6,8 +6,9 @@
 // position is 144 ms and a NodeInfo 185 ms". The position figure was never
 // right for this firmware's preamble, and the NodeInfo figure described a
 // frame the firmware had stopped sending: writeUserPayload started publishing
-// the 32-byte Curve25519 public key, which grew NodeInfo from 61 bytes to 95
-// and its airtime by 53%. The comment kept quoting the old number for months
+// the 32-byte Curve25519 public key, which grew NodeInfo by 34 bytes and its
+// airtime by half. (Both frames have since lost 8 bytes of a wrapper that did
+// not belong on the air.) The comment kept quoting the old number for months
 // because the number lived only in prose.
 //
 // So the numbers now live here, derived rather than asserted: every airtime
@@ -260,18 +261,18 @@ void testMeshtasticBeaconAirtime()
     node_info.port = MeshtasticPort::NodeInfo;
     node_info.packet_id = 1235U;
     const std::size_t node_info_bytes = encodeMeshtasticFrame(node_info, frame, sizeof(frame));
-    expectEqual("NodeInfo beacon length with published public key", node_info_bytes, 95U);
+    expectEqual("NodeInfo beacon length with published public key", node_info_bytes, 87U);
     const std::uint32_t node_info_us = bayAirtimeUs(node_info_bytes);
-    expectEqual("NodeInfo beacon airtime (us)", node_info_us, 283136U);
+    expectEqual("NodeInfo beacon airtime (us)", node_info_us, 262656U);
 
     // The frame the old comment was describing: a NodeInfo from before the
-    // public key was published. Kept so the 53% growth is visible as a number
+    // public key was published. Kept so the growth is visible as a number
     // rather than as an assertion in prose.
     MeshtasticEncodeRequest legacy = node_info;
     legacy.identity = nullptr;
     const std::size_t legacy_bytes = encodeMeshtasticFrame(legacy, frame, sizeof(frame));
-    expectEqual("NodeInfo length without a public key", legacy_bytes, 61U);
-    expectEqual("NodeInfo airtime without a public key (us)", bayAirtimeUs(legacy_bytes), 201216U);
+    expectEqual("NodeInfo length without a public key", legacy_bytes, 53U);
+    expectEqual("NodeInfo airtime without a public key (us)", bayAirtimeUs(legacy_bytes), 180736U);
 
     // Steady state on Bay MF. kPositionBeaconMs is 900000 and
     // kNodeInfoBeaconMs is 10800000, so the two schedules only line up over
@@ -281,9 +282,9 @@ void testMeshtasticBeaconAirtime()
     // because it is far below 1% and integer percent would call it zero.
     const std::uint64_t window_us = 3ULL * 3600ULL * 1000000ULL;
     const std::uint64_t window_airtime_us = 12ULL * position_us + node_info_us;
-    expectEqual("beacon airtime per three hours (us)", window_airtime_us, 1837568U);
+    expectEqual("beacon airtime per three hours (us)", window_airtime_us, 1817088U);
     const std::uint64_t duty_ppm = (window_airtime_us * 1000000ULL) / window_us;
-    expectEqual("beacon duty cycle (ppm)", duty_ppm, 170U);
+    expectEqual("beacon duty cycle (ppm)", duty_ppm, 168U);
 
     std::printf("  position   %zu bytes  %.2f ms\n", position_bytes, position_us / 1000.0);
     std::printf("  nodeinfo   %zu bytes  %.2f ms\n", node_info_bytes, node_info_us / 1000.0);

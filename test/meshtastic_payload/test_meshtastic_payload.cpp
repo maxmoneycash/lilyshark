@@ -278,10 +278,112 @@ void testWantAckBitReachesTheHeader()
     assert((frame[12] & 0x08U) == 0U);
 }
 
+// ── Bytes from Meshtastic's own encoder ─────────────────────────────────────
+// Printed by generate_official_vectors.py from the protobuf package Meshtastic
+// publishes. Nothing here has been through our encoder.
+
+constexpr std::uint8_t kOfficialNodeInfo[] = {
+    0x08, 0x04, 0x12, 0x45, 0x0a, 0x09, 0x21, 0x61,
+    0x31, 0x62, 0x32, 0x63, 0x33, 0x64, 0x34, 0x12,
+    0x0e, 0x52, 0x69, 0x64, 0x67, 0x65, 0x20, 0x52,
+    0x65, 0x70, 0x65, 0x61, 0x74, 0x65, 0x72, 0x1a,
+    0x04, 0x52, 0x44, 0x47, 0x45, 0x28, 0x32, 0x42,
+    0x20, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06,
+    0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e,
+    0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16,
+    0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e,
+    0x1f, 0x48, 0x01,
+};
+
+constexpr std::uint8_t kOfficialLicensedNodeInfo[] = {
+    0x08, 0x04, 0x12, 0x25, 0x0a, 0x09, 0x21, 0x61,
+    0x31, 0x62, 0x32, 0x63, 0x33, 0x64, 0x34, 0x12,
+    0x0e, 0x52, 0x69, 0x64, 0x67, 0x65, 0x20, 0x52,
+    0x65, 0x70, 0x65, 0x61, 0x74, 0x65, 0x72, 0x1a,
+    0x04, 0x52, 0x44, 0x47, 0x45, 0x28, 0x32, 0x30,
+    0x01,
+};
+
+constexpr std::uint8_t kOfficialAck[] = {
+    0x08, 0x05, 0x12, 0x02, 0x18, 0x00, 0x35, 0x78,
+    0x56, 0x34, 0x12,
+};
+
+constexpr std::uint8_t kOfficialReply[] = {
+    0x08, 0x01, 0x12, 0x06, 0x67, 0x6f, 0x74, 0x20,
+    0x69, 0x74, 0x18, 0x01, 0x3d, 0x04, 0x03, 0x02,
+    0x01, 0x45, 0x0d, 0x0c, 0x0b, 0x0a, 0x48, 0x03,
+};
+
+void testOfficialMessagesAreRead()
+{
+    MeshtasticPayload payload{};
+    assert(parseMeshtasticData(kOfficialNodeInfo, sizeof(kOfficialNodeInfo), payload));
+    assert(payload.has_user && payload.has_names && !payload.is_licensed);
+    assert(std::strcmp(payload.long_name, "Ridge Repeater") == 0);
+    assert(std::strcmp(payload.short_name, "RDGE") == 0);
+    assert(payload.has_public_key);
+    for (std::size_t i = 0; i < 32U; ++i) assert(payload.public_key[i] == i);
+
+    // Licensed stations announce themselves without a key.
+    assert(parseMeshtasticData(kOfficialLicensedNodeInfo, sizeof(kOfficialLicensedNodeInfo),
+                               payload));
+    assert(payload.has_user && payload.is_licensed && !payload.has_public_key);
+
+    assert(parseMeshtasticData(kOfficialAck, sizeof(kOfficialAck), payload));
+    assert(payload.has_request_id && payload.request_id == 0x12345678U);
+
+    assert(parseMeshtasticData(kOfficialReply, sizeof(kOfficialReply), payload));
+    assert(payload.has_text && std::strcmp(payload.text, "got it") == 0);
+    assert(!payload.has_request_id);
+    MeshtasticEnvelope envelope{};
+    assert(parseMeshtasticEnvelope(kOfficialReply, sizeof(kOfficialReply), envelope));
+    assert(envelope.want_response && envelope.reply_id == 0x01020304U);
+    assert(envelope.emoji == 0x0a0b0c0dU);
+    assert(envelope.has_bitfield && envelope.bitfield == 3U);
+    assert(envelope.signature == nullptr);
+}
+
+void testOlderLilysharkMessagesAreStillRead()
+{
+    // Decks in the field wrap User in NodeInfo and send request_id as a varint.
+    const std::uint8_t wrapped[] = {0x08, 0x04, 0x12, 0x09, 0x08, 0x2a, 0x12, 0x05,
+                                    0x1a, 0x03, 'L',  'S',  'K'};
+    MeshtasticPayload payload{};
+    assert(parseMeshtasticData(wrapped, sizeof(wrapped), payload));
+    assert(std::strcmp(payload.short_name, "LSK") == 0);
+    const std::uint8_t ack[] = {0x08, 0x05, 0x12, 0x00, 0x30, 0xf8, 0xac, 0xd1, 0x91, 0x01};
+    assert(parseMeshtasticData(ack, sizeof(ack), payload));
+    assert(payload.request_id == 0x12345678U);
+}
+
+void testNoiseRarelyParsesAsAMessage()
+{
+    // A wrong key yields uniform noise, and this parser is the only thing
+    // between that noise and the screen. Accepting the fixed32 fields must not
+    // quietly loosen it.
+    std::uint32_t state = 0x1234567U;
+    std::size_t accepted = 0;
+    constexpr std::size_t kTrials = 200000;
+    for (std::size_t trial = 0; trial < kTrials; ++trial) {
+        std::uint8_t noise[40];
+        for (std::uint8_t &byte : noise) {
+            state ^= state << 13U;
+            state ^= state >> 17U;
+            state ^= state << 5U;
+            byte = static_cast<std::uint8_t>(state >> 24U);
+        }
+        MeshtasticEnvelope envelope{};
+        if (parseMeshtasticEnvelope(noise, sizeof(noise), envelope)) ++accepted;
+    }
+    std::printf("noise accepted: %zu of %zu\n", accepted, kTrials);
+    assert(accepted * 5000U < kTrials);
+}
+
 void testRoutingAckRoundTrips()
 {
-    // The acknowledgement official firmware sends: an empty Routing message
-    // whose request_id names the packet being confirmed. Encoded by our
+    // The acknowledgement official firmware sends: a Routing message reporting
+    // no error, whose request_id names the packet being confirmed. Encoded by our
     // sender, read back by our reader -- and the plaintext protobuf checked
     // byte for byte against the spec, so a field-number mistake shared by
     // both sides cannot cancel out.
@@ -306,9 +408,9 @@ void testRoutingAckRoundTrips()
 
     // Decrypt with the same nonce construction and compare the plaintext to
     // the hand-derived protobuf: Data{ portnum=5, payload="", request_id }.
-    //   08 05        field 1 varint 5
-    //   12 00        field 2 length 0
-    //   30 f8 ac d1 91 01   field 6 varint 0x12345678
+    //   08 05              field 1 varint 5
+    //   12 02 18 00        field 2, Routing{ error_reason = NONE }
+    //   35 78 56 34 12     field 6 fixed32 0x12345678
     std::uint8_t nonce[16]{};
     nonce[0] = static_cast<std::uint8_t>(request.packet_id);
     nonce[1] = static_cast<std::uint8_t>(request.packet_id >> 8U);
@@ -320,10 +422,8 @@ void testRoutingAckRoundTrips()
     nonce[11] = static_cast<std::uint8_t>(request.from_node >> 24U);
     std::uint8_t plain[64]{};
     crypto::aesCtrXcrypt(kMeshtasticDefaultPsk, nonce, frame + 16, n - 16, plain);
-    const std::uint8_t expected[] = {0x08, 0x05, 0x12, 0x00,
-                                     0x30, 0xf8, 0xac, 0xd1, 0x91, 0x01};
-    assert(n - 16 == sizeof(expected));
-    assert(std::memcmp(plain, expected, sizeof(expected)) == 0);
+    assert(n - 16 == sizeof(kOfficialAck));
+    assert(std::memcmp(plain, kOfficialAck, sizeof(kOfficialAck)) == 0);
 }
 
 // Telemetry vectors built from the published protobuf field numbers rather
@@ -542,11 +642,14 @@ const std::uint8_t kDefaultTextFrame[] = {
     0xa1, 0x86, 0x7e, 0x43, 0x1b, 0xb8,
 };
 
+/// Built by generate_official_vectors.py, not by our encoder. The version that
+/// used to sit here was captured from ourselves and carried request_id as a
+/// varint, which stock nodes do not understand.
 const std::uint8_t kDefaultAckFrame[] = {
     0x2c, 0x1b, 0x6a, 0x33, 0x01, 0x4b, 0x53, 0x4c,
     0xee, 0xff, 0xc0, 0x00, 0x63, 0x08, 0x00, 0x00,
-    0x77, 0x7b, 0x26, 0x61, 0x5d, 0x41, 0x7a, 0xed,
-    0x5f, 0xee,
+    0x77, 0x7b, 0x26, 0x63, 0x75, 0x8c, 0xb7, 0x0c,
+    0xb2, 0xc4, 0x3e,
 };
 
 MeshtasticEncodeRequest defaultTextRequest()
@@ -725,6 +828,9 @@ int main()
     testFips197BlockVector();
     testPrivateMessageIsSealedAndOpensOnlyForItsRecipient();
     testOurPublicKeyRidesOurNodeInfo();
+    testOfficialMessagesAreRead();
+    testOlderLilysharkMessagesAreStillRead();
+    testNoiseRarelyParsesAsAMessage();
     testWantAckBitReachesTheHeader();
     testDeviceTelemetryIsRead();
     testEnvironmentTelemetryIsRead();

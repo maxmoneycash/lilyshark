@@ -18,6 +18,7 @@ import {
 	MESHTASTIC_PORT,
 	meshtasticNonce,
 } from "./meshtastic";
+import type { MeshtasticFields } from "./meshtastic";
 import type { AnyDissection, ProtocolHint } from "./registry";
 import { dissectFrame } from "./registry";
 import type { ReticulumFields } from "./rnode";
@@ -1117,6 +1118,40 @@ test("Meshtastic routing payload unpacks routing error reason codes and request 
 	assert.ok(reqIdNode && reqIdNode.value?.includes("0x12345678"));
 	const errNode = findNode(primary.root, "Routing error");
 	assert.ok(errNode && errNode.value?.includes("NO_ROUTE (1)"));
+});
+
+// Bytes from the protobuf package Meshtastic publishes, printed by
+// test/meshtastic_payload/generate_official_vectors.py. The vectors above are
+// ours, so they cannot catch a misreading of mesh.proto that we share.
+test("Meshtastic messages from the official encoder are read", () => {
+	const payloadOf = (hex: string, packetId: number) => {
+		const frame = buildMeshtasticTestFrame(
+			0x11223344,
+			0x55667788,
+			packetId,
+			bytesFromHex(hex),
+		);
+		const { primary } = dissectFrame(frame, "meshtastic");
+		assert.equal(primary.protocol, "Meshtastic");
+		assert.equal(primary.state, "payload-decoded");
+		assertTreeInvariants(primary.root, frame.length, `official-${packetId}`);
+		return (primary.fields as MeshtasticFields).payload;
+	};
+
+	const nodeInfo = payloadOf(
+		"080412450a09216131623263336434120e52696467652052657065617465721a045244474528324220000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f4801",
+		401,
+	);
+	assert.equal(nodeInfo?.longName, "Ridge Repeater");
+	assert.equal(nodeInfo?.shortName, "RDGE");
+
+	const ack = payloadOf("0805120218003578563412", 402);
+	assert.equal(ack?.requestId, 0x12345678);
+	assert.equal(ack?.routing?.errorReason, 0);
+
+	const reply = payloadOf("08011206676f7420697418013d04030201450d0c0b0a4803", 403);
+	assert.equal(reply?.text, "got it");
+	assert.equal(reply?.requestId, null);
 });
 
 test("Meshtastic neighbor info payload unpacks reporting node, edges, SNR, and rx timestamps", () => {

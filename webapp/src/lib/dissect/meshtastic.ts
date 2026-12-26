@@ -602,8 +602,18 @@ interface NodeInfoParse {
 	position: PositionParse | null;
 }
 
-/** parseNodeInfo: User (field 2) and Position (field 4). */
-function parseNodeInfo(
+/**
+ * NODEINFO_APP carries a bare User message. Early Lilyshark decks sent the
+ * client-API NodeInfo record instead: the node number as a varint, then the
+ * User nested inside. Field 1 tells them apart — a string in User, a varint
+ * in that wrapper.
+ */
+function isLegacyNodeInfoWrapper(bytes: Uint8Array, base: number): boolean {
+	return bytes[base] === ((1 << 3) | WIRE_VARINT);
+}
+
+/** parseLegacyNodeInfo: User (field 2) and Position (field 4). */
+function parseLegacyNodeInfo(
 	bytes: Uint8Array,
 	base: number,
 	length: number,
@@ -1487,18 +1497,33 @@ function parseDataMessage(
 				portnum = value.value;
 				portnumSpan = { offset: tagStart, length: value.next - tagStart };
 			} else if (field === 6) {
+				// Older Lilyshark decks sent request_id as a varint.
 				requestId = value.value;
 				requestIdSpan = { offset: tagStart, length: value.next - tagStart };
+			} else if (field !== 3 && field !== 9 && field <= 10) {
+				return null;
 			}
 			cursor = value.next;
 		} else if (wire === WIRE_LENGTH_DELIMITED) {
 			const size = readVarint(plain, length, tag.next);
 			if (!size || size.value > length - size.next) return null;
 			if (field === 2) payloadSpan = { offset: size.next, length: size.value };
+			else if (field < 10) return null;
 			cursor = size.next + size.value;
+		} else if (wire === WIRE_32 && field >= 4 && field <= 8) {
+			// dest, source, request_id, reply_id and emoji are fixed32.
+			const next = tag.next + 4;
+			if (next > length) return null;
+			if (field === 6) {
+				requestId = new DataView(
+					plain.buffer,
+					plain.byteOffset + tag.next,
+					4,
+				).getUint32(0, true);
+				requestIdSpan = { offset: tagStart, length: next - tagStart };
+			}
+			cursor = next;
 		} else {
-			// Fixed-width fields are legal protobuf but absent from Data; seeing
-			// one means this is not a Data message.
 			return null;
 		}
 	}
@@ -1556,7 +1581,15 @@ function parseDataMessage(
 				parse.longitudeSpan = position.longitudeSpan;
 			}
 		} else if (portnum === MESHTASTIC_PORT.nodeInfo) {
-			const info = parseNodeInfo(plain, payloadSpan.offset, payloadSpan.length);
+			const info: NodeInfoParse = isLegacyNodeInfoWrapper(
+				plain,
+				payloadSpan.offset,
+			)
+				? parseLegacyNodeInfo(plain, payloadSpan.offset, payloadSpan.length)
+				: {
+						user: parseUser(plain, payloadSpan.offset, payloadSpan.length),
+						position: null,
+					};
 			if (info.user) {
 				fields.longName = info.user.longName;
 				fields.shortName = info.user.shortName;

@@ -154,20 +154,19 @@ std::size_t encodeMeshtasticFrame(const MeshtasticEncodeRequest &request,
             return 0;
         }
     } else if (request.port == MeshtasticPort::NodeInfo) {
-        std::uint8_t user[96]{};
-        std::size_t user_used = 0;
-        if (!writeUserPayload(user, sizeof(user), user_used, request.from_node, request.long_name,
-                              request.short_name, request.identity)) {
-            return 0;
-        }
-        if (!writeTag(inner, sizeof(inner), inner_used, 1, 0) ||
-            !writeVarint(inner, sizeof(inner), inner_used, request.from_node) ||
-            !writeBytesField(inner, sizeof(inner), inner_used, 2, user, user_used)) {
+        // The payload is the User message itself, not wrapped in the client
+        // API's NodeInfo record. Wrapped, every stock node fails to decode it
+        // and this deck never appears by name.
+        if (!writeUserPayload(inner, sizeof(inner), inner_used, request.from_node,
+                              request.long_name, request.short_name, request.identity)) {
             return 0;
         }
     } else if (request.port == MeshtasticPort::Routing) {
-        // An empty Routing message is error_reason NONE -- the acknowledgement.
-        inner_used = 0;
+        // Routing{ error_reason = NONE }, the acknowledgement. The field is a
+        // oneof member, so stock firmware writes it even though it is zero.
+        inner[0] = 0x18U;
+        inner[1] = 0x00U;
+        inner_used = 2U;
     } else {
         return 0;
     }
@@ -180,9 +179,14 @@ std::size_t encodeMeshtasticFrame(const MeshtasticEncodeRequest &request,
         return 0;
     }
     if (request.request_id != 0 &&
-        (!writeTag(data, sizeof(data), data_used, 6, 0) ||
-         !writeVarint(data, sizeof(data), data_used, request.request_id))) {
+        (!writeTag(data, sizeof(data), data_used, 6, 5) || data_used + 4U > sizeof(data))) {
         return 0;
+    }
+    if (request.request_id != 0) {
+        // fixed32 in mesh.proto. Sent as a varint, a stock node never matches
+        // the acknowledgement to the message it confirms.
+        writeLe32(data + data_used, request.request_id);
+        data_used += 4U;
     }
 
     const bool pkc = meshtasticRequestUsesPkc(request);

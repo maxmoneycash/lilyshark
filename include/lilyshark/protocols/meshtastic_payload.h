@@ -91,6 +91,13 @@ struct MeshtasticPayload {
     /// already has.
     bool has_public_key = false;
     std::uint8_t public_key[32]{};
+    /// A User record was present, whether or not it carried a name or a key.
+    /// `has_user && !has_public_key` is a node announcing itself without a
+    /// key, which is a different thing from no announcement at all.
+    bool has_user = false;
+    /// The node says it is a licensed amateur station. Such a node has no
+    /// private messages, so a forged claim strips them (CVE-2025-55292).
+    bool is_licensed = false;
     char long_name[40]{};
     char short_name[8]{};
 };
@@ -116,6 +123,34 @@ struct MeshtasticKeyState {
 
 /// Short label for a port number, or "PORT n" when this build has no name.
 const char *meshtasticPortLabel(std::uint16_t portnum) noexcept;
+
+/// The Data message with nothing interpreted: every field the wire carries,
+/// with `payload` and `signature` pointing into the caller's plaintext.
+///
+/// Signature checking needs these exact values, so they come from the same
+/// strict parser that produces MeshtasticPayload. A second parser that read
+/// the same bytes slightly differently would verify one message and show
+/// another.
+struct MeshtasticEnvelope {
+    std::uint16_t portnum = 0;
+    const std::uint8_t *payload = nullptr;
+    std::size_t payload_length = 0;
+    bool want_response = false;
+    bool has_request_id = false;
+    std::uint32_t request_id = 0;
+    std::uint32_t reply_id = 0;
+    std::uint32_t emoji = 0;
+    bool has_bitfield = false;
+    std::uint32_t bitfield = 0;
+    /// Data.xeddsa_signature (field 10), present on nodes that sign. Null
+    /// when absent; `signature_length` is whatever the wire said, so a
+    /// malformed one is visible rather than silently dropped.
+    const std::uint8_t *signature = nullptr;
+    std::size_t signature_length = 0;
+};
+
+bool parseMeshtasticEnvelope(const std::uint8_t *plain, std::size_t length,
+                             MeshtasticEnvelope &out) noexcept;
 
 /// Parse an already-decrypted Data message — the same strict parse the
 /// default-key path uses, for a payload that arrived under another lock.
@@ -151,5 +186,18 @@ bool readMeshtasticPayloadWithKeys(const std::uint8_t *ciphertext,
                                    const ChannelKeyProvider *keys,
                                    MeshtasticPayload &out,
                                    MeshtasticKeyState &key_state) noexcept;
+
+/// Decrypt only: the plaintext Data message and the key that opened it.
+/// `plain` must hold at least `length` bytes. This is the decryption
+/// readMeshtasticPayloadWithKeys performs, exposed for callers that need the
+/// bytes themselves.
+bool openMeshtasticData(const std::uint8_t *ciphertext,
+                        std::size_t length,
+                        std::uint32_t from_node,
+                        std::uint32_t packet_id,
+                        const ChannelKeyProvider *keys,
+                        std::uint8_t *plain,
+                        std::size_t plain_capacity,
+                        MeshtasticKeyState &key_state) noexcept;
 
 } // namespace lilyshark

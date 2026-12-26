@@ -231,15 +231,29 @@ bool parseUser(const std::uint8_t *bytes, std::size_t length, MeshtasticPayload 
                 parsed.has_public_key = true;
             }
             cursor += size;
+        } else if (field == 6U && wire == kWireVarint) {
+            std::uint32_t licensed = 0;
+            if (!readVarint(bytes, length, cursor, licensed)) return false;
+            parsed.is_licensed = licensed != 0U;
         } else if (!skipField(bytes, length, cursor, wire)) {
             return false;
         }
     }
+    parsed.has_user = true;
     parsed.has_names = parsed.long_name[0] != '\0' || parsed.short_name[0] != '\0';
     return true;
 }
 
-bool parseNodeInfo(const std::uint8_t *bytes, std::size_t length, MeshtasticPayload &parsed) noexcept
+/// NODEINFO_APP carries a bare User message. Early Lilyshark builds sent the
+/// client-API NodeInfo record instead -- the node number as a varint, then the
+/// User nested inside -- which no stock node could read. Field 1 tells the two
+/// apart: a string in User, a varint in that old wrapper.
+bool isLegacyNodeInfoWrapper(const std::uint8_t *bytes, std::size_t length) noexcept
+{
+    return length != 0U && bytes[0] == ((1U << 3U) | kWireVarint);
+}
+
+bool parseLegacyNodeInfo(const std::uint8_t *bytes, std::size_t length, MeshtasticPayload &parsed) noexcept
 {
     std::size_t cursor = 0;
     while (cursor < length) {
@@ -340,21 +354,16 @@ const char *meshtasticPortLabel(std::uint16_t portnum) noexcept
     return fallback;
 }
 
-/// Parse an already-decrypted Data message. Split out of
-/// readMeshtasticPayload so a payload that arrived under a different lock --
-/// a public-key private message, say -- is read by exactly the same strict
-/// parser, and cannot become a second, laxer definition of "a message".
-bool parseMeshtasticData(const std::uint8_t *plain, std::size_t length,
-                         MeshtasticPayload &out) noexcept
+bool parseMeshtasticEnvelope(const std::uint8_t *plain, std::size_t length,
+                             MeshtasticEnvelope &out) noexcept
 {
     if (plain == nullptr || length == 0) return false;
-    // Parse the Data message strictly. Anything unexpected means this was not
-    // default-key traffic, and the caller must keep treating it as opaque.
-    MeshtasticPayload parsed{};
+    // Strict on purpose. Anything unexpected means the key was wrong, and the
+    // caller must keep treating the bytes as opaque. The known fields are held
+    // to the wire types mesh.proto gives them, which is what a wrong key's
+    // noise fails first.
+    MeshtasticEnvelope parsed{};
     bool saw_portnum = false;
-    const std::uint8_t *payload_bytes = nullptr;
-    std::size_t payload_length = 0;
-
     std::size_t cursor = 0;
     while (cursor < length) {
         std::uint32_t tag = 0;
@@ -366,31 +375,88 @@ bool parseMeshtasticData(const std::uint8_t *plain, std::size_t length,
         if (wire == kWireVarint) {
             std::uint32_t value = 0;
             if (!readVarint(plain, length, cursor, value)) return false;
-            if (field == 1U) {
+            switch (field) {
+            case 1U:
                 if (value > 0xffffU) return false;
                 parsed.portnum = static_cast<std::uint16_t>(value);
                 saw_portnum = true;
-            } else if (field == 6U) {
+                break;
+            case 3U:
+                parsed.want_response = value != 0U;
+                break;
+            case 6U:
+                // request_id is a fixed32. Lilyshark decks before this parser
+                // sent it as a varint, and are still out there.
                 parsed.request_id = value;
                 parsed.has_request_id = true;
+                break;
+            case 9U:
+                parsed.bitfield = value;
+                parsed.has_bitfield = true;
+                break;
+            default:
+                if (field <= 10U) return false;
+                break;
             }
         } else if (wire == kWireLengthDelimited) {
             std::uint32_t size = 0;
             if (!readVarint(plain, length, cursor, size)) return false;
             if (size > length - cursor) return false;
             if (field == 2U) {
-                payload_bytes = plain + cursor;
-                payload_length = size;
+                parsed.payload = plain + cursor;
+                parsed.payload_length = size;
+            } else if (field == 10U) {
+                parsed.signature = plain + cursor;
+                parsed.signature_length = size;
+            } else if (field < 10U) {
+                return false;
             }
             cursor += size;
+        } else if (wire == kWire32) {
+            std::uint32_t value = 0;
+            if (!readFixed32(plain, length, cursor, value)) return false;
+            switch (field) {
+            case 4U: // dest
+            case 5U: // source
+                break;
+            case 6U:
+                parsed.request_id = value;
+                parsed.has_request_id = true;
+                break;
+            case 7U:
+                parsed.reply_id = value;
+                break;
+            case 8U:
+                parsed.emoji = value;
+                break;
+            default:
+                return false;
+            }
         } else {
-            // Fixed-width fields are legal protobuf but absent from Data;
-            // seeing one means this is not a Data message.
             return false;
         }
     }
-
     if (!saw_portnum) return false;
+    out = parsed;
+    return true;
+}
+
+/// Parse an already-decrypted Data message. Split out of
+/// readMeshtasticPayload so a payload that arrived under a different lock --
+/// a public-key private message, say -- is read by exactly the same strict
+/// parser, and cannot become a second, laxer definition of "a message".
+bool parseMeshtasticData(const std::uint8_t *plain, std::size_t length,
+                         MeshtasticPayload &out) noexcept
+{
+    MeshtasticEnvelope envelope{};
+    if (!parseMeshtasticEnvelope(plain, length, envelope)) return false;
+
+    MeshtasticPayload parsed{};
+    parsed.portnum = envelope.portnum;
+    parsed.has_request_id = envelope.has_request_id;
+    parsed.request_id = envelope.request_id;
+    const std::uint8_t *payload_bytes = envelope.payload;
+    const std::size_t payload_length = envelope.payload_length;
     parsed.readable = true;
     parsed.payload_length = static_cast<std::uint16_t>(payload_length);
 
@@ -408,7 +474,9 @@ bool parseMeshtasticData(const std::uint8_t *plain, std::size_t length,
         if (parsed.portnum == static_cast<std::uint16_t>(MeshtasticPort::Position)) {
             (void)parsePosition(payload_bytes, payload_length, parsed);
         } else if (parsed.portnum == static_cast<std::uint16_t>(MeshtasticPort::NodeInfo)) {
-            (void)parseNodeInfo(payload_bytes, payload_length, parsed);
+            (void)(isLegacyNodeInfoWrapper(payload_bytes, payload_length)
+                       ? parseLegacyNodeInfo(payload_bytes, payload_length, parsed)
+                       : parseUser(payload_bytes, payload_length, parsed));
         } else if (parsed.portnum == static_cast<std::uint16_t>(MeshtasticPort::Telemetry)) {
             (void)parseTelemetry(payload_bytes, payload_length, parsed);
         }
@@ -437,7 +505,32 @@ bool readMeshtasticPayloadWithKeys(const std::uint8_t *ciphertext,
                                    MeshtasticPayload &out,
                                    MeshtasticKeyState &key_state) noexcept
 {
-    if (ciphertext == nullptr || length == 0 || length > kMaxCiphertext) return false;
+    std::uint8_t plain[kMaxCiphertext];
+    MeshtasticKeyState opened{};
+    MeshtasticPayload parsed{};
+    if (!openMeshtasticData(ciphertext, length, from_node, packet_id, keys, plain,
+                            sizeof(plain), opened) ||
+        !parseMeshtasticData(plain, length, parsed)) {
+        return false;
+    }
+    out = parsed;
+    key_state = opened;
+    return true;
+}
+
+bool openMeshtasticData(const std::uint8_t *ciphertext,
+                        std::size_t length,
+                        std::uint32_t from_node,
+                        std::uint32_t packet_id,
+                        const ChannelKeyProvider *keys,
+                        std::uint8_t *plain,
+                        std::size_t plain_capacity,
+                        MeshtasticKeyState &key_state) noexcept
+{
+    if (ciphertext == nullptr || plain == nullptr || length == 0 ||
+        length > kMaxCiphertext || length > plain_capacity) {
+        return false;
+    }
 
     std::uint8_t nonce[crypto::kAesBlockSize]{};
     meshtasticNonce(from_node, packet_id, nonce);
@@ -445,11 +538,9 @@ bool readMeshtasticPayloadWithKeys(const std::uint8_t *ciphertext,
     // The published default key comes first, always. It is the one key whose
     // success carries a claim -- that this traffic was never private -- so a
     // stored key must never be able to take credit for a default-key packet.
-    std::uint8_t plain[kMaxCiphertext];
-    MeshtasticPayload parsed{};
+    MeshtasticEnvelope envelope{};
     crypto::aesCtrXcrypt(kMeshtasticDefaultPsk, nonce, ciphertext, length, plain);
-    if (parseMeshtasticData(plain, length, parsed)) {
-        out = parsed;
+    if (parseMeshtasticEnvelope(plain, length, envelope)) {
         key_state.source = MeshtasticKeySource::DefaultKey;
         key_state.slot = 0U;
         return true;
@@ -465,8 +556,7 @@ bool readMeshtasticPayloadWithKeys(const std::uint8_t *ciphertext,
         const std::uint8_t *key = keys->channelKeyBytes(index);
         if (key == nullptr) continue;
         crypto::aesCtrXcrypt(key, nonce, ciphertext, length, plain);
-        if (!parseMeshtasticData(plain, length, parsed)) continue;
-        out = parsed;
+        if (!parseMeshtasticEnvelope(plain, length, envelope)) continue;
         key_state.source = MeshtasticKeySource::StoredKey;
         key_state.slot = static_cast<std::uint8_t>(index);
         return true;
