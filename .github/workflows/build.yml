@@ -138,9 +138,6 @@ jobs:
           sudo apt-get install --yes libsdl2-dev python3-pil librsvg2-bin
           sdl2-config --version
 
-      - name: Adapt the simulator target for Linux
-        run: sed -i '/^[[:space:]]*-arch x86_64$/d' firmware/platformio.ini
-
       - name: Test and build every release surface
         run: ./scripts/test_all.sh
 
