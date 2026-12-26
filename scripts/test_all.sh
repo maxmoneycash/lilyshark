@@ -51,6 +51,9 @@ firmware/test/host_tests.sh
 python3 scripts/checks/check_ble_uuids.py
 python3 scripts/checks/check_baked_tile_fallbacks.py
 
+# Links, headings and file names in the documentation must lead somewhere.
+python3 scripts/checks/check_links.py
+
 # Sheet chrome is pure SwiftUI layout, so no unit test can see it. This is the
 # only automated check that a sheet's title cannot slide under its own Done
 # button. The macOS compilation below also catches an iOS-only modifier left

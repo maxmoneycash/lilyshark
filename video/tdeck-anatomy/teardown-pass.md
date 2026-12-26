@@ -50,8 +50,8 @@ denoising versus 23.30 seconds with CPU denoising under concurrent machine load.
 Decoded stills differ by at most one 8-bit value per channel. The earlier
 unfinished CPU attempt is archived separately and excluded from the library.
 
-- [Landscape film](out/teardown/teardown-16x9-render.mp4)
-- [Portrait film](out/teardown/teardown-9x16-render.mp4)
-- [Gallery and clean footage](out/teardown/index.html)
-- [Export checks and hashes](out/teardown/export-validation.json)
-- [Denoising comparison](out/teardown/denoise-benchmark-warm/comparison.json)
+- Landscape film (`out/teardown/teardown-16x9-render.mp4`)
+- Portrait film (`out/teardown/teardown-9x16-render.mp4`)
+- Gallery and clean footage (`out/teardown/index.html`)
+- Export checks and hashes (`out/teardown/export-validation.json`)
+- Denoising comparison (`out/teardown/denoise-benchmark-warm/comparison.json`)

@@ -34,8 +34,8 @@ LILYSHARK_RENDER_DIR="${static_dir}" \
   .pio/build/simulator/program --render-test
 .pio/build/simulator/program --readme-frames "${live_dir}"
 
-preview_dir="${repo_dir}/design/previews"
-firmware_preview_dir="${preview_dir}/firmware"
+preview_dir="${repo_dir}/docs/media"
+firmware_preview_dir="${preview_dir}/screens"
 mkdir -p "${preview_dir}" "${firmware_preview_dir}"
 
 render_png() {
@@ -44,8 +44,8 @@ render_png() {
   magick "${source}" -strip -define png:exclude-chunk=date,time "${destination}"
 }
 
-# Keep the complete README gallery on the same exact-pixel contract as
-# --render-test. These names are referenced individually throughout README.md.
+# Keep the gallery on the same exact-pixel contract as --render-test.
+# docs/guide/screens.md shows every one of these by name.
 analyzer_preview_names=(
   traffic traffic-filter protocols protocol-detail spectrum nodes node-detail
   packet-detail map survey utilization timeline events messages watch
@@ -107,4 +107,4 @@ if [[ "${gif_geometry}" != "320x240" ]]; then
   exit 1
 fi
 
-echo "README screenshots, 41-frame firmware gallery, and live-diagnostics.gif regenerated"
+echo "Regenerated the 41 screens and live-diagnostics.gif in docs/media"

@@ -1,6 +1,6 @@
 # Lilyshark historical UI references
 
-These ten images were early 320 x 240 composition studies. They established the dense typography, focus treatment, color roles, and plot-first layout, but they are not the current data or navigation contract. Exact frames from the implemented firmware builders live in [`design/previews`](../previews), including the six-stage setup, Home, tools, Protocols, Timeline, and the five-tab Packet Inspector.
+These ten images were early 320 x 240 composition studies. They established the dense typography, focus treatment, color roles, and plot-first layout, but they are not the current data or navigation contract. Exact frames from the implemented firmware builders live in [`docs/media/screens`](../../docs/media/screens), including the six-stage setup, Home, tools, Protocols, Timeline, and the five-tab Packet Inspector.
 
 Some sketches include hop, remote-position, channel-frequency, or continuous-waterfall concepts that received frames cannot always prove and a single SX1262 cannot continuously collect. The current UI omits those claims or labels the data unavailable. Spectrum is an explicit fast/deep power-histogram sweep that pauses packet reception; Map shows only the local optional-GPS state.
 

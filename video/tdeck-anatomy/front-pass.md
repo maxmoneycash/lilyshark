@@ -113,5 +113,5 @@ a physical phone test. See `out/front/final-review.json` and
 `out/final-library-review.json` for the evidence and browser limitations.
 
 18 October morning update: the unchanged v5 GLB now also powers the nine-system
-interactive viewer. See [the viewer notes](../../webapp/anatomy/README.md) and
-[the morning work record](18-october-overnight.md). The films above are unchanged.
+interactive viewer. See [the viewer notes](../../webapp/anatomy/README.md). The films above are
+unchanged.

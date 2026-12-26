@@ -65,7 +65,7 @@ The original is content-sized multi-line bubbles. Compare, do not recall.
    Messages frame and counts RGB565 pixels that still differ. Crop Y
    walks a taller iPhone 320-wide shot down onto this 240-tall panel.
 3. **Firmware frame** — on `agent/ios6-chat-ui`:
-   `LILYSHARK_RENDER_DIR=<dir> .pio/build/simulator/program --render-test`
+   `LILYSHARK_RENDER_DIR=<dir> ./scripts/run_simulator.sh --render-test`
    writes `chat-01.ppm`. That is the device’s own pixels.
 4. **Port** only after the overlay is close. Main stays the terminal chat.
 

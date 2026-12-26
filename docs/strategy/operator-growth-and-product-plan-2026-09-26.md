@@ -4,7 +4,7 @@ This is a working plan based on the current repository, branch history, and
 published competitor documentation. It is a set of tests to run, not a claim of
 customer demand. No physical T-Deck was available for this pass. Earlier
 two-device Meshtastic observations and remaining hardware gaps are recorded in
-the [README](../../README.md#project-status). No customer interviews, paid
+the [project status](../development/status.md). No customer interviews, paid
 pilots, or hands-on competitor comparisons were completed here.
 
 ## The first user and the job

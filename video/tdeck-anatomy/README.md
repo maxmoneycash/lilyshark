@@ -1,16 +1,19 @@
 # Lilyshark · T-Deck anatomy films
 
+The finished films are too large for this repository. A path that starts with
+`out/` is where the scripts in this folder write them.
+
 The interactive web viewer at **`/anatomy/`** uses the v5 model. It has orbit,
 reversible teardown scrubbing, picking and isolation for nine systems: Brain,
 Radio, GPS, Battery, GPS antenna, Speaker, Display, Touch and Trackball. See the
 [viewer notes](../../webapp/anatomy/README.md).
 
-The [episode edit guide](out/episodes/index.html) maps the completed films to the
+The episode edit guide (`out/episodes/index.html`) maps the completed films to the
 ten-episode plan, with suggested windows, both formats, reference stills and
 30 fps edit markers. [Render recovery](render-recovery.md) supplies an optional
 checkpoint path for future long renders, verified with an interrupted real scene.
 
-The [video library](out/library.html) gathers the completed studies, with a
+The video library (`out/library.html`) gathers the completed studies, with a
 format switch and downloads for captioned footage, clean footage and editable
 Blender scenes. The v3–v5 studies also offer their portable GLB models directly.
 Serve this directory locally to review the videos:
@@ -45,9 +48,9 @@ Landscape and portrait use separate arrangements. Both films are complete,
 validated and visually reviewed, with matching pose, camera and typography at
 the loop boundary. See the [motion and validation notes](teardown-pass.md).
 
-[Teardown gallery](out/teardown/index.html) ·
-[Landscape MP4](out/teardown/teardown-16x9-render.mp4) ·
-[Portrait MP4](out/teardown/teardown-9x16-render.mp4)
+Teardown gallery (`out/teardown/index.html`) ·
+Landscape MP4 (`out/teardown/teardown-16x9-render.mp4`) ·
+Portrait MP4 (`out/teardown/teardown-9x16-render.mp4`)
 
 Rebuild with `sh video/tdeck-anatomy/render-teardown.sh`. The new render uses
 Metal OpenImageDenoise when Metal is available; the benchmark and comparison
@@ -67,12 +70,11 @@ Both 15-second films are complete and reviewed. Each has 450 frames at 30 fps,
 silent H.264/BT.709 at 1080p, with a separate landscape or portrait composition.
 Decoded key frames, movement samples and full-size close-ups have been inspected;
 both films played to the end in the browser. The library now contains seven
-studies and fourteen final clips. See the [source and motion notes](front-pass.md)
-and [final handoff](evening-handoff.md).
+studies and fourteen final clips. See the [source and motion notes](front-pass.md).
 
-[Front-side gallery](out/front/index.html) ·
-[Landscape MP4](out/front/front-16x9-render.mp4) ·
-[Portrait MP4](out/front/front-9x16-render.mp4)
+Front-side gallery (`out/front/index.html`) ·
+Landscape MP4 (`out/front/front-16x9-render.mp4`) ·
+Portrait MP4 (`out/front/front-9x16-render.mp4`)
 
 ```sh
 sh video/tdeck-anatomy/render-front.sh
@@ -80,8 +82,8 @@ sh video/tdeck-anatomy/render-front.sh
 
 For preview images, run `front_pipeline.py` in Blender with `--skip-build
 --stills 0,2.9,5.8,9.2,12.4,14.8 --scale 0.5 --engine eevee`.
-The [packed v5 master](out/front/tdeck-plus-v5.blend) and
-[portable GLB](out/front/tdeck-plus-v5.glb) also supply the current interactive
+The packed v5 master (`out/front/tdeck-plus-v5.blend`) and
+portable GLB (`out/front/tdeck-plus-v5.glb`) also supply the current interactive
 viewer. The earlier v4 assets remain available.
 
 ## Inside the cover
@@ -121,11 +123,11 @@ has a clear sightline in both formats. The six key frames and ten opening/closin
 frames extracted from each encoded film have been inspected. All eight earlier
 finished videos still match their recorded hashes.
 
-[Enclosure review gallery](out/inside/index.html) ·
-[Landscape MP4](out/inside/inside-16x9-render.mp4) ·
-[Vertical MP4](out/inside/inside-9x16-render.mp4) ·
-[Packed v4 master](out/inside/tdeck-plus-v4.blend) ·
-[Portable GLB](out/inside/tdeck-plus-v4.glb)
+Enclosure review gallery (`out/inside/index.html`) ·
+Landscape MP4 (`out/inside/inside-16x9-render.mp4`) ·
+Vertical MP4 (`out/inside/inside-9x16-render.mp4`) ·
+Packed v4 master (`out/inside/tdeck-plus-v4.blend`) ·
+Portable GLB (`out/inside/tdeck-plus-v4.glb`)
 
 ## Brain, Radio, GPS
 
@@ -134,11 +136,11 @@ SX1262 LoRa module and MIA-M10Q daughterboard. The v3 model adds shield seams,
 open connector housings, solder fillets, annular RF sockets and a higher resolution
 GPS surface, while preserving the approved exterior.
 
-[Macro review gallery](out/macro/index.html) ·
-[Landscape MP4](out/macro/macro-16x9-render.mp4) ·
-[Vertical MP4](out/macro/macro-9x16-render.mp4) ·
-[Packed v3 master](out/macro/tdeck-plus-v3.blend) ·
-[Portable GLB](out/macro/tdeck-plus-v3.glb) ·
+Macro review gallery (`out/macro/index.html`) ·
+Landscape MP4 (`out/macro/macro-16x9-render.mp4`) ·
+Vertical MP4 (`out/macro/macro-9x16-render.mp4`) ·
+Packed v3 master (`out/macro/tdeck-plus-v3.blend`) ·
+Portable GLB (`out/macro/tdeck-plus-v3.glb`) ·
 [Macro geometry and motion notes](macro-pass.md)
 
 Rebuild with `sh video/tdeck-anatomy/render-macro.sh`. For preview frames only:
@@ -180,10 +182,10 @@ speaker and ceramic GPS antenna; the 2000 mAh pouch battery lifts out, exposing
 the populated PCB and MIA-M10Q daughterboard. It uses the manufacturer's FCC
 internal photographs and keeps the approved 59-mesh exterior intact.
 
-[Plus review gallery](out/plus/index.html) ·
-[Landscape MP4](out/plus/plus-16x9-render.mp4) ·
-[Vertical MP4](out/plus/plus-9x16-render.mp4) ·
-[Packed Plus master](out/plus/tdeck-plus-v2.blend) ·
+Plus review gallery (`out/plus/index.html`) ·
+Landscape MP4 (`out/plus/plus-16x9-render.mp4`) ·
+Vertical MP4 (`out/plus/plus-9x16-render.mp4`) ·
+Packed Plus master (`out/plus/tdeck-plus-v2.blend`) ·
 [Sources, accuracy and motion notes](plus-pass.md)
 
 Both formats are 12-second silent inserts. The photographed M10Q GNSS variant
@@ -357,12 +359,12 @@ The scripts, reference assets, provenance and study are the reproducible source.
 
 ## Completed batch, 16 October 2026
 
-[Open the local review gallery](out/index.html).
+Open the local review gallery (`out/index.html`).
 
 | Film | Landscape | Vertical |
 | --- | --- | --- |
-| Exploded assembly | [1920 × 1080 MP4](out/assembly-16x9-render.mp4) | [1080 × 1920 MP4](out/assembly-9x16-render.mp4) |
-| Board close-up | [1920 × 1080 MP4](out/board-16x9-render.mp4) | [1080 × 1920 MP4](out/board-9x16-render.mp4) |
+| Exploded assembly | 1920 × 1080 MP4 (`out/assembly-16x9-render.mp4`) | 1080 × 1920 MP4 (`out/assembly-9x16-render.mp4`) |
+| Board close-up | 1920 × 1080 MP4 (`out/board-16x9-render.mp4`) | 1080 × 1920 MP4 (`out/board-9x16-render.mp4`) |
 
 All four exports passed the checks above: 360 frames, 12 seconds, 30 fps,
 H.264, YUV 4:2:0, BT.709 and no audio. The review used six extracted frames per
@@ -370,7 +372,7 @@ film plus larger checks of the component labels. Landscape and portrait callouts
 were adjusted to clear the case and the photographed components. This was frame
 and stream validation, not a claimed mechanical collision audit.
 
-The [packed Blender master](out/tdeck-anatomy-v1.blend) and four animated variants
+The packed Blender master (`out/tdeck-anatomy-v1.blend`) and four animated variants
 are editable. Clean `.raw.mp4` exports are linked from the gallery. Keep the
 reconstruction context when using them in a longer edit. Macro surface lettering
 is limited by the original photograph's resolution.

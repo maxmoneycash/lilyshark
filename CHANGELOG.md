@@ -11,7 +11,7 @@ pre-release, so versions are dates, not semver.
   identity. Swapped, withdrawn and shared keys, forged signatures, rewritten
   messages, packets under your own node number, two radios on one number, and
   floods of invented nodes. It listens only. It tells a forged signature from one
-  the radio damaged. See `docs/identity-watch.md`. Not yet run on hardware.
+  the radio damaged. See `docs/security/identity-watch.md`. Not yet run on hardware.
 - Verification of Meshtastic 2.8 packet signatures, checked against Meshtastic's
   own test data.
 
@@ -19,6 +19,15 @@ pre-release, so versions are dates, not semver.
 - Ed25519 signature checks run their two multiplications in one shared pass,
   which halves their cost. The verdict is the same for every input, which was
   checked against the old code on 66,000 random and hostile signatures.
+- The repository is laid out by part. The firmware is a project of its own in
+  `firmware/`, so PlatformIO runs with `-d firmware`. `analysis/` is now
+  `research/`, and the docs are grouped into guides, reference, security, Shelby
+  and development. After updating a checkout, run
+  `scripts/maps/embed_map_tiles.py` again if you use baked map tiles.
+- The firmware's main file, 18,429 lines long, is split into 56 parts in
+  `firmware/src/app/`. The compiled firmware is unchanged.
+- The simulator works out its own build flags, so it builds on Linux without
+  editing `platformio.ini`. `scripts/run_simulator.sh` builds and opens it.
 
 ### Fixed
 - A forged announcement could replace the key the deck seals private messages

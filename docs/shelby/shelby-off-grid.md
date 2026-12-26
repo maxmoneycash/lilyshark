@@ -164,9 +164,9 @@ firmware/src/shelby/shelby_pointer_decoder.cpp        finds pointers inside capt
 webapp/src/lib/lscap.ts                      the same format, read in TypeScript
 ```
 
-![ShelbyPointer 82-byte wire format: magic SHLB, version, flags, 32-byte blob commitment, 32-byte owner account address, blob size, expiry, chunk index, and chunk count, all little-endian](../../design/diagrams/shelby-pointer-format.svg)
+![ShelbyPointer 82-byte wire format: magic SHLB, version, flags, 32-byte blob commitment, 32-byte owner account address, blob size, expiry, chunk index, and chunk count, all little-endian](../media/diagrams/shelby-pointer-format.svg)
 
-![Open stack from LILYGO T-Deck hardware through open radio protocols, Lilyshark firmware, the Shelby pointer convention, and Shelby storage on Aptos to the Lilyshark webapp](../../design/diagrams/stack.svg)
+![Open stack from LILYGO T-Deck hardware through open radio protocols, Lilyshark firmware, the Shelby pointer convention, and Shelby storage on Aptos to the Lilyshark webapp](../media/diagrams/stack.svg)
 
 An interactive 3D walkthrough of this flow — the T-Deck, the mesh, the pointer in flight, and the Shelby resolution — ships with the webapp and is served at `/demo` on its deployment, from [webapp/public/demo](../../webapp/public/demo). It includes a scripted record mode; [DEMO.md](../development/demo.md) is the matching video production guide.
 

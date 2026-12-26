@@ -1,86 +1,59 @@
-# Lilyshark design guidance
+# Design guidance
 
-The user requested Apple Design and Appllama on 2026-09-08. Read the full skills
-when applying them; this document preserves the project decisions and verified
-sources between sessions. It does not imply that a model has permanent memory.
+The decisions behind the map and the apps, so that a change on one platform still
+fits the other.
 
-## Verified skills
+## Direction
 
-All installed skill files and bundled references matched their upstream revision
-byte for byte on 2026-09-08. Existing installations were preserved.
+- The map, navigation, controls and detail views are Lilyshark's own, built in
+  SwiftUI and MapKit on Apple platforms and React and Leaflet on the web. Don't
+  embed another product's site or copy its interface.
+- Other people's data can be shown when we have access to it, with the credit it
+  asks for. If it is refused or missing, say so in a way that helps.
+- A measurement means the same thing on every platform. How it is shown can
+  differ: a sheet on an iPhone can be a side panel on a desktop.
+- The web keeps its pink terminal look. The iOS app uses the shared `Design`
+  tokens.
 
-| Skill | Official source | Verified revision | Installed directory |
-| --- | --- | --- | --- |
-| Apple Design | [emilkowalski/skills](https://github.com/emilkowalski/skills/tree/main/skills/apple-design) | `d23d7f88a2e21c9e4b1418c7abe420f5c1052ba7` | `~/.agents/skills/apple-design/` and `~/.codex/skills/apple-design/` |
-| Appllama App Design | [Appllama/appllama-skills](https://github.com/Appllama/appllama-skills/tree/main/skills/appllama-app-design-skill) | `dd5caaec3d5d50ad7fc0324da238119c6b7c3707` | `~/.agents/skills/appllama-app-design-skill/` and `~/.codex/skills/appllama-app-design-skill/` |
-| Appllama Usage | [Appllama/appllama-skills](https://github.com/Appllama/appllama-skills/tree/main/skills/appllama-usage) | `dd5caaec3d5d50ad7fc0324da238119c6b7c3707` | `~/.agents/skills/appllama-usage/` and `~/.codex/skills/appllama-usage/` |
+## The map
 
-Appllama's research MCP was not available in this session. Its app design skill
-works independently. Do not claim its screen library was researched. Read
-`appllama-usage` before using that service if it becomes available.
+- The map gets most of the screen. Layers, filters and search are a small set of
+  controls that stay put, and opening details never moves the map.
+- The same action has the same words on both platforms. Advanced controls sit one
+  level down.
+- Keep these apart: the connected radio, the phone's own position, positions
+  nodes have sent, recorded samples, and outside observations. A missing position
+  is something to explain, not a sign that a radio is off the mesh.
+- Show how old data is. Separate what was measured from distance that was
+  calculated and reach that was estimated. A straight line must not look like a
+  verified route.
+- One accent colour for actions, one neutral palette, and the existing corners and
+  spacing. Colours for signal and warnings always come with text or a symbol. No
+  decorative gradients, glows, emoji or glass cards.
+- Numbers line up. Long node names wrap or are cut on purpose. Ids and values that
+  people need can be copied.
+- Every control is at least 44 points, or 44 pixels on the web, even when what you
+  see is smaller. Icon buttons have names for screen readers, and the keyboard
+  focus is visible.
+- Respond at once and let gestures be interrupted. Don't animate a number somebody
+  is reading. Respect reduced motion and reduced transparency.
+- Keep showing useful data while new data loads. Design the loading, empty,
+  refused, offline, partial and error states along with the full one.
 
-## Product direction
+### Map controls are compact
 
-Lilyshark owns the map, navigation, controls, and detail views. Build coverage
-capabilities into SwiftUI/MapKit and React/Leaflet. Do not embed a competitor's
-site, reproduce its interface, or add competitor branding to the product.
-External datasets may be used through authorized access with their required
-attribution. A denied or absent dataset must produce an honest, useful state.
+Sources are small segmented controls floating over the map. Tall filled buttons, a
+solid navigation strip, a large search card and heavy map circles were all tried
+and turned down. The finished look is the light theme with pink accents.
 
-Keep capabilities and measurement meanings aligned across iOS and web. Adapt
-presentation to each platform: a native sheet on iPhone may become an adjacent
-detail panel on desktop. Keep the established pink terminal identity on the web
-and the existing semantic theme and Design tokens on iOS. These skills do not
-authorize replacing the stack with Expo or introducing a different visual brand.
+Public keys and exact coordinates sit behind a disclosure. The map keeps its
+position when you change source, and the selected marker is obvious. A city name in
+the heading must not suggest that a map you have moved is still centred there.
 
-## Map design rules
+## Before calling a change done
 
-- Give the map the main surface. Group layers, filters, and search into a small
-  set of stable controls. Opening details must preserve the user's map position.
-- Use the same words for the same actions on both platforms. Put advanced
-  controls one level deeper without hiding the common path.
-- Distinguish the connected radio, phone location, received node positions,
-  recorded samples, and external observations. Missing coordinates are a state
-  to explain; they are not evidence that a radio is absent from the mesh.
-- Display data age and distinguish measured reception from calculated distance
-  or estimated reach. Do not make a straight line imply a verified route.
-- Keep one action accent, one neutral palette, and existing radius/spacing
-  scales. Signal and warning colors communicate data, accompanied by text or
-  symbols. Do not add decorative gradients, glows, emoji controls, or glass cards.
-- Use platform typography and stable numeric alignment. Let longer node names
-  wrap or truncate intentionally. Make useful identities and values copyable.
-- Use native SwiftUI controls and existing accessible web primitives. Every
-  touch control needs at least a 44-point or 44-pixel target. Icon buttons need
-  accessible names, and browser controls need visible keyboard focus.
-- Give feedback immediately. Keep gestures interruptible. Use platform motion
-  for frequent actions; do not animate values people are reading. Honor reduced
-  motion and use opaque surfaces when reduced transparency requires them.
-- Preserve useful cached content during refresh. Design loading, empty, denied,
-  offline, partial-data, and error states along with the populated map.
-
-### User correction: compact map controls
-
-The user rejected the tall filled source buttons, opaque navigation strip,
-oversized search card and dominant map circles. Source tabs must be compact
-segmented controls floating over the map. Keep Lilyshark's light theme and pink
-accents as the finished presentation; the user explicitly rejected changing
-the app to a dark theme. Restore any temporary QA theme setting before handing
-back the preview. Use neutral map surfaces, keep the
-accent for meaningful selection, and prevent terminal hover/raised-key styles
-from leaking into map controls. The visible face may be smaller than its touch
-target. Keep public keys and detailed coordinates in a disclosure, preserve
-camera position between sources, and show a clear selected marker. A static
-city heading must not imply that a panned map is still centered on that city.
-
-## Verification required before claiming completion
-
-Inspect the running iPhone and desktop/mobile web layouts. Exercise every new
-control, filtering and detail dismissal, keyboard focus, long names, missing
-positions, empty data, network failure, and cache restoration. Check light/dark
-themes, larger text, safe areas, and reduced motion. Review whole interaction
-flows in motion; screenshots establish layout but cannot establish smoothness.
-Do not claim measured frame rates or hardware radio visibility from a simulator.
-
-Use the currently authorized tooling: Argent for native simulator interaction,
-and Arc through Playwriter for local browser automation. The source skills'
-example commands do not override those session rules.
+Look at it running on an iPhone and in the web app at desktop and phone sizes. Try
+every new control, filtering and closing details, keyboard focus, long names,
+missing positions, no data, no network, and coming back with cached data. Check
+light and dark, larger text and safe areas. Watch the whole flow move, because a
+screenshot can show a layout but not whether it feels smooth.

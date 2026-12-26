@@ -1,0 +1,13 @@
+# Written by a script, or copied in from another project. GitHub leaves these out
+# of the language bar and folds them in a diff.
+webapp/public/docs/**                  linguist-generated
+webapp/public/flash/install-button.js  linguist-vendored
+webapp/public/demo/vendor/**           linguist-vendored
+webapp/css/dist/**                     linguist-vendored
+firmware/src/fonts/**                  linguist-generated
+firmware/src/ui/assets/**              linguist-generated
+firmware/include/lilyshark/ui/assets/** linguist-generated
+design/ios6-lab/**                     linguist-documentation
+
+# The firmware's headers are C++, not C.
+firmware/**/*.h                        linguist-language=C++

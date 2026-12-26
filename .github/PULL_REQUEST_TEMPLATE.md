@@ -7,8 +7,8 @@
 <!-- Which of these ran, and the result:
      - scripts/test_all.sh (host-only or full)
      - webapp: npm test / npm run build
-     - firmware: platformio run -e t-deck
-     - simulator: platformio run -e simulator, --render-test -->
+     - firmware: scripts/build_release.sh
+     - simulator: scripts/run_simulator.sh --render-test -->
 
 ## Wire formats
 

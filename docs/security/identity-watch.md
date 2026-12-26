@@ -9,8 +9,8 @@ hold.
 It is not in the published firmware image yet. Build the firmware from source to
 get it.
 
-![WATCH, listing a node that is using your number, a swapped key and a rewritten message](../../design/previews/firmware/watch.png)
-![One finding opened: what was heard, and what to do](../../design/previews/firmware/watch-detail.png)
+![WATCH, listing a node that is using your number, a swapped key and a rewritten message](../media/screens/watch.png)
+![One finding opened: what was heard, and what to do](../media/screens/watch-detail.png)
 
 ## The problem
 

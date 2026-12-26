@@ -51,6 +51,8 @@ class DocsSyncTest(unittest.TestCase):
                 self.assertIn(b"<svg", head, f"{dest_rel} is not an SVG")
             elif dest_rel.endswith(".png"):
                 self.assertTrue(head.startswith(b"\x89PNG\r\n"), f"{dest_rel} is not a PNG")
+            elif dest_rel.endswith(".jpg"):
+                self.assertTrue(head.startswith(b"\xff\xd8\xff"), f"{dest_rel} is not a JPEG")
             else:
                 self.fail(f"{dest_rel}: no signature check for this asset type")
             self.assertEqual(

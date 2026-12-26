@@ -18,6 +18,30 @@
     "source": "docs/guide/hardware.md"
   },
   {
+    "id": "using-the-deck",
+    "title": "Using the deck",
+    "path": "/docs/guide/using-the-deck.md",
+    "source": "docs/guide/using-the-deck.md"
+  },
+  {
+    "id": "identity-watch",
+    "title": "WATCH: is that node who it says it is?",
+    "path": "/docs/security/identity-watch.md",
+    "source": "docs/security/identity-watch.md"
+  },
+  {
+    "id": "captures",
+    "title": "Captures and screenshots",
+    "path": "/docs/guide/captures.md",
+    "source": "docs/guide/captures.md"
+  },
+  {
+    "id": "protocols",
+    "title": "Protocols and radio profiles",
+    "path": "/docs/reference/protocols.md",
+    "source": "docs/reference/protocols.md"
+  },
+  {
     "id": "architecture",
     "title": "Architecture",
     "path": "/docs/reference/architecture.md",
@@ -37,13 +61,13 @@
   },
   {
     "id": "shelby-pointer-format",
-    "title": "Shelby off-grid pointer format (`SHLB`)",
+    "title": "Shelby off-grid pointer format (SHLB)",
     "path": "/docs/reference/shelby-pointer-format.md",
     "source": "docs/reference/shelby-pointer-format.md"
   },
   {
     "id": "lilyshark-capture-format",
-    "title": "Lilyshark capture format (`.lscap`)",
+    "title": "Lilyshark capture format (.lscap)",
     "path": "/docs/reference/lilyshark-capture-format.md",
     "source": "docs/reference/lilyshark-capture-format.md"
   },

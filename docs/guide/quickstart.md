@@ -50,12 +50,11 @@ script on every push.
 ## 5. Drive the firmware UI without a device (3 minutes)
 
 ```sh
-uvx --from platformio==6.1.19 platformio run -e simulator
-.pio/build/simulator/program
+./scripts/run_simulator.sh
 ```
 
 The full product shell and analyzer run with deterministic moving synthetic RF
-telemetry. `--render-test` compares every screen's framebuffer against checked-in
+telemetry. It needs `uv` and SDL2; see [building](../development/building.md). `--render-test` compares every screen's framebuffer against checked-in
 expectations, `--animation-test` proves the live data regions move, and
 `scripts/simulator/run_ui_demo.sh` drives the complete recording tour.
 

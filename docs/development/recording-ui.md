@@ -74,19 +74,18 @@ seconds, then returns to the splash and repeats. The window title shows the
 current step and `NN/87` progress.
 
 Leave the keyboard and mouse alone during a scripted pass. Manual input changes
-the state expected by later steps. For free exploration, build once and launch
-the regular simulator:
+the state expected by later steps. For free exploration, open the
+regular simulator:
 
 ```sh
-uvx --with pip==25.2 --with intelhex==2.3.0 --from platformio==6.1.19 \
-  platformio run -e simulator
-.pio/build/simulator/program
+./scripts/run_simulator.sh
 ```
 
 Arrow keys or the T-Deck trackball move the selection. Enter or a trackball
 press opens it. Escape or Backspace goes back. The main shortcuts are `M` or
 `0` for Home, `P` for Radio Profiles, `?` for Help, `1` through `7` for the
-primary analyzers, `8` for Settings, `9` for Protocols, and `T` for Timeline.
+primary analyzers, `8` for Settings, `9` for Protocols, `T` for Timeline, and `W`
+for Watch.
 Press `X` on Traffic to open its filter. Mouse clicks work in the simulator.
 
 ## Record one pass on macOS

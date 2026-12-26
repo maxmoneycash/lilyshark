@@ -115,4 +115,4 @@ Portrait SHA-256:
 The preservation report confirms that all eight earlier finished videos are
 unchanged and the viewer's v4 GLB is identical to the assembled master export.
 Reports and extracted frames live in `out/inside/`; the combined local library
-is `out/library.html`. Daytime continuation is recorded in [day-pass.md](day-pass.md).
+is `out/library.html`.

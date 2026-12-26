@@ -65,7 +65,7 @@ sentinel is handled separately from coordinate validation.
 The documented regional API does not provide an individual ping history,
 verified per-packet routes, or a contribution/upload endpoint. These are not
 invented from the aggregate cells. An authorized regional credential has not
-been provided in this session, so live grid ingestion has been exercised with
+been provided yet, so live grid ingestion has been exercised with
 synthetic contract fixtures rather than claimed as a working production feed.
 
 ## What remains external
@@ -117,7 +117,7 @@ initialized both existing tables and the coverage cache, the unconfigured feed
 returned `503`, unsupported methods returned `405` with `Allow: GET`, and the
 existing health route returned `200` against a local test indexer. Both local
 servers were stopped afterward. Live provider access and backend deployment
-remain unverified in this session.
+are still unverified.
 
 ### Required external checks
 

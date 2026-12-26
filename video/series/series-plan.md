@@ -39,7 +39,7 @@ Companion documents: [editing preferences](editing-preferences.md) and [shoot sh
 
 **One-node alternative:** Explain the connection with a diagram and say “This is the setup for a two-radio test.” Do not edit in an unrelated incoming message as the result.
 
-Technical basis: [Meshtastic radio configuration](https://meshtastic.org/docs/configuration/radio/lora/) and the project's [hardware status](../../README.md#project-status). The current repository reports two-device exchanges; this episode still needs its own recorded attempt.
+Technical basis: [Meshtastic radio configuration](https://meshtastic.org/docs/configuration/radio/lora/) and the project's [hardware status](../../docs/development/status.md). The current repository reports two-device exchanges; this episode still needs its own recorded attempt.
 
 ## 02 · What LoRa does, and what Meshtastic adds
 
@@ -53,7 +53,7 @@ Technical basis: [Meshtastic radio configuration](https://meshtastic.org/docs/co
 
 **Accuracy note:** A device can run different firmware or support different profiles without participating in every network simultaneously. Reticulum is not limited to LoRa. GPS provides positioning; it is not a transport carrying the chat in this setup. Lilyshark's live MeshCore and RNode paths remain unverified according to the current README.
 
-Technical basis: [Lilyshark protocol coverage and profile boundaries](../../README.md#protocol-coverage). Show only the available hardware; the diagram covers the other systems.
+Technical basis: [Lilyshark protocol coverage and profile boundaries](../../docs/reference/protocols.md). Show only the available hardware; the diagram covers the other systems.
 
 ## 03 · How a message gets another hop
 
@@ -95,7 +95,7 @@ Technical basis: [LoRa configuration](https://meshtastic.org/docs/configuration/
 
 **Accuracy note:** Do not invent a universal “good SNR” threshold. On relayed traffic, these RF measurements describe the last received radio transmission, not the entire journey from the original sender.
 
-Technical basis: [Semtech's explanation of sensitivity and negative SNR](https://blog.semtech.com/long-range-with-lora), plus Lilyshark's [RF metadata and packet inspector](../../README.md#what-lilyshark-shows).
+Technical basis: [Semtech's explanation of sensitivity and negative SNR](https://blog.semtech.com/long-range-with-lora), plus Lilyshark's [RF metadata and packet inspector](../../docs/guide/using-the-deck.md#screens).
 
 ## 06 · Does moving the antenna help here?
 
@@ -141,7 +141,7 @@ Technical basis: [Semtech's modem-parameter FAQ](https://www.semtech.com/design-
 
 **Optional later insert:** Demonstrate saving and reopening a real capture. The README marks microSD writes as untested on hardware, so check that path before filming it as working. Native `.lscap` can retain synthetic provenance; LoRaTap PCAP intentionally skips synthetic frames and has bandwidth-representation limits. Do not turn a sample into apparent over-air PCAP evidence.
 
-Technical basis: [Lilyshark protocol coverage](../../README.md#protocol-coverage), [capture formats](../../README.md#capture-files-and-screenshots), and [Meshtastic encryption](https://meshtastic.org/docs/overview/encryption/).
+Technical basis: [Lilyshark protocol coverage](../../docs/reference/protocols.md), [capture formats](../../docs/guide/captures.md), and [Meshtastic encryption](https://meshtastic.org/docs/overview/encryption/).
 
 ## 09 · What a spectrum scan tells you
 
@@ -155,7 +155,7 @@ Technical basis: [Lilyshark protocol coverage](../../README.md#protocol-coverage
 
 **Accuracy note:** The current README says physical scan recovery is unverified. A code path or simulated animation does not establish that it worked on the device. A frequency sweep samples over time; it does not capture every frequency simultaneously. Do not call scan energy “all the Meshtastic messages nearby.”
 
-Technical basis: [Lilyshark radio capture and spectrum scanning](../../README.md#radio-capture-and-spectrum-scanning) and [radio service implementation](../../firmware/src/device/radio_service.cpp).
+Technical basis: [Lilyshark radio capture and spectrum scanning](../../docs/reference/protocols.md#spectrum-scanning) and [radio service implementation](../../firmware/src/device/radio_service.cpp).
 
 ## 10 · The bug that made my radio stop hearing
 

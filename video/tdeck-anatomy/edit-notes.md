@@ -1,6 +1,6 @@
 # Using the anatomy inserts
 
-Choose the native landscape or portrait file from the [library](out/library.html).
+Choose the native landscape or portrait file from the library (`out/library.html`).
 The portrait shots have their own camera paths and part arrangements. Use the
 captioned MP4 when its explanation fits the sentence, or `.raw.mp4` when adding
 your own labels. All files are silent; they do not replace or process your voice.

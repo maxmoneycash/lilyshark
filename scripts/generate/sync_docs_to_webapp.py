@@ -16,12 +16,13 @@ Usage: python3 scripts/generate/sync_docs_to_webapp.py
 from __future__ import annotations
 
 import json
+import posixpath
+import re
 import shutil
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEST = REPO_ROOT / "webapp" / "public" / "docs"
-
 
 
 def published(source: str) -> str:
@@ -41,6 +42,10 @@ DOCS = [
         ("docs/guide/what-you-can-see.md", "what-you-can-see"),
         ("docs/guide/quickstart.md", "quickstart"),
         ("docs/guide/hardware.md", "hardware"),
+        ("docs/guide/using-the-deck.md", "using-the-deck"),
+        ("docs/security/identity-watch.md", "identity-watch"),
+        ("docs/guide/captures.md", "captures"),
+        ("docs/reference/protocols.md", "protocols"),
         ("docs/reference/architecture.md", "architecture"),
         ("docs/shelby/why-shelby.md", "why-shelby"),
         ("docs/shelby/shelby-off-grid.md", "shelby-off-grid"),
@@ -56,25 +61,28 @@ DOCS = [
     ]
 ]
 
-# Images those pages embed.
+def images_in(source: str) -> list[str]:
+    """Repository paths of the pictures a page shows."""
+    text = (REPO_ROOT / source).read_text(encoding="utf-8")
+    found = re.findall(r"!\[[^\]]*\]\(([^)\s]+)", text) + re.findall(r"<img[^>]+src=\"([^\"]+)\"", text)
+    return [
+        posixpath.normpath(posixpath.join(posixpath.dirname(source), target))
+        for target in found
+        if "://" not in target
+    ]
+
+
+# Every picture those pages show, published beside them.
 ASSETS = [
     (source, published(source))
-    for source in [
-        "docs/media/tdeck-onboarding-night.png",
-        "docs/media/tdeck-about-night.png",
-        "docs/media/tdeck-traffic-live-night.png",
-        "research/chart_pointer_capacity.svg",
-        "research/chart_shelby_storage.svg",
-        "research/chart_airtime_cost.svg",
-        "research/chart_blob_sizes.svg",
-    ]
+    for source in sorted({image for doc, _id, _dest in DOCS for image in images_in(doc)})
 ]
 
 
 def title_of(markdown: str, fallback: str) -> str:
     for line in markdown.splitlines():
         if line.startswith("# "):
-            return line[2:].strip()
+            return line[2:].strip().replace("`", "")
     return fallback
 
 
@@ -97,8 +105,6 @@ def main() -> int:
 
     for src_rel, dest_rel in ASSETS:
         src = REPO_ROOT / src_rel
-        if not src.exists():
-            continue
         dest = DEST / dest_rel
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, dest)

@@ -7,7 +7,7 @@ protocol decoder, and can save `.lscap` and LoRaTap PCAP files to microSD. The
 web analyzer opens captures, inspects packets, and compares two captures.
 
 The code for several capabilities is complete enough to build and test on a
-host, but a build is not a field result. The [README status table](../../README.md#project-status)
+host, but a build is not a field result. The [project status](../development/status.md)
 records what was observed on two physical T-Decks and what still needs a
 physical check. In particular, microSD writes, scan recovery, calibrated touch,
 and live MeshCore and RNode reception remain unverified on hardware.

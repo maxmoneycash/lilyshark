@@ -1,6 +1,6 @@
 # Flashing Lilyshark on a LILYGO T-Deck
 
-Lilyshark currently ships as developer-alpha firmware. The repository produces deterministic ESP32-S3 images and checksums from the same checkout, host, and pinned toolchain. GitHub Actions on `ubuntu-24.04` is the canonical release environment. The current build has not yet completed a physical T-Deck smoke test, so read the [hardware validation boundary](../../README.md#project-status) before installing it.
+Lilyshark currently ships as developer-alpha firmware. The repository produces deterministic ESP32-S3 images and checksums from the same checkout, host, and pinned toolchain. GitHub Actions on `ubuntu-24.04` is the canonical release environment. Parts of it have not been tried on hardware yet, so read [what has and hasn't been proven](../development/status.md) before installing it.
 
 ## What you need
 

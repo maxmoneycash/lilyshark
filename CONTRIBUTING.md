@@ -1,18 +1,19 @@
 # Contributing
 
-## Repository layout
+## Where things are
 
-| Path | What lives there |
+| Folder | What is in it |
 | --- | --- |
-| `firmware/src/`, `firmware/include/lilyshark/` | Firmware: device runtime, decoders, exports, views, Shelby pointer |
-| `firmware/src/app/` | The app: state, screens, input, the deck's radio and link, and the desktop simulator |
-| `test/` | Host tests — one directory per component, C++ and Python |
-| `scripts/` | Host tooling (`lscap.py`, `shelby_pointer.py`, builds, release) |
-| `docs/` | Format specifications and architecture notes |
-| `samples/` | Deterministic demo captures |
-| `webapp/` | Vite + React analyzer and Shelby network explorer (see `webapp/README.md`) |
-| `design/ios6-lab/` | Isolated 320×240 iOS 6 UI lab (not firmware) |
-| `firmware/boards/`, `platformio.ini` | PlatformIO targets: `t-deck` (device) and `simulator` (host) |
+| [`firmware/`](firmware/README.md) | The T-Deck firmware, the desktop simulator, and their C++ tests |
+| [`webapp/`](webapp/README.md) | The web analyzer: Vite, React and TypeScript |
+| [`ios/`](ios/README.md) | The iOS, macOS and watchOS app |
+| [`scripts/`](scripts/README.md) | Tools for people at the top, tools for the build in folders, and the Python tests |
+| [`docs/`](docs/README.md) | Guides, protocol and format references, security notes |
+| [`samples/`](samples/README.md) | Demo captures, the same bytes every time |
+| [`research/`](research/README.md) | The network models and their results |
+| [`contracts/`](contracts/) | The Move contracts |
+| [`design/`](design/README.md) | Logo, early screen studies, and an interface lab |
+| [`video/`](video/tdeck-anatomy/README.md) | The films and the series |
 
 ## Ground rules
 
@@ -30,9 +31,9 @@
   vectors live in the format docs (`docs/`) and are asserted by every
   implementation. Changing a format means changing the spec, the vector,
   and all implementations in the same change.
-- **Python tests use `unittest` discovery.** Add a `test/<name>/test_*.py`
-  directory and one `discover` line in `scripts/test_all.sh`, next to the
-  existing suites.
+- **Tests are found by folder.** A C++ test is a folder in `firmware/test/` and an
+  entry in `firmware/test/host_tests.sh`. A Python test is
+  `scripts/tests/<name>/test_*.py`, and needs no registering.
 - **Keep app controls consistent.** Native actions use the shared mesh button
   styles; web actions use the shared button classes. Check 44-point native and
   44-pixel mobile web targets, narrow layouts, and larger text. Labels and
@@ -44,25 +45,24 @@
 
 ## Everyday commands
 
-The icon checks require Pillow and `rsvg-convert`. On Ubuntu, install
-`python3-pil librsvg2-bin` along with `libsdl2-dev`. On macOS, install
-`librsvg` with Homebrew and Pillow in the Python environment used for tests.
-The host gate also builds the macOS app when Xcode is available.
-
 ```sh
-./scripts/test_all.sh --host-only        # host tests only (fast)
-./scripts/test_all.sh                    # + simulator & t-deck builds, factory check
-uvx --from platformio==6.1.19 platformio run -e simulator
-uvx --from platformio==6.1.19 platformio run -e t-deck
-cd webapp && npm test && npm run build   # webapp tests and production build
+./scripts/run_simulator.sh               # the deck's interface, in a window
+./scripts/test_all.sh --host-only        # every test that needs no firmware build
+./scripts/test_all.sh                    # those, the simulator and the firmware
+cd webapp && npm test && npm run build   # the web app
 ```
+
+[Building and testing](docs/development/building.md) has the setup. The icon
+checks also need Pillow and `rsvg-convert`: `python3-pil librsvg2-bin` on Ubuntu,
+or `librsvg` from Homebrew on a Mac. On a Mac with Xcode, the host tests build the
+macOS app too.
 
 ## Pull requests
 
 - Keep changes scoped: a bug fix is not a cleanup pass.
 - Match the surrounding code's conventions rather than importing new ones.
-- Update the doc that describes what you changed — formats in `docs/`,
-  workflow in this file, user-facing behavior in the README.
+- Update the page that describes what you changed: keys and screens in
+  `docs/guide/using-the-deck.md`, formats in `docs/reference/`, workflow here.
 - If you touch a wire format, say so in the PR description and point at the
   updated golden vector.
 - CI runs `scripts/test_all.sh` on every push; it must be green.
