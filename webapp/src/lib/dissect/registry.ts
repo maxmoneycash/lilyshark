@@ -1,7 +1,7 @@
 /**
  * Dissector registry — port of firmware/src/core/decoder_registry.cpp plus the
- * firmware's registration order in firmware/src/sim_main.cpp: Meshtastic, MeshCore,
- * Reticulum, then the Shelby pointer decoder last.
+ * firmware's registration order in firmware/src/app/device/setup.h: Meshtastic,
+ * MeshCore, Reticulum, then the Shelby pointer decoder last.
  *
  * Decoding is profile-gated exactly as in the firmware: each protocol decoder
  * only engages when the radio profile's protocol hint names it, so unrelated

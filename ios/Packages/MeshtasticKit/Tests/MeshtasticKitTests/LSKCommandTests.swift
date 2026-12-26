@@ -3,8 +3,9 @@
 //  MeshtasticKitTests
 //
 //  The host-to-deck half. Each expected string is the literal the firmware's
-//  strcmp / strncmp branch in firmware/src/sim_main.cpp compares against, so a typo here
-//  is a test failure rather than a command the deck silently ignores.
+//  strcmp / strncmp branch in firmware/src/app/device/link_commands.h compares
+//  against, so a typo here is a test failure rather than a command the deck
+//  silently ignores.
 //
 
 import Foundation

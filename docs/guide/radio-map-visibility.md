@@ -26,13 +26,13 @@ access and is not a substitute for a working radio link.
 
 | Condition in this checkout | Consequence | Code reference |
 | --- | --- | --- |
-| With no saved profile, the first preset is Meshtastic US LongFast: 906.875 MHz, 250 kHz, SF11, CR4/5. A saved profile is restored on boot. | A fresh device is not listening to MeshCore merely because the hardware supports it. The actual profile must be read from the device. | `firmware/src/core/builtin_profiles.cpp:43`; `firmware/src/sim_main.cpp:16620` |
-| MeshCore presets are 910.525 MHz / 62.5 kHz / SF7 / CR4/5 and legacy 915 MHz / 250 kHz / SF10 / CR4/5. | These are built-in choices, not proof of current Oakland network settings. The selected PHY must match nearby peers. | `firmware/src/core/builtin_profiles.cpp:48` |
-| MeshCore transmission is blocked during simulation, before radio initialization, on another protocol's profile, or without a persisted identity. | A running UI and synthetic packets do not establish real transmission. Specific failure reasons appear in the event/USB path. | `firmware/src/sim_main.cpp:16787` |
-| The signed advert identifies this radio as `Chat`, with its own name. | This is a companion identity, not a claim to operate as repeater infrastructure. | `firmware/src/sim_main.cpp:16817` |
-| An automatic advert is zero-hop; attempts are spaced 900,000 ms apart after the first one. | Direct listeners may discover it. Repeaters do not forward a zero-hop advert across the region. An unsuccessful first attempt is also paced. | `firmware/src/sim_main.cpp:547`; search `transmit_meshcore_advert(MeshCoreAdvertReach::ZeroHop)` |
-| MeshCore advert coordinates require board GPS enabled, a fix, and valid position. | Starting indoors can yield a name/key without a position. Phone GPS fallback currently serves Meshtastic transmission, not MeshCore adverts. | `firmware/src/sim_main.cpp:16826`; `firmware/src/sim_main.cpp:16891` |
-| The Ed25519 key is persisted in NVS; a monotonic advert-clock floor is reserved before transmission. | A normal reboot preserves identity and replay ordering. The clock is not a verified wall-clock timestamp. Restoring an old identity/clock pair could still make adverts older than a peer's stored copy. | `firmware/src/sim_main.cpp:11085`; `firmware/src/sim_main.cpp:11141`; `firmware/src/sim_main.cpp:11179` |
+| With no saved profile, the first preset is Meshtastic US LongFast: 906.875 MHz, 250 kHz, SF11, CR4/5. A saved profile is restored on boot. | A fresh device is not listening to MeshCore merely because the hardware supports it. The actual profile must be read from the device. | `builtinProfiles` in `firmware/src/core/builtin_profiles.cpp`; `load_saved_profile` in `firmware/src/app/device/storage.h` |
+| MeshCore presets are 910.525 MHz / 62.5 kHz / SF7 / CR4/5 and legacy 915 MHz / 250 kHz / SF10 / CR4/5. | These are built-in choices, not proof of current Oakland network settings. The selected PHY must match nearby peers. | `builtinProfiles` in `firmware/src/core/builtin_profiles.cpp` |
+| MeshCore transmission is blocked during simulation, before radio initialization, on another protocol's profile, or without a persisted identity. | A running UI and synthetic packets do not establish real transmission. Specific failure reasons appear in the event/USB path. | `meshcore_advert_blocker` in `firmware/src/app/device/mesh_transmit.h` |
+| The signed advert identifies this radio as `Chat`, with its own name. | This is a companion identity, not a claim to operate as repeater infrastructure. | `transmit_meshcore_advert` in `firmware/src/app/device/mesh_transmit.h` |
+| An automatic advert is zero-hop; attempts are spaced 900,000 ms apart after the first one. | Direct listeners may discover it. Repeaters do not forward a zero-hop advert across the region. An unsuccessful first attempt is also paced. | `kMeshCoreAdvertMs` in `firmware/src/app/state.h`; its use in `firmware/src/app/device/loop.h` |
+| MeshCore advert coordinates require board GPS enabled, a fix, and valid position. | Starting indoors can yield a name/key without a position. Phone GPS fallback currently serves Meshtastic transmission, not MeshCore adverts. | `transmit_meshcore_advert` and `transmit_meshtastic` in `firmware/src/app/device/mesh_transmit.h` |
+| The Ed25519 key is persisted in NVS; a monotonic advert-clock floor is reserved before transmission. | A normal reboot preserves identity and replay ordering. The clock is not a verified wall-clock timestamp. Restoring an old identity/clock pair could still make adverts older than a peer's stored copy. | `load_or_create_meshcore_identity` and `reserve_meshcore_advert_timestamp` in `firmware/src/app/device/storage.h` |
 | Bluetooth exposes the Meshtastic service and protobuf conversation; USB exposes Lilyshark's `LSK` analyzer protocol. | A MeshCore RF profile does not turn either link into the MeshCore companion UART protocol. A MeshCore-only client may not discover or handshake with this firmware. | `firmware/src/device/tdeck_ble.cpp:129`; `webapp/src/lib/deviceLink.ts:1` |
 
 The zero-hop default and strict per-identity timestamp ordering are also present
@@ -58,8 +58,8 @@ reach just to make a public pin appear.
    sends local BLE self NodeInfo updates when board GPS acquires a fix or its
    coordinates change, at most every five seconds. A full queue retries without
    forgetting the unsent update. Reconnection and GPS reacquisition can send the
-   current fix again. This adds no LoRa transmission. See `firmware/src/sim_main.cpp`,
-   `api_self_node` and `service_ble_api`; decision tests are in
+   current fix again. This adds no LoRa transmission. See
+   `api_self_node` and `service_ble_api` in `firmware/src/app/device/ble_api.h`; decision tests are in
    `firmware/test/meshtastic_api/test_meshtastic_api.cpp`.
 
 3. **Map diagnostics could label defaults as reports.** Both clients now parse
@@ -91,7 +91,8 @@ recorded role/position. Public infrastructure visibility additionally needs an
 observer receipt and region acceptance. Check those independently of Lilyshark's
 local pin. Connecting the USB analyzer is not entirely passive: the existing
 `LSK HELLO` handler can send Meshtastic NodeInfo/position, so do not describe that
-connection as a transmission-free diagnostic (`firmware/src/sim_main.cpp:17215`).
+connection as a transmission-free diagnostic (`handle_analyzer_link_command` in
+`firmware/src/app/device/link_commands.h`).
 
 Verification for these firmware changes: the Meshtastic API host suite passed
 with address/undefined-behavior sanitizers, BLE UUID consistency passed, and the

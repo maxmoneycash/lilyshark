@@ -20,8 +20,8 @@ DESTINATIONS = (
     ROOT / "ios/Resources/TDeck/screens",
 )
 
-# Indices follow run_simulator_render_test in firmware/src/sim_main.cpp. MESSAGES is
-# not part of the existing 42-screen intro; keep its narrative order intact.
+# Indices follow run_simulator_render_test in
+# firmware/src/app/simulator/render_test.h. MESSAGES is not part of the existing 42-screen intro; keep its narrative order intact.
 STATIC_GROUPS = {
     "analyzer": """traffic traffic-filter protocols protocol-detail spectrum
         nodes node-detail packet-detail map survey utilization timeline events""".split(),

@@ -5,7 +5,7 @@
 | Path | What lives there |
 | --- | --- |
 | `firmware/src/`, `firmware/include/lilyshark/` | Firmware: device runtime, decoders, exports, views, Shelby pointer |
-| `firmware/src/sim_main.cpp` | Device entry point and the SDL simulator in one translation unit |
+| `firmware/src/app/` | The app: state, screens, input, the deck's radio and link, and the desktop simulator |
 | `test/` | Host tests — one directory per component, C++ and Python |
 | `scripts/` | Host tooling (`lscap.py`, `shelby_pointer.py`, builds, release) |
 | `docs/` | Format specifications and architecture notes |

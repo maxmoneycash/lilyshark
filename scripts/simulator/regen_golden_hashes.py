@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Regenerate the simulator's golden pixel hashes in firmware/src/sim_main.cpp.
+"""Regenerate the simulator's golden pixel hashes in
+firmware/src/app/simulator/render_test.h.
 
 The render test hashes every screen and compares against expected values
 baked into the source. After a deliberate UI change the expectations must be
@@ -12,8 +13,9 @@ the interaction frames, then the named extras. They are derived from the
 source rather than hardcoded, so adding a screen does not silently shear
 every later array — the mistake this script exists to prevent.
 
-Run from the repository root, after building the simulator:
+Run it after building the simulator:
 
+    scripts/run_simulator.sh --render-test
     python3 scripts/simulator/regen_golden_hashes.py
 """
 from __future__ import print_function
@@ -24,7 +26,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE = ROOT / "firmware" / "src" / "sim_main.cpp"
+SOURCE = ROOT / "firmware" / "src" / "app" / "simulator" / "render_test.h"
 PROGRAM = ROOT / "firmware" / ".pio" / "build" / "simulator" / "program"
 
 ARRAYS = [
@@ -59,10 +61,10 @@ def fill(source, declaration, values):
 
 def main():
     if not PROGRAM.exists():
-        print("build the simulator first: pio run -e simulator", file=sys.stderr)
+        print("build the simulator first: scripts/run_simulator.sh --render-test", file=sys.stderr)
         return 1
     result = subprocess.run([str(PROGRAM), "--render-test"], capture_output=True, text=True,
-                            timeout=600, cwd=ROOT)
+                            timeout=600, cwd=ROOT / "firmware")
     pairs = re.findall(r"render ([A-Z0-9 &/]+): fnv1a=([0-9a-f]{16})", result.stderr)
     if not pairs:
         print("the render test printed no hashes; its output follows:", file=sys.stderr)

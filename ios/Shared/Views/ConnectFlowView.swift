@@ -422,7 +422,7 @@ struct ConnectFlowView: View {
         let heard = contactStore.contacts.count
         return [
             // The firmware chimes and shows PHONE CONNECTED OVER BLUETOOTH on
-            // the link (sim_main.cpp), so the two screens agree out loud.
+            // the link (app/device/ble_api.h), so the two screens agree out loud.
             Step(title: "Reaching the deck",
                  detail: linked && chosen?.kind != .meshCore ? String(localized: "Your deck chimes and shows Phone connected") : nil,
                  done: linked, active: !linked),

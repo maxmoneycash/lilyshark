@@ -5,7 +5,7 @@ from pathlib import Path
 
 
 REPO = Path(__file__).resolve().parents[3]
-SIM = REPO / "firmware/src/sim_main.cpp"
+APP = REPO / "firmware/src/app"
 THEME = REPO / "firmware/include/theme.h"
 PALETTE = REPO / "design/ios6-lab/js/palette.js"
 KIT = REPO / "design/ios6-lab/js/kit.js"
@@ -16,7 +16,7 @@ README = REPO / "design/ios6-lab/README.md"
 
 # Frozen from agent/ios6-chat-ui @ 2ae8e70. Main no longer carries this
 # chrome (a15bd3e moved it off). The lab is the sketchbook; do not pin
-# these against the terminal chat still in firmware/src/sim_main.cpp.
+# these against the terminal chat the firmware still draws.
 KIT_COLORS = {
     "Backdrop": 0xDBE4F1,
     "NavTop": 0x8BA7C7,
@@ -92,7 +92,7 @@ def from565(packed):
 class Ios6LabTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.sim = SIM.read_text(encoding="utf-8")
+        cls.sim = "\n".join(p.read_text(encoding="utf-8") for p in sorted(APP.rglob("*.h")))
         cls.theme = THEME.read_text(encoding="utf-8")
         cls.palette = PALETTE.read_text(encoding="utf-8")
         cls.kit = KIT.read_text(encoding="utf-8")
@@ -208,7 +208,7 @@ class Ios6LabTests(unittest.TestCase):
         self.assertIn("done_when", loop)
         self.assertIn("hard_rules", loop)
         self.assertTrue(loop["hard_rules"], "hard_rules must tell the next agent not to wait")
-        self.assertNotIn("firmware/src/sim_main.cpp", "".join(loop.get("queue", [])))
+        self.assertNotIn("firmware/src", "".join(loop.get("queue", [])))
 
     def test_compare_is_a_pixel_diff_not_a_guess(self):
         compare = KIT.parent.joinpath("compare.js").read_text(encoding="utf-8")

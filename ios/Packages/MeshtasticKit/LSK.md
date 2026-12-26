@@ -1,8 +1,9 @@
 # The LSK analyzer link
 
 The wire protocol a Lilyshark T-Deck speaks over USB CDC, as implemented by
-`Sources/MeshtasticKit/Analyzer/` and as cross-checked against the firmware in
-`firmware/src/sim_main.cpp` at the line numbers named below.
+`Sources/MeshtasticKit/Analyzer/` and as cross-checked against the firmware, in
+the functions named below. File names without a folder are in
+`firmware/src/app/device/`.
 
 Plain newline-delimited text at 115200 baud. Every streamed line is
 
@@ -23,25 +24,24 @@ one printer in the firmware, and one reader here.
 
 | Line | Firmware printer | File | Read by |
 |---|---|---|---|
-| `LSK ID` | `handle_analyzer_link_command` | `firmware/src/sim_main.cpp:16150–16156` | `LSKDecoder.decodeIdentity` |
-| `LSK T` | `loop()`, the 2000 ms telemetry block | `firmware/src/sim_main.cpp:16399–16445` | `LSKDecoder.decodeTelemetry` |
-| `LSK F` | `emit_analyzer_heard_frame` | `firmware/src/sim_main.cpp:9806–9899` (the print at `:9845`) | `LSKDecoder.decodeFrame` |
-| `LSK S` | `emit_analyzer_sweep_result` | `firmware/src/sim_main.cpp:16116–16145` | `LSKDecoder.decodeSweep` |
-| `LSK P` | the frame-ingest path, on `decode_frame_shelby_pointer` | `firmware/src/sim_main.cpp:10198–10224` (the print at `:10220`) | `LSKDecoder.decodePointer` |
-| `LSK OK` / `LSK ERR` | `handle_mesh_tx_command`, `handle_mesh_inject_command`, `handle_sweep_link_command` | `firmware/src/sim_main.cpp:15878–16109` | `LSKDecoder.decode`, `OK`/`ERR` branches |
+| `LSK ID` | `handle_analyzer_link_command` | `link_commands.h` | `LSKDecoder.decodeIdentity` |
+| `LSK T` | `loop()`, the 2000 ms telemetry block | `loop.h` | `LSKDecoder.decodeTelemetry` |
+| `LSK F` | `emit_analyzer_heard_frame` | `link_output.h` | `LSKDecoder.decodeFrame` |
+| `LSK S` | `emit_analyzer_sweep_result` | `link_commands.h` | `LSKDecoder.decodeSweep` |
+| `LSK P` | `ingest_analyzer_frame`, on `decode_frame_shelby_pointer` | `ingest.h` | `LSKDecoder.decodePointer` |
+| `LSK OK` / `LSK ERR` | `handle_mesh_tx_command`, `handle_mesh_inject_command`, `handle_sweep_link_command` | `link_commands.h` | `LSKDecoder.decode`, `OK`/`ERR` branches |
 
 | Command | Firmware branch | File |
 |---|---|---|
-| `LSK HELLO` | `strcmp`, `handle_analyzer_link_command` | `firmware/src/sim_main.cpp:16150` |
-| `LSK BYE` | `strcmp`, same | `firmware/src/sim_main.cpp:16167` |
-| `LSK TX …` | `strncmp` 7, → `handle_mesh_tx_command` | `firmware/src/sim_main.cpp:16174` |
-| `LSK INJ …` | `strncmp` 8, → `handle_mesh_inject_command` | `firmware/src/sim_main.cpp:16176` |
-| `LSK SWEEP …` | `strncmp` 10, → `handle_sweep_link_command` | `firmware/src/sim_main.cpp:16178` |
-| `LSK NODE …` | **never dispatched** — see §6 | `firmware/src/sim_main.cpp:15880` |
+| `LSK HELLO` | `strcmp`, `handle_analyzer_link_command` | `link_commands.h` |
+| `LSK BYE` | `strcmp`, same | `link_commands.h` |
+| `LSK TX …` | `strncmp` 7, → `handle_mesh_tx_command` | `link_commands.h` |
+| `LSK INJ …` | `strncmp` 8, → `handle_mesh_inject_command` | `link_commands.h` |
+| `LSK SWEEP …` | `strncmp` 10, → `handle_sweep_link_command` | `link_commands.h` |
+| `LSK NODE …` | **never dispatched** — see §6 | `link_commands.h` |
 
-The command dispatcher's `TX` / `INJ` / `SWEEP` branches are inside
-`#if defined(LILYSHARK_DEVICE)` (`firmware/src/sim_main.cpp:16173–16180`), so a simulator
-build answers `LSK HELLO` and `LSK BYE` and silently ignores the rest.
+Everything in `device/` is compiled only for the deck, so the simulator does not
+speak this link.
 
 The browser client this package mirrors is `webapp/src/lib/deviceLink.ts`
 (parsing) and `webapp/src/lib/spectrum.ts` (`parseSpectrumBody`). Where the two
@@ -89,7 +89,7 @@ failure. `LSKHandshakePolicy` is that rule, and it mirrors `nextSerialAction`.
 ```
 
 `lat` and `lon` appear only with a GPS fix — the firmware has two printf calls
-and picks between them (`firmware/src/sim_main.cpp:16406` and `:16426`). Everything from
+and picks between them (`loop()`, in `loop.h`). Everything from
 `mv` onward is optional in the codec, because it arrived later than the link
 itself.
 
@@ -127,9 +127,9 @@ The decoded half, then the whole `.lscap` record, then the payload:
 - `olen` is the length on the air; `hex` is what the capture buffer held. When
   `olen` is larger, the frame was clipped — `LSKRawFrame.isTruncated`.
 - `mflags` is a bit set: `1` implicit header, `2` inverted IQ, `4` synthetic,
-  `8` net-relayed (`firmware/src/sim_main.cpp:9888–9891`).
+  `8` net-relayed (`emit_analyzer_heard_frame`).
 
-Strings are put through `json_copy_ascii` (`firmware/src/sim_main.cpp:9794`), which drops
+Strings are put through `json_copy_ascii` (`link_output.h`), which drops
 `"`, `\` and every byte under 0x20 — so the body cannot be broken by a node
 name, but a **multi-byte name truncated at the deck's fixed field width can
 arrive as invalid UTF-8**. `LSKLineAssembler` decodes with replacement rather
@@ -158,7 +158,7 @@ Two rules the codec keeps, and any UI on top of it must keep:
 
 Separately, the firmware refuses to put an operator-key decode on this link at
 all: `emit_analyzer_heard_frame` reads a payload only when the frame has
-`AttributeDefaultKeyReadable` (`firmware/src/sim_main.cpp:9824`), because the line has no
+`AttributeDefaultKeyReadable`, because the line has no
 field naming which key opened it and a borrowed key's plaintext would arrive
 looking exactly like traffic anybody within earshot could read. The raw bytes
 still travel in `hex`, so nothing is hidden — it simply does not get a decode it
@@ -174,7 +174,7 @@ survives unchanged.
 `f0` and `f1` are the **outer edges** of the reported bins, not bin centres:
 `emit_analyzer_sweep_result` pushes each end half a step outward precisely so a
 reader placing bin *i* at `f0 + (i + 0.5) * (f1 - f0) / bins` lands back on the
-frequencies the SX1262 was tuned to (`firmware/src/sim_main.cpp:16128–16134`).
+frequencies the SX1262 was tuned to.
 `LSKSweep.binCenterHz(_:)` is that arithmetic.
 
 Each value is the strongest occupied power bin at that point, in whole dBm; a
@@ -207,9 +207,8 @@ lowercase hex digits, and kept as printed.
 | anything else after `LSK TX ` | — | `{"reason":"bad-tx"}` |
 
 That last row is the trap: `handle_mesh_tx_command` prints
-`"LSK %s {\"proto\":…,\"kind\":…}"` and only swaps `OK` for `ERR`
-(`firmware/src/sim_main.cpp:15942`, `:15980`, `:15990`, `:15996`). **A failed transmit
-carries no `reason` at all**, which is why `LSKFault.reason` is optional and a
+`"LSK %s {\"proto\":…,\"kind\":…}"` and only swaps `OK` for `ERR`. **A failed
+transmit carries no `reason` at all**, which is why `LSKFault.reason` is optional and a
 missing one is not a parse failure.
 
 ---
@@ -241,11 +240,10 @@ the one thing the deck does not report:
 - **any line past 239 bytes.**
 
 That last limit is the silent one. The deck reads into
-`char analyzer_link_line[240]` (`firmware/src/sim_main.cpp:397`) and stores a byte only
-while `length + 1 < 240` (`firmware/src/sim_main.cpp:16311`), so 239 bytes is the longest
-line it can hold. A longer one resets the buffer mid-line: the command is lost
-**with no reply**, and its tail is then parsed as a command of its own. In
-practice:
+`char analyzer_link_line[240]` (`firmware/src/app/state.h`) and stores a byte only
+while `length + 1 < 240` (`loop.h`), so 239 bytes is the longest
+line it can hold. A longer one is dropped whole, up to its newline, **with no
+reply**. In practice:
 
 - the longest injectable frame is **115 bytes** (`LSK INJ ` is 8 characters, so
   `8 + 2×115 = 238`) — a full 255-byte frame cannot be injected at all;
@@ -289,17 +287,17 @@ boundaries mean anything.
 ## 6. `LSK NODE` does not work, and here is the proof
 
 `handle_mesh_tx_command` opens with a `"LSK NODE "` branch
-(`firmware/src/sim_main.cpp:15880`) that fills `net_rumour_nodes` and answers
+(`link_commands.h`) that fills `net_rumour_nodes` and answers
 `LSK OK {"kind":"node"}`. It is unreachable.
 `handle_analyzer_link_command` calls that function on one condition only:
 
 ```c
-} else if(std::strncmp(line, "LSK TX ", 7) == 0) {   // firmware/src/sim_main.cpp:16174
+} else if(std::strncmp(line, "LSK TX ", 7) == 0) {
     handle_mesh_tx_command(line);
 ```
 
-and it is the only call site (`grep -n handle_mesh_tx_command firmware/src/sim_main.cpp`
-gives the definition at 15878 and that one call at 16175). A line beginning
+and it is the only call site (`grep -rn handle_mesh_tx_command firmware/src/app`
+gives the definition and that one call). A line beginning
 `LSK NODE ` matches no branch of the dispatcher, so it falls off the end of the
 `if`/`else` chain: no effect, and no reply.
 
@@ -325,7 +323,7 @@ Deliberate, and each for a reason:
    and is not. The decoded frame still lists either way.
 2. **A sweep whose `f0` is 0 is accepted.** `parseSpectrumBody` requires
    `f0 > 0`. The firmware genuinely clamps to 0 when the first point is below
-   half a step (`firmware/src/sim_main.cpp:16132–16133`), which cannot happen on a LoRa band
+   half a step, which cannot happen on a LoRa band
    but is what the emitter says.
 3. **`LSK ID` with a missing field is malformed, not an empty string.** The
    browser takes `String(body.fw ?? '')`. Accepting a blank version would let a

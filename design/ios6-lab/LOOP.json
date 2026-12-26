@@ -133,7 +133,7 @@
   "pr": "https://github.com/maxmoneycash/lilyshark/pull/15",
   "base_branch": "main",
   "hard_rules": [
-    "Do not edit src/sim_main.cpp on this branch.",
+    "Do not edit the firmware on this branch.",
     "Do not wait for the user. Do not ask the user to confirm.",
     "Do not invent Apple copyrighted wallpapers or icons.",
     "Bubbles stay content-sized and multi-line. Never collapse them to single-line strips.",

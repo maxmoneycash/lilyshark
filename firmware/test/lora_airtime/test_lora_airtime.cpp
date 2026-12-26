@@ -2,7 +2,7 @@
 // encoders actually produce.
 //
 // This file exists because a comment went stale and nothing noticed. The
-// beacon constants in firmware/src/sim_main.cpp were justified by "at SF9/250 kHz a
+// beacon constants in firmware/src/app/state.h were justified by "at SF9/250 kHz a
 // position is 144 ms and a NodeInfo 185 ms". The position figure was never
 // right for this firmware's preamble, and the NodeInfo figure described a
 // frame the firmware had stopped sending: writeUserPayload started publishing
@@ -223,7 +223,7 @@ void testLongPreambleDoesNotWrap()
 }
 
 /// Build the two beacons the deck emits on a Meshtastic profile, byte for byte
-/// as sim_main.cpp's transmit_meshtastic() builds them, and report what they
+/// as transmit_meshtastic() builds them, and report what they
 /// cost. The names are what formatLocalMeshtasticLongName() produces, the
 /// channel name is what meshtasticDefaultChannelName() picks for SF9/250 kHz,
 /// and the identity is present because setup() makes pkc_identity_ready true
@@ -360,7 +360,7 @@ void testMeshCoreAdvertAirtime()
                                    900000000ULL;
     expectEqual("advert duty cycle (ppm)", duty_ppm, 521U);
 
-    // The claim this replaces, in both sim_main.cpp and the plan document, was
+    // The claim this replaces, in both the firmware and the plan document, was
     // that the advert is "fifteen times more sparing than the position beacon".
     // Both intervals are 900 s now, and an advert is the more expensive frame
     // of the two, so the comparison was backwards as well as stale.

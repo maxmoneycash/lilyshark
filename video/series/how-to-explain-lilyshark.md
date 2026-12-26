@@ -111,7 +111,7 @@ Tested on two T-Deck Plus units, according to the README:
 
 ## Sources
 
-- Lilyshark @4312a59: README.md:26-59, 480-496, 856-893; firmware/src/device/radio_service.cpp:225-498; firmware/src/core/meshtastic_payload.cpp:432-479; firmware/src/core/builtin_profiles.cpp:26-70; firmware/src/sim_main.cpp:503-548, 3797-3824, 10585-10606; firmware/src/device/tdeck_ble.cpp:225-262; firmware/include/lilyshark/core/channel_keys.h:119; webapp/src/components/intro-copy.ts:24-29; docs/development/meshcore-participation-plan.md:44-45
+- Lilyshark @4312a59: README.md:26-59, 480-496, 856-893; src/device/radio_service.cpp:225-498; src/core/meshtastic_payload.cpp:432-479; src/core/builtin_profiles.cpp:26-70; src/sim_main.cpp:503-548, 3797-3824, 10585-10606; src/device/tdeck_ble.cpp:225-262; include/lilyshark/core/channel_keys.h:119; webapp/src/components/intro-copy.ts:24-29; docs/meshcore-participation-plan.md:44-45
 - Meshtastic firmware v2.7.26: https://github.com/meshtastic/firmware/tree/v2.7.26.54e0d8d (src/mesh/RadioInterface.h:21-54, RadioInterface.cpp:834-862, CryptoEngine.cpp:88-272, Channels.cpp:27-241, Router.cpp:478-677, SX126xInterface.cpp:248-249, MeshTypes.h:38-41)
 - Meshtastic docs: https://meshtastic.org/docs/overview/encryption/, https://meshtastic.org/docs/overview/radio-settings/, https://meshtastic.org/docs/overview/range-tests/
 - MeshCore @a366955: https://github.com/meshcore-dev/MeshCore/tree/a366955cb2f67b8e6842d4f00d2b6a554dddd88a (src/Mesh.cpp, src/Utils.cpp, docs/faq.md); presets: https://api.meshcore.nz/api/v1/config

@@ -73,7 +73,7 @@ The original is content-sized multi-line bubbles. Compare, do not recall.
 
 `js/palette.js` holds the kit from `agent/ios6-chat-ui` @ `2ae8e70`.
 `scripts/tests/ios6_lab/test_ios6_lab.py` freezes those numbers. It does not
-read the terminal chat still in `firmware/src/sim_main.cpp`.
+read the terminal chat the firmware still draws (`firmware/src/app/chat/`).
 
 The measured reference screenshot for bubbles is the kit’s
 `public/reference/chat.png` (content-sized multi-line blocks, not

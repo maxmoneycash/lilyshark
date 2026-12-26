@@ -20,7 +20,7 @@ import {
 	stopCapture,
 } from "./captureSession.ts";
 
-/** One `LSK F` line shaped exactly as sim_main.cpp prints it. */
+/** One `LSK F` line shaped exactly as the firmware prints it. */
 function lskFrame(over: Record<string, unknown> = {}): string {
 	const body = {
 		src: 305419896, dst: 4294967295, proto: "Meshtastic", port: 1, hops: 2,

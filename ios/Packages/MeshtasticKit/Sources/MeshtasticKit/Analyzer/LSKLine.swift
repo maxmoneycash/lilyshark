@@ -61,7 +61,7 @@ public enum LSKLine: Equatable, Sendable {
 
 /// `LSK ID {"app":…,"fw":…,"board":…,"node":…}`.
 ///
-/// Printed by `handle_analyzer_link_command` in `firmware/src/sim_main.cpp` on every
+/// Printed by `handle_analyzer_link_command` in `firmware/src/app/device/link_commands.h` on every
 /// `LSK HELLO`, not only the first, so a host may re-ask at any time.
 public struct LSKIdentity: Equatable, Sendable {
     public let app: String
@@ -90,7 +90,7 @@ public struct LSKIdentity: Equatable, Sendable {
     }
 }
 
-/// `LSK T` — the deck's own status, printed from `loop()` in `firmware/src/sim_main.cpp`
+/// `LSK T` — the deck's own status, printed from `loop()` in `firmware/src/app/device/loop.h`
 /// every 2000 ms while the link is up.
 public struct LSKTelemetry: Equatable, Sendable {
     /// Human labels the deck also shows on its own status bar.
@@ -146,7 +146,7 @@ public enum LSKFrameOrigin: String, Equatable, Sendable, CaseIterable {
 }
 
 /// `LSK F` — one decoded frame, printed by `emit_analyzer_heard_frame` in
-/// `firmware/src/sim_main.cpp`.
+/// `firmware/src/app/device/link_output.h`.
 public struct LSKHeardFrame: Equatable, Sendable {
     public let source: UInt32
     public let destination: UInt32
@@ -231,7 +231,7 @@ public struct LSKRawFrame: Equatable, Sendable {
 }
 
 /// `LSK S` — one completed sweep pass, printed by `emit_analyzer_sweep_result`
-/// in `firmware/src/sim_main.cpp`.
+/// in `firmware/src/app/device/link_commands.h`.
 public struct LSKSweep: Equatable, Sendable {
     /// Outer edges of the reported bins, not bin centres: the firmware pushes
     /// each end half a step outward precisely so a reader placing bin *i* at
@@ -253,7 +253,7 @@ public struct LSKSweep: Equatable, Sendable {
 }
 
 /// `LSK P` — a Shelby pointer, printed from the frame-ingest path in
-/// `firmware/src/sim_main.cpp` when `decode_frame_shelby_pointer` succeeds.
+/// `firmware/src/app/device/ingest.h` when `decode_frame_shelby_pointer` succeeds.
 public struct LSKPointer: Equatable, Sendable {
     public let sizeBytes: UInt32
     public let expiresAtUnix: UInt32

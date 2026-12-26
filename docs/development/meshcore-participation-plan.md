@@ -360,8 +360,8 @@ truncation, the advert-clock rule, and a round trip back through
 `MeshCoreDecoder` that re-reads every field from the decoded frame and
 re-verifies the signature.
 
-`firmware/src/sim_main.cpp` now mints an Ed25519 identity from `esp_random` on first
-boot and persists it, keeps the monotonic advert clock of §8 item 2, advertises
+The firmware now mints an Ed25519 identity from `esp_random` on first
+boot and persists it (`firmware/src/app/device/storage.h`), keeps the monotonic advert clock of §8 item 2, advertises
 zero-hop on arriving at a MeshCore profile and every fifteen minutes after
 that, and answers `LSK TX meshcore advert` (`... advert flood` for the explicit
 flooded form) over USB. `kMeshCoreTransmitReady` is now true, and it means the
@@ -503,7 +503,7 @@ worker task.
 
 `encodeMeshCoreAdvert()` is a pure function over a caller-owned buffer. Five
 things had to exist around it before a deck could advertise. Four of them are
-now in `firmware/src/sim_main.cpp`; this section records what each one turned into,
+now in `firmware/src/app/device/`; this section records what each one turned into,
 because the reasoning is what a reviewer needs and the code cannot show it.
 
 **1. An identity in NVS — landed.** `load_or_create_meshcore_identity()` draws
@@ -529,7 +529,7 @@ is MeshCore's `getCurrentTimeUnique()` rule — the persisted floor plus seconds
 since boot, never less than one more than the last value emitted — as a pure
 function with its own host tests, saturating at 2106 rather than wrapping.
 
-What sits around it is a *reservation*, not a record: `sim_main.cpp` writes
+What sits around it is a *reservation*, not a record: the firmware writes
 `candidate + 3600` to the NVS key `mcclock` before the advert goes out, and
 only writes again once an hour of advert clock has been consumed. So every
 timestamp that reaches the air is strictly below the stored floor, and a power

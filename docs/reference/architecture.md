@@ -60,7 +60,7 @@ AddressSanitizer and UndefinedBehaviorSanitizer.
   a five-tab packet inspector, local GPS, a 60-second survey, airtime, Timeline,
   and Events. The six-stage first run, Home, Settings, storage, device status,
   Help, About, and confirmations form the product shell around them.
-- **Simulator** (`firmware/src/sim_main.cpp`, `-e simulator`) runs the full UI against
+- **Simulator** (`firmware/src/app/simulator/`, `-e simulator`) runs the full UI against
   deterministic moving synthetic RF telemetry on the host. It includes exact
   framebuffer tests, data-region motion tests, deterministic README-media
   export, and an 87-step recording tour (`scripts/simulator/run_ui_demo.sh`).

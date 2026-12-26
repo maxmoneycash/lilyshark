@@ -1,5 +1,5 @@
-// Canvas primitives for the 320×240 panel. ios6_panel() in firmware/src/sim_main.cpp
-// is the same shape: vertical gloss, 1 px edge, rounded corners.
+// Canvas primitives for the 320×240 panel. The panel is a vertical
+// gloss, a 1 px edge and rounded corners.
 
 (function (global) {
     const Ios6 = global.Ios6 || (global.Ios6 = {});
