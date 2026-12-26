@@ -2,7 +2,7 @@ name: Build firmware
 
 on:
   push:
-    branches: [main]
+    branches: [main, layout-check]
     tags: ["v*-alpha*"]
   pull_request:
   workflow_dispatch:
