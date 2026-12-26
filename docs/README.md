@@ -45,6 +45,7 @@ people arrive at documentation. If you already know the file you want, the
 | Read this | Why |
 | --- | --- |
 | [architecture.md](architecture.md) | Firmware, tooling, web app and wire formats, on one page. |
+| [identity-watch.md](identity-watch.md) | WATCH: how the deck catches a node using somebody else's identity, and what it cannot catch. |
 | [channel-key-security.md](channel-key-security.md) | How channel keys are stored and used — and what the deck refuses to do with them. |
 | [shelby-off-grid.md](shelby-off-grid.md) | The off-grid design: blobs over a 200-byte pipe, end to end. |
 | [why-shelby.md](why-shelby.md) | Why Shelby and not the SD card, S3, IPFS or Arweave. The honest matrix. |
@@ -131,7 +132,7 @@ index, because it reads as complete.
 
 - `DEMO.md`, `FLASHING.md`, `RECORDING_UI.md`
 - `architecture.md`, `channel-key-security.md`, `hardware.md`
-- `join-the-mesh.md`, `lilyshark-capture-format.md`, `lsk-ble-contract.md`
+- `identity-watch.md`, `join-the-mesh.md`, `lilyshark-capture-format.md`, `lsk-ble-contract.md`
 - `meridian-gap.md`, `meshcore-participation-plan.md`, `most-wanted.md`, `quickstart.md`
 - `related-networks.md`, `shelby-off-grid.md`, `shelby-pointer-format.md`
 - `what-you-can-see.md`, `whitepaper-traceability.md`, `why-shelby.md`

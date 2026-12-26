@@ -9,10 +9,12 @@
 #include "lilyshark/core/app_settings.h"
 #include "lilyshark/core/builtin_profiles.h"
 #include "lilyshark/core/channel_keys.h"
+#include "lilyshark/core/identity_watch.h"
 #include "lilyshark/core/profile_settings.h"
 #include "lilyshark/crypto/aes128.h"
 #include "lilyshark/protocols/meshtastic_encode.h"
 #include "lilyshark/protocols/meshtastic_payload.h"
+#include "lilyshark/protocols/meshtastic_pkc.h"
 #include "lilyshark/device/tdeck_display_init.h"
 #include "lilyshark/tdeck.h"
 #include "theme.h"
@@ -2212,6 +2214,129 @@ bool analyzerTelemetryTransmitProvenanceScenario()
                    "transmitted frame telemetry looked like a receive signal reading");
 }
 
+/// Somebody swaps a contact's key, which is how CVE-2025-55293 turned private
+/// messages into the attacker's. Driven through the real radio callback, and
+/// judged by what leaves the antenna: can the genuine owner still open the
+/// message, and can the impostor not?
+bool identityWatchScenario()
+{
+    device_shell_fake::reset();
+    Wire.reset();
+    radiolib_fake::state().reset();
+    if(!require(seedCompletedAppSettings(),
+                "completed app settings could not be encoded")) return false;
+
+    constexpr std::uint32_t kPeer = 0x7c1e09a4U;
+    constexpr std::uint32_t kUs = 0x33445566U;
+    auto keypair = [](std::uint8_t seed) {
+        std::uint8_t entropy[32];
+        for(std::size_t index = 0; index < sizeof(entropy); ++index) {
+            entropy[index] = static_cast<std::uint8_t>(seed + index * 3U);
+        }
+        lilyshark::MeshtasticPkcKeypair pair{};
+        (void)lilyshark::meshtasticPkcGenerateKeypair(entropy, pair);
+        return pair;
+    };
+    const lilyshark::MeshtasticPkcKeypair owner = keypair(5U);
+    const lilyshark::MeshtasticPkcKeypair impostor = keypair(90U);
+    // The deck's own identity, as a previous boot would have left it.
+    const lilyshark::MeshtasticPkcKeypair mine = keypair(200U);
+    const auto *raw = reinterpret_cast<const std::uint8_t *>(&mine);
+    state().saved_records["pkc"].assign(raw, raw + sizeof(mine));
+    setup();
+    std::uint32_t packet_id = 5000U;
+    auto hear = [&](lilyshark::MeshtasticEncodeRequest request) {
+        request.packet_id = ++packet_id;
+        std::uint8_t frame[256]{};
+        const std::size_t length = lilyshark::encodeMeshtasticFrame(request, frame, sizeof(frame));
+        auto &radio = radiolib_fake::state();
+        radio.packet.assign(frame, frame + length);
+        radio.packet_length = length;
+        radio.irq_flags = RADIOLIB_SX126X_IRQ_HEADER_VALID;
+        radio.triggerDio1();
+        device_shell_fake::advance_ms(250U);
+        loop();
+    };
+    auto announce = [&](const lilyshark::MeshtasticPkcKeypair &identity) {
+        lilyshark::MeshtasticEncodeRequest request{};
+        request.from_node = kPeer;
+        request.port = lilyshark::MeshtasticPort::NodeInfo;
+        request.long_name = "Base Camp";
+        request.short_name = "CAMP";
+        request.identity = &identity;
+        hear(request);
+    };
+    auto privateMessageOpensFor = [&](const lilyshark::MeshtasticPkcKeypair &reader) {
+        auto &sent = radiolib_fake::state().transmitted;
+        const std::size_t before = sent.size();
+        Serial.pushInput("LSK TX meshtastic dm 7c1e09a4 meet at the usual place");
+        loop();
+        if(sent.size() <= before) return false;
+        const std::vector<std::uint8_t> &frame = sent.back();
+        if(frame.size() <= 16U + lilyshark::kMeshtasticPkcOverhead) return false;
+        const std::uint32_t id = static_cast<std::uint32_t>(frame[8]) |
+                                 (static_cast<std::uint32_t>(frame[9]) << 8U) |
+                                 (static_cast<std::uint32_t>(frame[10]) << 16U) |
+                                 (static_cast<std::uint32_t>(frame[11]) << 24U);
+        std::uint8_t plain[256]{};
+        std::size_t length = 0;
+        return lilyshark::meshtasticPkcDecryptDm(reader, mine.public_key, kUs, id,
+                                                 frame.data() + 16U, frame.size() - 16U, plain,
+                                                 sizeof(plain), &length);
+    };
+
+    announce(owner);
+    if(!require(privateMessageOpensFor(owner),
+                "a private message was not sealed to the key the peer announced")) return false;
+
+    sendKeyboard('W');
+    if(!require(hasLabel(lv_screen_active(), "WATCH") &&
+                    hasLabel(lv_screen_active(), "NOTHING OUT OF PLACE"),
+                "W did not open a quiet WATCH screen")) return false;
+
+    announce(impostor);
+    sendKeyboard('W');
+    if(!require(hasLabel(lv_screen_active(), "NEW KEY") &&
+                    hasLabel(lv_screen_active(), "CAMP !7c1e09a4"),
+                "a swapped key was not reported on WATCH")) return false;
+    if(!require(privateMessageOpensFor(owner) && !privateMessageOpensFor(impostor),
+                "a swapped key redirected a private message to the impostor")) return false;
+
+    // One press explains, the second agrees.
+    sendKeyboard('\r');
+    if(!require(hasLabel(lv_screen_active(), "A ACCEPT KEY"),
+                "the alert did not offer the new key")) return false;
+    sendKeyboard('A');
+    if(!require(hasLabel(lv_screen_active(), "A CONFIRM") && !privateMessageOpensFor(impostor),
+                "one press was enough to change who reads private messages")) return false;
+    sendKeyboard('A');
+    if(!require(hasLabel(lv_screen_active(), "NOTHING OUT OF PLACE") &&
+                    privateMessageOpensFor(impostor) && !privateMessageOpensFor(owner),
+                "accepting the new key did not take effect")) return false;
+
+    // Our own number, from somebody else's radio.
+    device_shell_fake::advance_ms(180000U);
+    lilyshark::MeshtasticEncodeRequest forged{};
+    forged.from_node = kUs;
+    forged.port = lilyshark::MeshtasticPort::TextMessage;
+    forged.text = "ignore my last message";
+    hear(forged);
+    sendKeyboard('W');
+    if(!require(hasLabel(lv_screen_active(), "USING YOUR NUMBER") &&
+                    hasLabel(lv_screen_active(), "ALERT"),
+                "another radio using our node number was not reported")) return false;
+    sendKeyboard('7');
+    if(!require(hasLabel(lv_screen_active(), "SECURITY"),
+                "the finding did not reach the event history")) return false;
+
+    // What was learned is on its way to flash, and not on every packet.
+    device_shell_fake::advance_ms(700000U);
+    loop();
+    if(!require(state().saved_records["pins"].size() == lilyshark::kIdentityPinRecordSize,
+                "peer keys were not saved")) return false;
+    return true;
+}
+
 using Scenario = bool (*)();
 
 int runIsolated(Scenario scenario)
@@ -2304,6 +2429,8 @@ void testDeviceShellEntryPath()
                                   "healthy device-shell scenario failed");
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, runIsolated(channelKeyReceiveScenario),
                                   "channel-key receive device-shell scenario failed");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, runIsolated(identityWatchScenario),
+                                  "identity watch device-shell scenario failed");
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, runIsolated(recoverableFailureScenario),
                                   "recoverable device-shell scenario failed");
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, runIsolated(freshOnboardingScenario),

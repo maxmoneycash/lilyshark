@@ -20,9 +20,10 @@
 // a stock node — and so that our own persisted identity can use the same
 // layout.
 //
-// No allocation, no exceptions. Signing and verification are stack-only; the
-// deepest call needs roughly 1.5 KB, which matters on the ESP32 where the LVGL
-// loop task is not generously sized.
+// No allocation, no exceptions. Everything is on the stack: signing and
+// verification need about 2 KB, and ed25519CheckTrailer about 6 KB on the
+// ESP32-S3, which matters there because the LVGL loop task is not generously
+// sized.
 
 #include <cstddef>
 #include <cstdint>
@@ -67,6 +68,7 @@ void ed25519Sign(std::uint8_t signature[kEd25519SignatureSize],
                  const std::uint8_t expanded[kEd25519PrivateKeySize]) noexcept;
 
 /// Verify a signature. `message` may be nullptr only when `length` is 0.
+/// Variable time, which is safe: everything it handles is public.
 ///
 /// This is the cofactorless verification equation, which is what MeshCore,
 /// TweetNaCl and libsodium's default all use; it accepts the same signatures a
@@ -78,6 +80,49 @@ bool ed25519Verify(const std::uint8_t signature[kEd25519SignatureSize],
                    const std::uint8_t *message,
                    std::size_t length,
                    const std::uint8_t public_key[kEd25519PublicKeySize]) noexcept;
+
+/// What a failed signature turned out to be.
+enum class Ed25519Check : std::uint8_t {
+    /// Verifies as received.
+    Valid,
+    /// Does not verify as received, but does once one or two bits in its last
+    /// two bytes are put back. The message is authentic; the radio damaged the
+    /// trailer.
+    DamagedTrailer,
+    /// Not a signature by this key over this message, damaged or otherwise.
+    Invalid,
+};
+
+/// ed25519Verify, with a reason.
+///
+/// The LoRa payload checksum has a blind spot at its end: the same bits lost
+/// from one of the last two payload bytes and from the checksum beside it
+/// cancel out, so the frame arrives altered and marked valid. A signature that
+/// closes a frame sits exactly there, and a plain yes-or-no verifier reports
+/// ordinary radio damage as forgery.
+///
+/// The two can be told apart without the private key. Verification computes
+/// Q = S*B - h*A and wants Q = R. Flipping bit i of S's top sixteen moves Q by
+/// a known point, 2^(240+i)*B, so each candidate repair is a point comparison
+/// rather than a fresh verification, and meeting in the middle covers all 136
+/// with 32 points. Finding one means a signature by this key over this message
+/// exists within two bits of what arrived. A forger who could arrange that
+/// would already hold the signature.
+///
+/// Costs the same as ed25519Verify when the signature is good, and about 1.4
+/// times as much when it is not. On the T-Deck's ESP32-S3 that is roughly 0.17
+/// and 0.24 seconds.
+Ed25519Check ed25519CheckTrailer(const std::uint8_t signature[kEd25519SignatureSize],
+                                 const std::uint8_t *message,
+                                 std::size_t length,
+                                 const std::uint8_t public_key[kEd25519PublicKeySize]) noexcept;
+
+/// The Ed25519 key an X25519 public key signs with under XEdDSA: the point
+/// with y = (u - 1) / (u + 1) and an even x. XEdDSA signers negate their key
+/// when needed so that the sign is always even, which is what makes this a
+/// function of the X25519 key alone.
+void ed25519KeyFromX25519(std::uint8_t out[kEd25519PublicKeySize],
+                          const std::uint8_t x25519_public_key[32]) noexcept;
 
 } // namespace crypto
 } // namespace lilyshark

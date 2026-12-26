@@ -37,6 +37,7 @@ NAMED = {
     "CHAT": "kChatHash",
     "CHANNEL KEYS": "kChannelKeysHash",
     "SPECTRUM SWEPT": "kSpectrumSweptHash",
+    "WATCH DETAIL": "kWatchDetailHash",
 }
 
 

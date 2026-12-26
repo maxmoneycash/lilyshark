@@ -35,6 +35,10 @@ whole mesh was silent or a remote hop failed.
 | Reticulum / RNode | Outer structure, supported clear LinkRequest and Proof fields, and supported unencrypted LXMF content | IFAC-marked or end-to-end encrypted content stays opaque without the relevant key. Live RNode reception awaits a hardware sample. |
 | Unknown LoRa | Captured bytes and reported radio measurements | No protocol identity or plaintext is inferred. |
 
+Firmware built from source can also report signs that a Meshtastic node is not who it claims to
+be, such as a swapped key or a packet under your own number. See
+[identity watch](identity-watch.md) for what that can and cannot show.
+
 Decoding is tied to the selected profile. Matching a packet shape is not proof
 that a decryption key was valid; the decoder must also parse the result. A
 published shared key is not a privacy boundary. [Meshtastic's encryption

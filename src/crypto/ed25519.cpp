@@ -14,7 +14,7 @@ namespace {
 // every arithmetic operation and its ordering is kept identical to the
 // original so that the code can be audited line-by-line against it.
 //
-// Two deliberate deviations from the original, both behaviour-preserving:
+// Deliberate deviations from the original, all behaviour-preserving:
 //
 //  - Negative left shifts (`c << 16` in the carry chain, `carry << 8` in the
 //    scalar reduction) are undefined before C++20; the equivalent
@@ -25,6 +25,9 @@ namespace {
 //    large as the message. Adverts are small, but the same signer will hash
 //    longer payloads later and a 184-byte packet buffer on the LVGL loop
 //    task's stack is not worth the copy.
+//  - Verification computes S*B - h*A in one pass of doublings instead of two
+//    separate constant-time multiplications. Every input to it is public, and
+//    it yields the same point for every input, valid or not.
 //
 // MeshCore's own nodes run orlp/ed25519 rather than TweetNaCl. The two agree
 // by construction: both implement RFC 8032, both clamp a SHA-512-expanded seed
@@ -442,14 +445,43 @@ void pointScalarMult(Point p, Point q, const std::uint8_t *scalar) noexcept
     }
 }
 
-void pointScalarMultBase(Point p, const std::uint8_t *scalar) noexcept
+void basePoint(Point q) noexcept
 {
-    Point q;
     copyField(q[0], kBaseX);
     copyField(q[1], kBaseY);
     copyField(q[2], kOne);
     mul(q[3], kBaseX, kBaseY);
+}
+
+void pointScalarMultBase(Point p, const std::uint8_t *scalar) noexcept
+{
+    Point q;
+    basePoint(q);
     pointScalarMult(p, q, scalar);
+}
+
+/// p = a * first + b * second, sharing one run of doublings between the two
+/// scalars. It skips work on zero bits, so its timing depends on the scalars:
+/// use it only where both are public, as they are in verification.
+__attribute__((noinline)) void pointDoubleScalarMultPublic(Point p, Point first,
+                                                           const std::uint8_t *a, Point second,
+                                                           const std::uint8_t *b) noexcept
+{
+    Point both;
+    for (int i = 0; i < 4; ++i) copyField(both[i], first[i]);
+    pointAdd(both, second);
+    copyField(p[0], kZero);
+    copyField(p[1], kOne);
+    copyField(p[2], kOne);
+    copyField(p[3], kZero);
+    bool started = false;
+    for (int i = 255; i >= 0; --i) {
+        const unsigned bits = ((a[i / 8] >> (i & 7)) & 1U) | (((b[i / 8] >> (i & 7)) & 1U) << 1U);
+        if (started) pointAdd(p, p);
+        if (bits == 0U) continue;
+        pointAdd(p, bits == 1U ? first : bits == 2U ? second : both);
+        started = true;
+    }
 }
 
 /// Decompress a wire point and negate it, which is the form verification
@@ -613,15 +645,16 @@ void ed25519Sign(std::uint8_t signature[kEd25519SignatureSize],
     modL(signature + 32, product);
 }
 
-bool ed25519Verify(const std::uint8_t signature[kEd25519SignatureSize],
-                   const std::uint8_t *message,
-                   std::size_t length,
-                   const std::uint8_t public_key[kEd25519PublicKeySize]) noexcept
+namespace {
+
+/// out = S * B - H(R || A || message) * A, the point a valid signature makes
+/// equal to R. False when the public key is not on the curve.
+__attribute__((noinline)) bool verificationPoint(Point out, const std::uint8_t signature[kEd25519SignatureSize],
+                       const std::uint8_t *message, std::size_t length,
+                       const std::uint8_t public_key[kEd25519PublicKeySize]) noexcept
 {
     Point negated_key;
-    if (!pointUnpackNegative(negated_key, public_key)) {
-        return false;
-    }
+    if (!pointUnpackNegative(negated_key, public_key)) return false;
 
     std::uint8_t challenge[64];
     Sha512 hasher{};
@@ -631,17 +664,159 @@ bool ed25519Verify(const std::uint8_t signature[kEd25519SignatureSize],
     hasher.finish(challenge);
     reduceScalar(challenge);
 
-    // Recompute R = S * B - H(R ‖ A ‖ message) * A and compare it with the R
-    // the signer sent.
-    Point accumulator;
-    pointScalarMult(accumulator, negated_key, challenge);
-    Point from_base;
-    pointScalarMultBase(from_base, signature + 32);
-    pointAdd(accumulator, from_base);
+    Point base;
+    basePoint(base);
+    pointDoubleScalarMultPublic(out, base, signature + 32, negated_key, challenge);
+    return true;
+}
 
+void copyPoint(Point out, const Point in) noexcept
+{
+    for (int i = 0; i < 4; ++i) copyField(out[i], in[i]);
+}
+
+void negatePoint(Point p) noexcept
+{
+    sub(p[0], kZero, p[0]);
+    sub(p[3], kZero, p[3]);
+}
+
+/// K = 2^240 * B, the weight of the lowest bit of S's last two bytes, as
+/// affine coordinates. Its compressed form is fcbbd578...40d72dd5. Wrong, and
+/// every repair in test/identity_watch would fail.
+constexpr Gf kTrailerBaseX = {0x4787, 0xe99d, 0xd525, 0x47e3, 0xdf78, 0xa785, 0x5e85, 0x4c7a,
+                              0x795f, 0xf31a, 0xb2a2, 0xa028, 0xdd9c, 0x4030, 0x38d4, 0x28bd};
+constexpr Gf kTrailerBaseY = {0xbbfc, 0x78d5, 0x1d6d, 0x99d4, 0xaab4, 0x4444, 0x1b7a, 0xfed8,
+                              0x99b4, 0xccb9, 0xc4e7, 0x3ad3, 0x8373, 0x5c41, 0xd740, 0x552d};
+
+void affinePoint(Point p, const Gf x, const Gf y) noexcept
+{
+    copyField(p[0], x);
+    copyField(p[1], y);
+    copyField(p[2], kOne);
+    mul(p[3], x, y);
+}
+
+/// R's affine coordinates. False when the bytes are not a point.
+__attribute__((noinline)) bool unpackAffine(Gf x, Gf y, const std::uint8_t packed[32]) noexcept
+{
+    Point negated;
+    if (!pointUnpackNegative(negated, packed)) return false;
+    sub(x, kZero, negated[0]);
+    copyField(y, negated[1]);
+    return true;
+}
+
+/// Whether X/Z equals `value`, without dividing.
+bool ratioEquals(const Gf numerator, const Gf z, const Gf value) noexcept
+{
+    Gf scaled;
+    mul(scaled, value, z);
+    return !fieldsDiffer(numerator, scaled);
+}
+
+/// Whether undoing one or two flipped bits in S's last two bytes would turn
+/// `q`, the point this signature does produce, into the R it promised.
+///
+/// Kept out of line so that its points and verificationPoint's are never on
+/// the stack together. The deck runs this inside the loop task.
+__attribute__((noinline)) bool explainedByTrailerDamage(
+    const Point q, const std::uint8_t signature[kEd25519SignatureSize]) noexcept
+{
+    // R itself is untouched by trailer damage, so it must still be a point.
+    Gf r_x, r_y;
+    if (!unpackAffine(r_x, r_y, signature)) return false;
+
+    // One flipped bit i:      Q + d_i == R
+    // Two flipped bits i, j:  Q + d_i == R - d_j
+    // where d_i is +2^i * K if the bit arrived as 0 and -2^i * K if it arrived
+    // as 1. Meeting in the middle turns 136 candidates into 32 points. They
+    // are compared as they come out of the additions, X:Y:Z, by multiplying
+    // across rather than dividing: one division costs as much as five hundred
+    // multiplications, and this used to do thirty-two of them.
+    constexpr int kTrailerBits = 16;
+    std::uint8_t left[kTrailerBits][3][32];
+    Point weight;
+    Point sum;
+    affinePoint(weight, kTrailerBaseX, kTrailerBaseY);
+    for (int bit = 0; bit < kTrailerBits; ++bit) {
+        const bool arrived_set = ((signature[62 + bit / 8] >> (bit % 8)) & 1U) != 0U;
+        if (arrived_set) negatePoint(weight);
+        copyPoint(sum, q);
+        pointAdd(sum, weight);
+        if (ratioEquals(sum[0], sum[2], r_x) && ratioEquals(sum[1], sum[2], r_y)) return true;
+        for (int axis = 0; axis < 3; ++axis) pack25519(left[bit][axis], sum[axis]);
+        if (arrived_set) negatePoint(weight);
+        pointAdd(weight, weight);
+    }
+
+    // R - d_j for each j, against every stored Q + d_i.
+    Gf left_x, left_y, left_z, across, mirrored;
+    affinePoint(weight, kTrailerBaseX, kTrailerBaseY);
+    for (int bit = 0; bit < kTrailerBits; ++bit) {
+        const bool arrived_set = ((signature[62 + bit / 8] >> (bit % 8)) & 1U) != 0U;
+        if (!arrived_set) negatePoint(weight);
+        affinePoint(sum, r_x, r_y);
+        pointAdd(sum, weight);
+        for (int other = 0; other < kTrailerBits; ++other) {
+            if (other == bit) continue;
+            unpack25519(left_y, left[other][1]);
+            unpack25519(left_z, left[other][2]);
+            mul(across, left_y, sum[2]);
+            mul(mirrored, sum[1], left_z);
+            if (fieldsDiffer(across, mirrored)) continue;
+            unpack25519(left_x, left[other][0]);
+            mul(across, left_x, sum[2]);
+            mul(mirrored, sum[0], left_z);
+            if (!fieldsDiffer(across, mirrored)) return true;
+        }
+        if (!arrived_set) negatePoint(weight);
+        pointAdd(weight, weight);
+    }
+    return false;
+}
+
+} // namespace
+
+bool ed25519Verify(const std::uint8_t signature[kEd25519SignatureSize],
+                   const std::uint8_t *message,
+                   std::size_t length,
+                   const std::uint8_t public_key[kEd25519PublicKeySize]) noexcept
+{
+    Point accumulator;
+    if (!verificationPoint(accumulator, signature, message, length, public_key)) return false;
     std::uint8_t recomputed[32];
     pointPack(recomputed, accumulator);
     return equalBytes(recomputed, signature, 32);
+}
+
+Ed25519Check ed25519CheckTrailer(const std::uint8_t signature[kEd25519SignatureSize],
+                                 const std::uint8_t *message,
+                                 std::size_t length,
+                                 const std::uint8_t public_key[kEd25519PublicKeySize]) noexcept
+{
+    Point q;
+    if (!verificationPoint(q, signature, message, length, public_key)) {
+        return Ed25519Check::Invalid;
+    }
+    std::uint8_t packed[32];
+    pointPack(packed, q);
+    if (equalBytes(packed, signature, 32)) return Ed25519Check::Valid;
+    return explainedByTrailerDamage(q, signature) ? Ed25519Check::DamagedTrailer
+                                                  : Ed25519Check::Invalid;
+}
+
+void ed25519KeyFromX25519(std::uint8_t out[kEd25519PublicKeySize],
+                          const std::uint8_t x25519_public_key[32]) noexcept
+{
+    Gf u, numerator, denominator;
+    unpack25519(u, x25519_public_key);
+    sub(numerator, u, kOne);
+    add(denominator, u, kOne);
+    inv25519(denominator, denominator);
+    mul(numerator, numerator, denominator);
+    pack25519(out, numerator);
+    out[31] &= 0x7fU;
 }
 
 } // namespace crypto

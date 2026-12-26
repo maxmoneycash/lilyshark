@@ -4,6 +4,34 @@ All notable changes to Lilyshark are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project is
 pre-release, so versions are dates, not semver.
 
+## [Unreleased]
+
+### Added
+- WATCH (`W`): reports signs that a Meshtastic node is using somebody else's
+  identity. Swapped, withdrawn and shared keys, forged signatures, rewritten
+  messages, packets under your own node number, two radios on one number, and
+  floods of invented nodes. It listens only. It tells a forged signature from one
+  the radio damaged. See `docs/identity-watch.md`. Not yet run on hardware.
+- Verification of Meshtastic 2.8 packet signatures, checked against Meshtastic's
+  own test data.
+
+### Changed
+- Ed25519 signature checks run their two multiplications in one shared pass,
+  which halves their cost. The verdict is the same for every input, which was
+  checked against the old code on 66,000 random and hostile signatures.
+
+### Fixed
+- A forged announcement could replace the key the deck seals private messages
+  with. The deck now holds to the first key it hears, keeps it across restarts,
+  and asks before accepting another. Same class as CVE-2025-55293.
+- Names and public keys sent by stock Meshtastic nodes were not read. The deck
+  and the web analyzer expected NodeInfo wrapped in a second message; stock
+  firmware sends it bare. Both forms are now read, and the deck sends the
+  standard one.
+- Acknowledgements and replies from stock nodes were rejected, and the deck's own
+  acknowledgements carried a packet id stock nodes read as zero. Those fields are
+  fixed-width, not varints.
+
 ## [2026-08-26]
 
 The field session release: two T-Decks exchanging decoded traffic and direct

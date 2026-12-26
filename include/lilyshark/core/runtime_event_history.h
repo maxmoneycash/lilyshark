@@ -27,6 +27,7 @@ enum class RuntimeEventType : std::uint8_t {
     Screenshot,
     Survey,
     Hardware,
+    Security,
     Count,
 };
 

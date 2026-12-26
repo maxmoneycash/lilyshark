@@ -265,6 +265,20 @@ build_and_run meshtastic_payload \
   src/core/mesh_identity.cpp \
   test/meshtastic_payload/test_meshtastic_payload.cpp
 
+build_and_run identity_watch \
+  src/core/identity_watch.cpp \
+  src/core/meshtastic_signature.cpp \
+  src/core/meshtastic_payload.cpp \
+  src/core/meshtastic_decoder.cpp \
+  src/core/builtin_profiles.cpp \
+  src/core/profile_tuning.cpp \
+  src/core/lora_airtime.cpp \
+  src/crypto/aes128.cpp \
+  src/crypto/ed25519.cpp \
+  src/crypto/curve25519.cpp \
+  test/identity_watch/test_identity_watch.cpp \
+  -pthread
+
 build_and_run shelby_pointer \
   src/shelby/shelby_pointer.cpp \
   src/shelby/shelby_pointer_decoder.cpp \
@@ -522,8 +536,8 @@ if ! "${timeout_command}" 10 \
   exit 1
 fi
 
-echo "Smoke testing all thirteen simulator screens"
-for screen in $(seq 1 13); do
+echo "Smoke testing all fifteen simulator screens"
+for screen in $(seq 1 15); do
   log="${test_dir}/simulator-screen-${screen}.log"
   set +e
   SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
