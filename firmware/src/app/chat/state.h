@@ -7,21 +7,27 @@
 
 namespace {
 
-constexpr std::size_t kChatLogCapacity = 24;
-constexpr std::size_t kChatTextCapacity = 80;
+/// Whose network a conversation is on. The radio is tuned to one at a time and
+/// Chat shows that one, so a message cannot leave on the wrong network.
+enum class ChatNetwork : std::uint8_t { Meshtastic = 0, MeshCore = 1 };
+ChatNetwork chat_network = ChatNetwork::Meshtastic;
+
+/// Messages held for reading back. Older ones are on the memory card.
+constexpr std::size_t kChatLogCapacity = 200;
+/// MeshCore's longest message.
+constexpr std::size_t kChatTextCapacity = 161;
 // EVERYONE, one thread per stored channel key, and room left for the people
-// this deck is talking to directly. Eight was the whole budget when every
-// thread was a person; with `kChannelKeyCapacity` keys each owning a thread of
-// their own, eight would have meant a stored key evicting a correspondent.
-constexpr std::size_t kChatPeerCapacity = 1U + kChannelKeyCapacity + 7U;
+// this deck is talking to directly, so that a stored key never evicts one.
+constexpr std::size_t kChatPeerCapacity = 1U + kChannelKeyCapacity + 16U;
 struct ChatLine {
-    char from[8]{};
+    char from[16]{};
     char text[kChatTextCapacity]{};
     char when[6]{};
     std::uint32_t peer = 0xffffffffU;
     /// For a direct message this device sent with the want-ack bit: the
     /// packet id a Routing acknowledgement will name. Zero otherwise.
     std::uint32_t pending_id = 0;
+    ChatNetwork network = ChatNetwork::Meshtastic;
     bool mine = false;
     /// The peer's radio confirmed delivery of this exact packet.
     bool acked = false;
@@ -29,6 +35,10 @@ struct ChatLine {
     /// the line, because a message that did not cross the radio must never
     /// read like one that did.
     bool via_net = false;
+    /// This line is in the card's history file.
+    bool on_card = false;
+    /// The file has the line but not yet that it was delivered.
+    bool receipt_unsaved = false;
     /// Name of the operator's stored channel key that opened this message, and
     /// empty for the ordinary case of the key every radio ships with. The name
     /// is copied rather than referenced by slot because the line outlives the
@@ -64,7 +74,30 @@ struct ChatPeer {
 constexpr std::uint32_t kChatSaveDebounceMs = 15000U;
 bool chat_log_dirty = false;
 std::uint32_t chat_log_save_due_ms = 0;
+#if defined(ESP_PLATFORM)
+/// Fifty kilobytes, so PSRAM, claimed on first use because it is not ready when
+/// globals are built.
+struct ChatLogStore {
+    ChatLine &operator[](std::size_t index) noexcept
+    {
+        static ChatLine *lines = nullptr;
+        static ChatLine nowhere{};
+        if (lines == nullptr) {
+            constexpr std::size_t size = sizeof(ChatLine) * kChatLogCapacity;
+            void *memory = heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (memory == nullptr) memory = heap_caps_malloc(size, MALLOC_CAP_8BIT);
+            if (memory == nullptr) return nowhere;
+            lines = new (memory) ChatLine[kChatLogCapacity];
+        }
+        return lines[index];
+    }
+};
+ChatLogStore chat_log{};
+#else
 ChatLine chat_log[kChatLogCapacity]{};
+#endif
+/// Something in the log is newer than the card's file.
+bool chat_card_dirty = false;
 std::size_t chat_log_count = 0;
 std::size_t chat_log_start = 0;
 ChatPeer chat_peers[kChatPeerCapacity] = {{0xffffffffU, "EVERYONE"}};
@@ -102,6 +135,11 @@ std::uint8_t chat_unread = 0;
 std::size_t chat_scroll_offset = 0;
 bool chat_tx_failed = false;
 constexpr std::size_t kChatVisible = 5;
+/// The name of the conversation everybody on the network shares.
+const char *chat_public_name() noexcept
+{
+    return chat_network == ChatNetwork::MeshCore ? "PUBLIC" : "EVERYONE";
+}
 constexpr std::size_t kChatTabVisible = 4;
 constexpr lv_coord_t kChatSendX = 256;
 // SEND shares the compose box's top edge and height. It used to be 20 tall

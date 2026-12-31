@@ -18,7 +18,8 @@ Two T-Deck Plus units, used together in the field:
 
 - WATCH
 - captures and screenshots written to a microSD card
-- MeshCore and Reticulum traffic from a real radio
+- MeshCore and Reticulum traffic from a real radio, including MeshCore chat
+- chat history written to and read from a microSD card
 - getting the radio back after a spectrum scan goes wrong
 - radio settings changed from the keyboard surviving a restart
 - touch position, battery voltage and spectrum power against a known reference
@@ -34,6 +35,7 @@ These run on every push. They don't stand in for the list above.
 | Radio | The real radio code runs against a stand-in SX1262: setup, interrupts, CRC failures, retries, scans and recovery. |
 | Display startup | Every command, byte and delay is compared with LILYGO's own, at commit `274ddaa`. |
 | Decoders | Good and damaged frames for Meshtastic, MeshCore, Reticulum and LXMF. |
+| MeshCore chat | Contacts, messages, receipts, retries and hostile input on every push. `firmware/test/meshcore_interop/run.sh` holds the same conversations with MeshCore's own client and repeater code, at a pinned commit. |
 | Capture files | `.lscap`, PCAP and BMP are compared byte for byte with their formats. |
 | Wire formats shared with other languages | The C++, TypeScript, Swift and Python readers must accept exactly the same bytes. |
 | WATCH | Meshtastic's own signature test vectors, every attack staged through the real receive path, and 60 simulated days of honest traffic without an alert. The same tests were also run on an emulated ESP32-S3. |
@@ -41,6 +43,7 @@ These run on every push. They don't stand in for the list above.
 ## Before a stable release
 
 - [ ] Run WATCH on a live mesh.
+- [ ] Hold a MeshCore conversation with a stock node, directly and through a repeater.
 - [ ] Capture MeshCore and RNode traffic whose contents are known, and compare the
       bytes with a capture made on a computer.
 - [ ] Check touch, battery and spectrum power against known references.

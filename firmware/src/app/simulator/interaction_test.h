@@ -511,6 +511,26 @@ bool run_simulator_interaction_test() noexcept
             return false;
         }
 
+        // A MeshCore hashtag channel is added by typing its name.
+        channel_keys.clear();
+        channel_keys_open = true;
+        channel_key_page = ChannelKeyPage::EnterKey;
+        wipe_channel_key_digits();
+        for(const char key : {'#', 't', 'e', 's', 't'}) {
+            (void)handle_channel_keys_key(static_cast<std::uint32_t>(key));
+        }
+        (void)handle_channel_keys_key(LV_KEY_ENTER);
+        std::uint8_t test_key[16]{};
+        ::lilyshark::meshCoreHashtagKey("#test", test_key);
+        const bool hashtag = channel_keys.size() == 1U &&
+                             std::strcmp(channel_keys.name(0), "#test") == 0 &&
+                             std::memcmp(channel_keys.channelKeyBytes(0), test_key, 16U) == 0;
+        channel_keys_open = false;
+        channel_key_page = ChannelKeyPage::List;
+        if(!expect_simulator_state(hashtag, "typing #test must add that MeshCore channel")) {
+            return false;
+        }
+
         channel_keys.clear();
         chat_log_count = saved_log_count;
         chat_log_start = saved_log_start;
@@ -1004,7 +1024,7 @@ bool run_simulator_interaction_test() noexcept
         const std::size_t saved_count = chat_log_count;
         const std::size_t saved_start = chat_log_start;
         static ChatLine saved_lines[kChatLogCapacity]{};
-        std::memcpy(saved_lines, chat_log, sizeof(chat_log));
+        std::memcpy(static_cast<void *>(saved_lines), chat_log, sizeof(chat_log));
 
         chat_log_count = 0;
         chat_log_start = 0;
@@ -1012,13 +1032,13 @@ bool run_simulator_interaction_test() noexcept
         chat_push("ME", "COPY, TEN MINUTES", true, 0x1234abcdU, "09:15");
         const std::size_t pushed = chat_log_count;
 
-        static std::uint8_t archive[kChatArchiveSize]{};
+        static char archive[kChatArchiveSize]{};
         const std::size_t encoded = encode_chat_archive(archive, sizeof(archive));
 
         chat_log_count = 0;
         chat_log_start = 0;
-        std::memset(chat_log, 0, sizeof(chat_log));
-        const bool decoded = decode_chat_archive(archive, sizeof(archive));
+        std::memset(static_cast<void *>(chat_log), 0, sizeof(chat_log));
+        const bool decoded = decode_chat_archive(archive, encoded);
 
         const bool restored =
             decoded && chat_log_count == pushed &&
@@ -1028,22 +1048,56 @@ bool run_simulator_interaction_test() noexcept
             std::strcmp(chat_log[1].text, "COPY, TEN MINUTES") == 0 && chat_log[1].mine;
 
         // A truncated or foreign blob must be refused, not half-applied.
-        const bool rejects_short = !decode_chat_archive(archive, sizeof(archive) - 1U);
-        archive[0] ^= 0xFFU;
-        const bool rejects_foreign = !decode_chat_archive(archive, sizeof(archive));
+        const bool rejects_short = !decode_chat_archive(archive, 8U);
+        archive[0] = 'X';
+        const bool rejects_foreign = !decode_chat_archive(archive, encoded);
 
         chat_log_count = saved_count;
         chat_log_start = saved_start;
-        std::memcpy(chat_log, saved_lines, sizeof(chat_log));
+        std::memcpy(static_cast<void *>(chat_log), saved_lines, sizeof(chat_log));
 
-        if(!expect_simulator_state(encoded == kChatArchiveSize,
-                                   "the chat archive must encode to its full size")) return false;
+        if(!expect_simulator_state(encoded > 0U && encoded < sizeof(archive),
+                                   "two messages must fit in the chat archive")) return false;
         if(!expect_simulator_state(restored,
                                    "a saved chat log must come back line for line")) return false;
         if(!expect_simulator_state(rejects_short,
                                    "a truncated chat archive must be refused")) return false;
         if(!expect_simulator_state(rejects_foreign,
                                    "a chat archive with a foreign magic must be refused")) return false;
+    }
+
+    // The history file has to survive what people type and what cards do.
+    {
+        const std::size_t saved_count = chat_log_count;
+        const std::size_t saved_start = chat_log_start;
+        static ChatLine saved_lines[kChatLogCapacity]{};
+        std::memcpy(static_cast<void *>(saved_lines), chat_log, sizeof(chat_log));
+        ChatLine line{};
+        line.network = ChatNetwork::MeshCore;
+        line.peer = 0x9c41d207U;
+        line.mine = true;
+        line.pending_id = 0xfeedU;
+        std::snprintf(line.from, sizeof(line.from), "A\\n\tB");
+        std::memset(line.text, '\\', sizeof(line.text) - 1U);
+        static char file[2U * kChatHistoryLineMax]{};
+        const std::size_t length = encode_chat_line(line, file, sizeof(file), false);
+        std::size_t used = length;
+        used += static_cast<std::size_t>(std::snprintf(file + used, sizeof(file) - used,
+                                                       "A\t1\tfeed\nM\t1\tgarbage\n"
+                                                       "M\t0\tffffffff\t\t\t0\t0\t\tR\tcut off"));
+        chat_log_count = 0;
+        chat_log_start = 0;
+        const std::size_t loaded = load_chat_history(file, used, true);
+        const bool whole = length != 0U && loaded == 1U && chat_log_count == 1U &&
+                           chat_log[0].acked && chat_log[0].on_card &&
+                           chat_log[0].network == ChatNetwork::MeshCore &&
+                           std::strcmp(chat_log[0].from, line.from) == 0 &&
+                           std::strcmp(chat_log[0].text, line.text) == 0;
+        chat_log_count = saved_count;
+        chat_log_start = saved_start;
+        std::memcpy(static_cast<void *>(chat_log), saved_lines, sizeof(chat_log));
+        if(!expect_simulator_state(whole, "chat history must restore a message exactly, apply its "
+                                          "receipt, and skip damaged lines")) return false;
     }
 
     // A finished capture has to lead somewhere. It used to end on the word

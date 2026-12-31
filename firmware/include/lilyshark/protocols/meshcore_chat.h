@@ -81,6 +81,12 @@ struct MeshCoreContact {
     bool talked_to = false;
     /// Heard since the deck started, so `last_heard_ms` means something.
     bool heard_this_run = false;
+    /// Repeaters its last announcement came through. Above zero, a direct
+    /// announcement from here does not reach it.
+    std::uint8_t hops = 0;
+    bool has_signal = false;
+    std::int16_t snr_db_x10 = 0;
+    std::int16_t rssi_dbm_x10 = 0;
 
     /// A short number for screens and threads: the first four key bytes.
     std::uint32_t id() const noexcept
@@ -160,6 +166,9 @@ class MeshCoreChat
     void clear() noexcept;
 
     const MeshCoreContact *contact(std::uint32_t id) const noexcept;
+    /// How well the frame that carried a contact's last event was heard.
+    void noteSignal(std::uint32_t id, std::int16_t snr_db_x10,
+                    std::int16_t rssi_dbm_x10) noexcept;
     const MeshCoreContact *contactAt(std::size_t index) const noexcept;
 
     /// Changes whenever something worth saving does.

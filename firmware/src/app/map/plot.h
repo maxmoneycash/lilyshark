@@ -35,7 +35,7 @@ void draw_field_chart(lv_obj_t *parent, lv_coord_t top, lv_coord_t bottom,
     }
     const double ring_m[] = {100.0, 200.0, 500.0, 1000.0, 2000.0};
     for (double meters : ring_m) {
-        if (meters_per_pixel < 0.1) break;
+        if (meters_per_pixel <= 0.0) break;
         const lv_coord_t radius = static_cast<lv_coord_t>(meters / meters_per_pixel);
         if (radius < 16 || radius > 130) continue;
         draw_map_ring(parent, cx, cy, radius, lv_color_hex(0x2A4050));
@@ -123,7 +123,7 @@ void plot_field_map(lv_obj_t *parent, const MapMark *marks, std::size_t mark_cou
     constexpr lv_coord_t height = bottom - top;
     const lv_coord_t cx = 160;
     const lv_coord_t cy = top + height / 2;
-    const bool georef = meters_per_pixel > 0.1;
+    const bool georef = meters_per_pixel > 0.0;
     map_last_origin_lat = origin_lat;
     map_last_origin_lon = origin_lon;
     map_last_origin_valid = georef && !muted;
@@ -361,7 +361,7 @@ void plot_field_map(lv_obj_t *parent, const MapMark *marks, std::size_t mark_cou
                 }
                 if (!edge_collide) {
                     ++edge_marks;
-                    draw_map_chevron(parent, edge.x, edge.y, mark.east_m, -mark.north_m);
+                    draw_map_chevron(parent, edge.x, edge.y, mark.east_m, mark.north_m);
                     put_map_label(parent, edge_tag, tag_x, tag_y, tag_w + 8,
                                   mark.selected ? theme::pink() : theme::lime(),
                                   &font_pixel_6x8);

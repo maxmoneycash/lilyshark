@@ -197,7 +197,7 @@ bool run_simulator_render_test() noexcept
     constexpr std::array<std::uint64_t, static_cast<std::size_t>(Screen::count)> expected_hashes = {{
         0xa9a8caf8710d718cULL, 0x1ece8eb6c377bf50ULL, 0x589780aa76be3d04ULL,
         0x932ca408b25d655fULL, 0x585c646383e0891bULL, 0x3d61199a6d61d28cULL,
-        0xf4b6c2d6b15e0fb6ULL, 0xc65716ef1a15e073ULL, 0x098fd1e6e6e19e17ULL,
+        0xf4b6c2d6b15e0fb6ULL, 0xc65716ef1a15e073ULL, 0xa8eff425eda6052fULL,
         0xdd632ff9d4435212ULL, 0xcf2986864dd6c8e7ULL, 0xae5f04f11f7d4fb1ULL,
         0x20e13b07fdb6ce16ULL, 0x30bec8074daba286ULL, 0xf7376fa9618b21f1ULL,
     }};
@@ -432,7 +432,7 @@ bool run_simulator_render_test() noexcept
         // Hashed as well as written: the marks used to draw over the card,
         // and no behavioural test noticed because every assertion about it
         // passed while it was being painted through.
-        constexpr std::uint64_t kMapNodeCardHash = 0xa83c21febb9eebc5ULL;
+        constexpr std::uint64_t kMapNodeCardHash = 0xb536a512743c1bc2ULL;
         const std::uint64_t card_hash = hash_simulator_frame();
         std::fprintf(stderr, "Lilyshark render MAP NODE CARD: fnv1a=%016llx\n",
                      static_cast<unsigned long long>(card_hash));
@@ -443,6 +443,29 @@ bool run_simulator_render_test() noexcept
             passed = false;
         }
         map_popup.open = false;
+        build_current_screen();
+    }
+
+    // Somewhere there is no picture of. It must say so, and draw nothing that
+    // could be taken for a street.
+    {
+        const int saved_zoom = map_zoom;
+        map_zoom = 22;
+        build_current_screen();
+        lv_refr_now(display);
+        if (render_directory != nullptr) {
+            (void)write_simulator_frame(render_directory, "map-empty", 0);
+        }
+        constexpr std::uint64_t kMapEmptyHash = 0xd9d326fd14a6cad7ULL;
+        const std::uint64_t hash = hash_simulator_frame();
+        std::fprintf(stderr, "Lilyshark render MAP EMPTY: fnv1a=%016llx\n",
+                     static_cast<unsigned long long>(hash));
+        if(hash != kMapEmptyHash) {
+            std::fprintf(stderr, "Simulator render failed: MAP EMPTY expected %016llx\n",
+                         static_cast<unsigned long long>(kMapEmptyHash));
+            passed = false;
+        }
+        map_zoom = saved_zoom;
         build_current_screen();
     }
 
@@ -473,6 +496,39 @@ bool run_simulator_render_test() noexcept
                          static_cast<unsigned long long>(kChatHash));
             passed = false;
         }
+        // The same screen on MeshCore: a long message wraps, a receipt shows, and
+        // the Meshtastic conversation above is nowhere in it.
+        chat_use_network(ChatNetwork::MeshCore);
+        chat_push("Ana", "Snow line is at 2100 m. We are turning back at the saddle and "
+                         "should reach the hut before dark.", false, 0xffffffffU, "16:20");
+        chat_push("ME", "Copy. Kettle is on.", true, 0xffffffffU, "16:22");
+        chat_push("Ana", "Meet at the lower gate instead?", false, 0x9c41d207U, "16:31");
+        chat_push("ME", "Yes. Bring the long rope, the short one is wet.", true, 0x9c41d207U,
+                  "16:32", 77U);
+        (void)chat_mark_delivered(ChatNetwork::MeshCore, 77U);
+        chat_remember_peer(0x9c41d207U, "Ana");
+        constexpr std::uint64_t kMeshCorePublicHash = 0x0491398495927c2bULL;
+        constexpr std::uint64_t kMeshCoreDirectHash = 0xcddf8c3c99d05655ULL;
+        for(std::size_t thread = 0; thread < 2U; ++thread) {
+            chat_peer_index = thread;
+            build_current_screen();
+            lv_refr_now(display);
+            if (render_directory != nullptr) {
+                (void)write_simulator_frame(render_directory, "meshcore-chat", thread);
+            }
+            const char *name = thread == 0U ? "MESHCORE PUBLIC" : "MESHCORE DIRECT";
+            const std::uint64_t expected = thread == 0U ? kMeshCorePublicHash
+                                                        : kMeshCoreDirectHash;
+            const std::uint64_t hash = hash_simulator_frame();
+            std::fprintf(stderr, "Lilyshark render %s: fnv1a=%016llx\n", name,
+                         static_cast<unsigned long long>(hash));
+            if(hash != expected) {
+                std::fprintf(stderr, "Simulator render failed: %s expected %016llx\n", name,
+                             static_cast<unsigned long long>(expected));
+                passed = false;
+            }
+        }
+        chat_use_network(ChatNetwork::Meshtastic);
         open_field_tab(FieldTab::Map);
         build_current_screen();
     }

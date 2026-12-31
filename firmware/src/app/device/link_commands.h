@@ -69,6 +69,28 @@ void handle_mesh_tx_command(const char *line) noexcept
                                           : "MeshCore advert transmitted");
         return;
     }
+    // `LSK TX meshcore public <text>` and `LSK TX meshcore dm <8 hex> <text>`,
+    // for testing next to a stock node.
+    const bool to_public = std::strncmp(line, "LSK TX meshcore public ", 23) == 0;
+    if (to_public || std::strncmp(line, "LSK TX meshcore dm ", 19) == 0) {
+        std::uint32_t contact = 0xffffffffU;
+        const char *text = line + 23;
+        const char *failure = nullptr;
+        if (!to_public) {
+            char *end = nullptr;
+            contact = static_cast<std::uint32_t>(std::strtoul(line + 19, &end, 16));
+            if (end != line + 27 || *end != ' ') failure = "bad-contact";
+            text = end + 1;
+        }
+        if (failure == nullptr) failure = transmit_meshcore_text(text, contact);
+        if (failure != nullptr) {
+            emit_lsk_printf("LSK ERR {\"proto\":\"meshcore\",\"reason\":\"%s\"}\n", failure);
+        } else {
+            emit_lsk_printf("LSK OK {\"proto\":\"meshcore\",\"kind\":\"%s\"}\n",
+                            to_public ? "public" : "dm");
+        }
+        return;
+    }
     if (std::strncmp(line, "LSK TX meshcore", 15) == 0) {
         emit_lsk_println("LSK ERR {\"reason\":\"bad-tx\"}");
         return;

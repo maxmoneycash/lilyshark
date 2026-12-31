@@ -12,6 +12,8 @@
 #include "lilyshark/core/identity_watch.h"
 #include "lilyshark/core/profile_settings.h"
 #include "lilyshark/crypto/aes128.h"
+#include "lilyshark/crypto/ed25519.h"
+#include "lilyshark/protocols/meshcore_chat.h"
 #include "lilyshark/protocols/meshtastic_encode.h"
 #include "lilyshark/protocols/meshtastic_payload.h"
 #include "lilyshark/protocols/meshtastic_pkc.h"
@@ -2417,8 +2419,141 @@ bool chatDraftIsBoundToItsThreadScenario()
     return true;
 }
 
+// A MeshCore conversation through the deck's own setup() and loop(), with the
+// other end played by a second MeshCoreChat. Whether a stock node agrees with
+// either of them is test/meshcore_interop's question.
+bool meshcoreConversationScenario()
+{
+    using Kind = lilyshark::MeshCoreEventKind;
+    device_shell_fake::reset();
+    Wire.reset();
+    auto &radio = radiolib_fake::state();
+    radio.reset();
+    if(!require(seedCompletedAppSettings(), "app settings could not be encoded")) return false;
+    std::vector<std::uint8_t> profile(lilyshark::kSavedProfileV2Size);
+    if(!require(lilyshark::encodeSavedProfileV2(lilyshark::builtinProfiles()[1], profile.data(),
+                                                profile.size()) &&
+                    lilyshark::builtinProfiles()[1].protocol_hint ==
+                        lilyshark::ProtocolId::MeshCore,
+                "the MeshCore profile could not be seeded")) return false;
+    state().saved_profile = profile;
+    std::uint8_t deck_public[32], deck_private[64], peer_public[32], peer_private[64];
+    const std::uint8_t deck_seed[32] = {4}, peer_seed[32] = {9};
+    lilyshark::crypto::ed25519CreateKeypair(deck_public, deck_private, deck_seed);
+    lilyshark::crypto::ed25519CreateKeypair(peer_public, peer_private, peer_seed);
+    state().saved_records["mcid"].assign(deck_private, deck_private + 64);
+    // An earlier conversation, waiting on the card. The last line was cut off.
+    const std::string earlier = "LILYSHARK CHAT 1\n"
+                                "M\t1\tffffffff\t\t\t0\t0\t\tBen\tfrom last week\n"
+                                "M\t0\tffffffff\t\t\t0\t0\t\tFJEL\ton the other network\n"
+                                "M\t1\tfff";
+    auto card = std::make_shared<device_shell_fake::FileData>();
+    card->bytes.assign(earlier.begin(), earlier.end());
+    state().directories.insert("/lilyshark");
+    state().files["/lilyshark/chats.txt"] = card;
+    setup();
+
+    auto peer = std::make_unique<lilyshark::MeshCoreChat>();
+    const lilyshark::MeshCoreIdentity peer_self{peer_public, peer_private};
+    std::size_t heard = 0;
+    std::vector<lilyshark::MeshCoreEvent> events;
+    const auto toDeck = [&](const std::uint8_t *bytes, std::size_t length) {
+        radio.packet.assign(bytes, bytes + length);
+        radio.packet_length = length;
+        radio.irq_flags = RADIOLIB_SX126X_IRQ_HEADER_VALID;
+        radio.triggerDio1();
+        loop();
+    };
+    const auto run = [&](unsigned steps) {
+        for(unsigned step = 0; step < steps; ++step) {
+            device_shell_fake::advance_ms(100U);
+            loop();
+            const std::uint32_t now = static_cast<std::uint32_t>(state().now_us / 1000U);
+            for(; heard < radio.transmitted.size(); ++heard) {
+                const auto event = peer->receive(radio.transmitted[heard].data(),
+                                                 radio.transmitted[heard].size(), peer_self,
+                                                 nullptr, now);
+                if(event.kind != Kind::None) events.push_back(event);
+            }
+            std::uint8_t frame[lilyshark::kMeshCoreMaxFrameBytes];
+            const std::size_t length = peer->nextFrame(now, frame, sizeof(frame));
+            if(length != 0U) toDeck(frame, length);
+        }
+    };
+    run(10U);
+    if(!require(events.size() == 1U && events[0].kind == Kind::ContactNew,
+                "the deck did not announce itself on MeshCore")) return false;
+    const std::uint32_t deck_id = events[0].contact->id();
+
+    sendKeyboard('C');
+    if(!require(hasLabel(lv_screen_active(), "PUBLIC") &&
+                    hasLabel(lv_screen_active(), "from last week") &&
+                    !hasLabel(lv_screen_active(), "on the other network"),
+                "Chat did not open on MeshCore's own history from the card")) return false;
+
+    lilyshark::MeshCoreAdvertAppData app{};
+    app.name = "Ana";
+    app.has_location = true;
+    app.latitude_micros = 37774900;
+    app.longitude_micros = -122419400;
+    std::uint8_t advert[lilyshark::kMeshCoreMaxFrameBytes];
+    const std::size_t advert_length = lilyshark::encodeMeshCoreAdvert(
+        app, 100U, lilyshark::MeshCoreAdvertReach::ZeroHop, peer_public, peer_private, advert,
+        sizeof(advert));
+    toDeck(advert, advert_length);
+    run(2U);
+    sendKeyboard('\t');
+    if(!require(hasLabel(lv_screen_active(), "Ana") &&
+                    hasLabel(lv_screen_active(), "ONLY THIS NODE WILL SEE THIS."),
+                "a new MeshCore contact did not become a conversation")) return false;
+
+    for(const char *c = "on my way"; *c != '\0'; ++c) sendKeyboard(static_cast<std::uint8_t>(*c));
+    sendKeyboard('\r');
+    run(20U);
+    if(!require(events.back().kind == Kind::DirectText &&
+                    std::strcmp(events.back().text, "on my way") == 0,
+                "the typed message did not reach the MeshCore contact")) return false;
+    if(!require(hasLabel(lv_screen_active(), "YOU  DELIVERED"),
+                "the MeshCore receipt did not mark the message DELIVERED")) return false;
+
+    if(!require(peer->sendDirect(deck_id, "see you at the gate", 200U, peer_self,
+                                 static_cast<std::uint32_t>(state().now_us / 1000U)) != 0U,
+                "the peer could not answer")) return false;
+    run(20U);
+    if(!require(hasLabel(lv_screen_active(), "see you at the gate"),
+                "the MeshCore answer did not appear in Chat")) return false;
+    if(!require(events.back().kind == Kind::Delivered,
+                "the deck did not confirm the message it received")) return false;
+
+    const std::size_t before = events.size();
+    Serial.pushInput("LSK TX meshcore public hello everyone");
+    run(5U);
+    if(!require(events.size() == before + 1U && events.back().kind == Kind::ChannelText &&
+                    std::strcmp(events.back().text, "hello everyone") == 0,
+                "the message to Public did not arrive")) return false;
+
+    // The deck stays off other people's networks: nothing Meshtastic left it.
+    run(60U);
+    const std::string saved(card->bytes.begin(), card->bytes.end());
+    if(!require(saved.rfind(earlier, 0) == 0 &&
+                    saved.find("\tME\ton my way\n") != std::string::npos &&
+                    saved.find("\tAna\tsee you at the gate\n") != std::string::npos &&
+                    occurrenceCount(saved, "from last week") == 1U,
+                "the card's history is not the old lines plus the new ones")) return false;
+    device_shell_fake::advance_ms(20000U);
+    loop();
+    if(!require(!state().saved_records["mcpeople"].empty() && !state().saved_records["chat"].empty(),
+                "contacts and recent messages were not kept for the next start")) return false;
+
+    sendKeyboard(0x08U);
+    sendKeyboard('3');
+    return require(hasLabel(lv_screen_active(), "Ana"), "Nodes did not list the MeshCore contact");
+}
+
 void testDeviceShellEntryPath()
 {
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, runIsolated(meshcoreConversationScenario),
+                                  "MeshCore conversation scenario failed");
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, runIsolated(analyzerTelemetryReceiveProvenanceScenario),
                                   "analyzer receive telemetry provenance scenario failed");
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, runIsolated(analyzerTelemetryTransmitProvenanceScenario),

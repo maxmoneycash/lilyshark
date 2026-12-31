@@ -78,8 +78,8 @@ guarantee of a current GPS lock. USB telemetry separately reports GPS status and
 omits coordinates without a fix.
 
 The firmware has signed MeshCore advertisement support; full MeshCore companion
-messaging and survey-upload integration are separate work. The current MeshCore
-text encoder is still a stub (`firmware/include/lilyshark/protocols/meshcore_encode.h:37`).
+messaging landed later, in `firmware/src/core/meshcore_chat.cpp`. Survey upload is
+separate work.
 External coverage credentials and authenticated contribution infrastructure were
 not provided. UI and host tests cannot supply those missing services or prove
 real-world reception.

@@ -154,6 +154,79 @@ const char *transmit_meshcore_advert(MeshCoreAdvertReach reach) noexcept
     return nullptr;
 }
 
+const char *transmit_meshcore_text(const char *text, std::uint32_t to_contact,
+                                   const MeshtasticChannelSeal &seal) noexcept
+{
+    const char *blocked = meshcore_advert_blocker();
+    if (blocked != nullptr) return blocked;
+    ::lilyshark::MeshCoreChat *chat = meshcore_chat();
+    if (chat == nullptr) return "no-memory";
+    if (text == nullptr || text[0] == '\0') return "empty";
+
+    if (to_contact != 0xffffffffU) {
+        const ::lilyshark::MeshCoreContact *contact = chat->contact(to_contact);
+        if (contact == nullptr) return "unknown-contact";
+        // Nobody can read a message from a stranger: MeshCore names the sender
+        // by one byte and expects the reader to hold the key already. Our own
+        // announcements reach only direct neighbours, so writing to somebody
+        // further off for the first time introduces the deck to the mesh first.
+        const std::uint32_t now = millis();
+        if (!contact->talked_to && contact->hops > 0U &&
+            (meshcore_last_introduction_ms == 0U ||
+             now - meshcore_last_introduction_ms >= 600000U)) {
+            const char *failure = transmit_meshcore_advert(MeshCoreAdvertReach::Flood);
+            if (failure != nullptr) return failure;
+            meshcore_last_introduction_ms = now == 0U ? 1U : now;
+        }
+    }
+    std::uint32_t timestamp = 0;
+    if (!reserve_meshcore_advert_timestamp(timestamp)) return "clock-not-stored";
+    std::uint32_t receipt = 0;
+    if (to_contact != 0xffffffffU) {
+        receipt = chat->sendDirect(to_contact, text, timestamp, meshcore_identity(), millis());
+        if (receipt == 0U) return "busy";
+    } else {
+        char name[24]{};
+        formatLocalMeshtasticLongName(name, sizeof(name));
+        const std::uint8_t *key =
+            seal.key != nullptr ? seal.key : ::lilyshark::kMeshCorePublicChannelKey;
+        if (!chat->sendChannel(key, name, text, timestamp, millis())) return "too-long-or-busy";
+    }
+    chat_push("ME", text, true, to_contact, nullptr, receipt, false, seal.name, seal.fingerprint);
+    return nullptr;
+}
+
+/// Keep Chat on the radio's network, and send what the MeshCore side has due.
+/// At most one frame per pass, so the screen and keyboard keep up.
+void service_meshcore(std::uint32_t now) noexcept
+{
+    const bool tuned = radio_service.activeProfile().protocol_hint == ProtocolId::MeshCore;
+    const ChatNetwork network = tuned ? ChatNetwork::MeshCore : ChatNetwork::Meshtastic;
+    ::lilyshark::MeshCoreChat *chat = meshcore_chat();
+    if (network != chat_network) {
+        if (chat != nullptr) chat->abandonTraffic();
+        chat_use_network(network);
+        if (tuned && chat != nullptr) {
+            for (std::size_t index = 0; index < ::lilyshark::kMeshCoreContactCapacity; ++index) {
+                const ::lilyshark::MeshCoreContact *contact = chat->contactAt(index);
+                if (contact != nullptr) chat_remember_peer(contact->id(), contact->name);
+            }
+        }
+        live_data_dirty = true;
+    }
+    if (chat == nullptr || meshcore_advert_blocker() != nullptr) return;
+    handle_meshcore_event(chat->service(meshcore_identity(), now));
+    std::uint8_t frame[kMeshCoreMaxFrameBytes];
+    const std::size_t length = chat->nextFrame(now, frame, sizeof(frame));
+    if (length == 0U) return;
+    if (radio_service.transmit(frame, length)) {
+        ingest_own_transmission(frame, length);
+    } else {
+        record_runtime_event(RuntimeEventSeverity::Error, RuntimeEventType::Radio,
+                             "MeshCore frame could not be sent");
+    }
+}
+
 bool transmit_meshtastic(MeshtasticPort port, const char *text, std::uint32_t to_node,
                          const MeshtasticChannelSeal &seal) noexcept
 {

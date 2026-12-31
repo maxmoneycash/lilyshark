@@ -31,7 +31,7 @@ whole mesh was silent or a remote hop failed.
 | --- | --- | --- |
 | Meshtastic | Outer routing header; readable payloads on the published default channel key, including supported text, position, and node-info forms | A private channel needs its key. Modern public-key direct messages require the recipient's key material. |
 | Meshtastic channel with an operator-supplied key | The T-Deck can store up to eight 16-byte channel keys and decode matching traffic | Keys are stored in plaintext in flash. The web dissector and device have different key support; see [channel key security](../security/channel-key-security.md). |
-| MeshCore | Structural route and payload fields; the web dissector also expands supported advertisements | Protected direct, group, and anonymous content stays opaque without the relevant key. Live over-air decoding awaits a sample captured on hardware. |
+| MeshCore | Structural route and payload fields; the web dissector also expands supported advertisements | Chat reads direct messages to this deck, Public, and channels you have added. Everything else that is encrypted stays opaque. Live over-air decoding awaits a sample captured on hardware. |
 | Reticulum / RNode | Outer structure, supported clear LinkRequest and Proof fields, and supported unencrypted LXMF content | IFAC-marked or end-to-end encrypted content stays opaque without the relevant key. Live RNode reception awaits a hardware sample. |
 | Unknown LoRa | Captured bytes and reported radio measurements | No protocol identity or plaintext is inferred. |
 

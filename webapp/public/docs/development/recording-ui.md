@@ -162,7 +162,7 @@ timing steady and avoids keyboard noise.
 
 ## Regenerate the README media
 
-After an intentional UI change, rebuild the README's screenshots, the 41-frame
+After an intentional UI change, rebuild the README's screenshots, the 44-frame
 firmware gallery and the deterministic live GIF from the simulator's own
 pixel-locked frames:
 

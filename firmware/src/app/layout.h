@@ -188,6 +188,7 @@ constexpr lv_coord_t kChatNewerBtnW = 50;
 constexpr lv_coord_t kChatMsgY = 62;
 // A 12px message face plus its 8px sender line needs more than 24.
 constexpr lv_coord_t kChatRowH = 26;
+constexpr lv_coord_t kChatLogH = 5 * kChatRowH;
 constexpr lv_coord_t kNodeChatX = 8;
 constexpr lv_coord_t kNodeMapX = 72;
 constexpr lv_coord_t kNodeActionY = 62;

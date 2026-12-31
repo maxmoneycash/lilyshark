@@ -13,6 +13,39 @@
 
 namespace {
 
+lv_coord_t chat_text_width(const ChatLine &line) noexcept
+{
+    return line.mine ? 248 : 292;
+}
+
+lv_coord_t chat_text_height(const ChatLine &line) noexcept
+{
+    lv_point_t size{};
+    lv_text_get_size(&size, line.text, &font_mono_semibold_12, 0, 0, chat_text_width(line),
+                     LV_TEXT_FLAG_NONE);
+    const lv_coord_t least = font_mono_semibold_12.line_height;
+    return size.y > least ? static_cast<lv_coord_t>(size.y) : least;
+}
+
+/// A one-line message keeps the fixed row it always had.
+lv_coord_t chat_line_height(const ChatLine &line) noexcept
+{
+    return kChatRowH + chat_text_height(line) - font_mono_semibold_12.line_height;
+}
+
+/// How much can be typed here. On a MeshCore channel the deck's own name rides
+/// in front of the message and comes out of the same allowance.
+std::size_t chat_draft_limit() noexcept
+{
+    constexpr std::size_t whole = sizeof(chat_draft) - 1U;
+    if (chat_network != ChatNetwork::MeshCore || chat_active_thread().node != 0xffffffffU) {
+        return whole;
+    }
+    char name[24]{};
+    formatLocalMeshtasticLongName(name, sizeof(name));
+    return whole - std::strlen(name) - 2U;
+}
+
 void build_chat(lv_obj_t * parent)
 {
     chat_sync_key_threads();
@@ -76,11 +109,28 @@ void build_chat(lv_obj_t * parent)
         if (!chat_line_belongs_to(chat_log[slot], thread)) continue;
         match_slots[match_count++] = slot;
     }
-    const std::size_t visible = match_count < kChatVisible ? match_count : kChatVisible;
-    const std::size_t max_off = match_count > visible ? match_count - visible : 0U;
+    // Messages wrap, so how many fit depends on which ones they are. The oldest
+    // that fill the screen set how far back the log scrolls.
+    const auto height_of = [&](std::size_t index) {
+        return chat_line_height(chat_log[match_slots[index]]);
+    };
+    std::size_t top_screen = 0;
+    for (lv_coord_t used = 0; top_screen < match_count; ++top_screen) {
+        used += height_of(top_screen);
+        if (used > kChatLogH && top_screen > 0U) break;
+    }
+    const std::size_t max_off = match_count - top_screen;
     if (chat_scroll_offset > max_off) chat_scroll_offset = max_off;
-    const std::size_t first = match_count == 0U ? 0U :
-        match_count - visible - chat_scroll_offset;
+    const std::size_t last = match_count - chat_scroll_offset;
+    std::size_t first = last;
+    lv_coord_t shown_height = 0;
+    while (first > 0U) {
+        const lv_coord_t next = height_of(first - 1U);
+        if (shown_height + next > kChatLogH && first < last) break;
+        shown_height += next;
+        --first;
+    }
+    const std::size_t visible = last - first;
     theme::rect(parent, 0, kChatOlderY + 1, 320, kChatOlderH - 1, lv_color_hex(0x050808));
     if (match_count > visible) {
         char older[20]{};
@@ -129,6 +179,9 @@ void build_chat(lv_obj_t * parent)
         // frame -- no payload needs opening to read it.
         const auto &store = capture_runtime.frames();
         const FrameRecord *heard = nullptr;
+        const ::lilyshark::MeshCoreContact *person =
+            chat_network == ChatNetwork::MeshCore && !broadcast && meshcore_chat() != nullptr
+                ? meshcore_chat()->contact(dest) : nullptr;
         for (std::size_t offset = 0; offset < store.size(); ++offset) {
             const FrameRecord *record = store.newest(offset);
             if (record == nullptr) continue;
@@ -139,7 +192,10 @@ void build_chat(lv_obj_t * parent)
             heard = record;
             break;
         }
-        if (heard != nullptr) {
+        if (person != nullptr && person->has_signal) {
+            std::snprintf(link, sizeof(link), "SNR %+.1f",
+                          static_cast<double>(person->snr_db_x10) / 10.0);
+        } else if (heard != nullptr) {
             std::snprintf(link, sizeof(link), "SNR %+.1f",
                           static_cast<double>(heard->raw.rf.snr_db_x10) / 10.0);
         } else {
@@ -187,21 +243,16 @@ void build_chat(lv_obj_t * parent)
         // box you type in, the way every messaging app puts it. Top-aligning
         // left a band of dead space between the newest message and the cursor
         // and made a live channel look abandoned.
-        const lv_coord_t settle =
-            visible < kChatVisible
-                ? static_cast<lv_coord_t>((kChatVisible - visible) *
-                                          static_cast<std::size_t>(kChatRowH))
-                : 0;
+        lv_coord_t y = kChatMsgY + (shown_height < kChatLogH ? kChatLogH - shown_height : 0);
         for (std::size_t index = 0; index < visible; ++index) {
             const ChatLine &line = chat_log[match_slots[first + index]];
-            const lv_coord_t y = kChatMsgY + settle +
-                                 static_cast<lv_coord_t>(index) * kChatRowH;
+            const lv_coord_t row_height = chat_line_height(line);
             // Your own lines are indented and edged in pink, theirs are flush
             // left and edged in cyan. The only mark before was an 8 px bar at
             // the far right, which reads as a scrollbar, so a conversation
             // looked like one voice talking to itself.
             const lv_coord_t text_x = line.mine ? 58 : 14;
-            const lv_coord_t text_w = line.mine ? 248 : 292;
+            const lv_coord_t text_w = chat_text_width(line);
             // Both markers hug their own text now. The pink one sat at x=310,
             // hard against the right edge -- exactly where a scrollbar lives --
             // so a run of your own messages read as a scrollbar rather than as
@@ -211,7 +262,7 @@ void build_chat(lv_obj_t * parent)
             // assertion that no unkeyed line can appear inside a keyed
             // conversation, or the reverse.
             const bool keyed = line.key_fp[0] != '\0';
-            theme::rect(parent, line.mine ? 46 : 4, y, 6, 24,
+            theme::rect(parent, line.mine ? 46 : 4, y, 6, row_height - 2,
                         keyed ? theme::amber()
                               : (line.mine ? theme::pink()
                                            : (line.via_net ? theme::amber() : theme::cyan())));
@@ -261,8 +312,12 @@ void build_chat(lv_obj_t * parent)
                               line.mine ? theme::pink() : theme::cyan(), &font_pixel_6x8);
                 }
             }
-            put_clipped_label(parent, line.text, text_x, header ? y + 11 : y + 5, text_w,
-                              theme::text(), &font_mono_semibold_12);
+            lv_obj_t *text = put_clipped_label(parent, line.text, text_x,
+                                               header ? y + 11 : y + 5, text_w, theme::text(),
+                                               &font_mono_semibold_12);
+            lv_label_set_long_mode(text, LV_LABEL_LONG_WRAP);
+            lv_obj_set_height(text, chat_text_height(line));
+            y += row_height;
         }
     }
     if (chat_tx_failed || std::strstr(shell_notice, "TX FAILED") != nullptr) {
@@ -276,13 +331,15 @@ void build_chat(lv_obj_t * parent)
     draw_outline_rect(parent, 4, 196, 248, 26, compose);
     put_label(parent, ">", 10, 203, compose, &font_pixel_6x8);
     put_clipped_label(parent,
-                      chat_draft[0] == '\0' ? "TYPE A MESSAGE" : chat_draft,
+                      chat_draft[0] == '\0' ? "TYPE A MESSAGE"
+                                            : chat_draft + (chat_draft_len > 27U
+                                                                ? chat_draft_len - 27U : 0U),
                       22, 203, 200,
                       chat_draft[0] == '\0' ? theme::text_muted() : theme::text(),
                       chat_draft[0] == '\0' ? &font_pixel_6x8 : &font_mono_semibold_12);
     if (chat_draft_len > 0U) {
         const unsigned left = static_cast<unsigned>(
-            (sizeof(chat_draft) > 1U ? sizeof(chat_draft) - 1U : 0U) - chat_draft_len);
+            chat_draft_limit() > chat_draft_len ? chat_draft_limit() - chat_draft_len : 0U);
         char remain[4]{};
         std::snprintf(remain, sizeof(remain), "%u", left);
         const lv_coord_t remain_w = static_cast<lv_coord_t>(std::strlen(remain) * 6);
@@ -315,8 +372,15 @@ void send_chat_draft() noexcept
         seal.fingerprint = thread.key_fp;
     }
 #if defined(LILYSHARK_DEVICE)
-    const bool ok = ::transmit_meshtastic(MeshtasticPort::TextMessage, chat_draft, dest, seal);
-    if (!ok) {
+    if (chat_network == ChatNetwork::MeshCore) {
+        const char *failure = ::transmit_meshcore_text(chat_draft, dest, seal);
+        if (failure != nullptr) {
+            chat_tx_failed = true;
+            std::snprintf(shell_notice, sizeof(shell_notice), "TX FAILED");
+            Serial.printf("Lilyshark MeshCore message not sent: %s\n", failure);
+            return;
+        }
+    } else if (!::transmit_meshtastic(MeshtasticPort::TextMessage, chat_draft, dest, seal)) {
         chat_tx_failed = true;
         std::snprintf(shell_notice, sizeof(shell_notice), "TX FAILED");
         return;
@@ -374,7 +438,7 @@ bool handle_chat_key(std::uint32_t key) noexcept
         build_current_screen();
         return true;
     }
-    if (key >= 32 && key < 127 && chat_draft_len + 1U < sizeof(chat_draft)) {
+    if (key >= 32 && key < 127 && chat_draft_len < chat_draft_limit()) {
         chat_draft[chat_draft_len++] = static_cast<char>(key);
         chat_draft[chat_draft_len] = '\0';
         chat_tx_failed = false;

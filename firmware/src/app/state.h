@@ -384,6 +384,35 @@ std::uint8_t meshcore_public_key[::lilyshark::crypto::kEd25519PublicKeySize]{};
 std::uint8_t meshcore_private_key[::lilyshark::crypto::kEd25519PrivateKeySize]{};
 bool meshcore_identity_ready = false;
 
+// The people, messages and receipts of the MeshCore side.
+#if defined(ESP_PLATFORM)
+/// About 30 KB, so PSRAM. Without it the deck still analyses MeshCore.
+::lilyshark::MeshCoreChat *meshcore_chat() noexcept
+{
+    static ::lilyshark::MeshCoreChat *chat = nullptr;
+    static bool tried = false;
+    if (!tried) {
+        tried = true;
+        void *memory = heap_caps_malloc(sizeof(::lilyshark::MeshCoreChat),
+                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (memory != nullptr) chat = new (memory) ::lilyshark::MeshCoreChat;
+    }
+    return chat;
+}
+#else
+::lilyshark::MeshCoreChat *meshcore_chat() noexcept
+{
+    static ::lilyshark::MeshCoreChat chat;
+    return &chat;
+}
+#endif
+::lilyshark::MeshCoreIdentity meshcore_identity() noexcept
+{
+    if (!meshcore_identity_ready) return {};
+    return {meshcore_public_key, meshcore_private_key};
+}
+std::uint32_t meshcore_last_introduction_ms = 0;
+
 // The advert clock. The deck has no real-time clock, and MeshCore receivers
 // enforce per-identity monotonicity, so what is persisted is a floor rather
 // than a time: seconds are reserved in NVS *before* any of them go on the air,

@@ -55,6 +55,9 @@ void loop()
 
     const uint32_t now = millis();
     service_identity_pins(now);
+    service_meshcore(now);
+    service_meshcore_contacts(now);
+    service_chat_history(now);
     bool redraw = false;
 
     // Beacon on the mesh, not on the cable. This used to be gated on

@@ -91,8 +91,8 @@ the radio would, and requires the frame to reach the capture sink.
 
 ## Taking the map somewhere new
 
-The firmware carries imagery for one baked location. Away from it the map falls
-back to a drawn field chart. A microSD card fixes that for good:
+The firmware carries imagery for one baked location. Away from it the map shows
+a plain grid marked NO MAP HERE. A microSD card fixes that for good:
 
 ```sh
 # See what it would cost before downloading anything.

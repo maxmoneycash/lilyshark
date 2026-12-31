@@ -311,6 +311,7 @@ MeshCoreEvent MeshCoreChat::receiveAdvert(const Envelope &envelope, const MeshCo
     contact->last_advert_timestamp = timestamp;
     contact->last_heard_ms = now_ms;
     contact->heard_this_run = true;
+    contact->hops = envelope.path_length & 0x3fU;
     std::memcpy(contact->name, name, sizeof(name));
     if (has_location) {
         contact->latitude_micros = static_cast<std::int32_t>(read32(app + location_at));
@@ -705,6 +706,17 @@ const MeshCoreContact *MeshCoreChat::contact(std::uint32_t id) const noexcept
         if (contact.used && contact.id() == id) return &contact;
     }
     return nullptr;
+}
+
+void MeshCoreChat::noteSignal(std::uint32_t id, std::int16_t snr_db_x10,
+                              std::int16_t rssi_dbm_x10) noexcept
+{
+    for (MeshCoreContact &contact : contacts_) {
+        if (!contact.used || contact.id() != id) continue;
+        contact.has_signal = true;
+        contact.snr_db_x10 = snr_db_x10;
+        contact.rssi_dbm_x10 = rssi_dbm_x10;
+    }
 }
 
 const MeshCoreContact *MeshCoreChat::contactAt(std::size_t index) const noexcept
