@@ -70,7 +70,7 @@ python3 scripts/maps/embed_map_tiles.py --lat CELL_LAT --lon CELL_LON \
 
 Cell coordinates are latitude and longitude rounded to three decimals. The
 generated file is ~8 MB and is not committed; weak defaults keep the firmware
-building without it, in which case the map draws its field chart instead.
+building without it, in which case the map shows a plain grid instead.
 
 A tile spans over a kilometre at z15 but only about 37 m at z20, so bake the
 place you will actually stand.
@@ -92,7 +92,16 @@ the radio would, and requires the frame to reach the capture sink.
 ## Taking the map somewhere new
 
 The firmware carries imagery for one baked location. Away from it the map shows
-a plain grid marked NO MAP HERE. A microSD card fixes that for good:
+a plain grid marked NO MAP HERE. A microSD card fixes that for good.
+
+Open [lilyshark.com/map-card](https://lilyshark.com/map-card/), move the map until
+your area is in the frame, and press **Download**. Unzip the file and copy its
+`maps` folder to the top level of the card. One download holds up to 2,000 tiles,
+261 MB on the card; for more, make several and merge their `maps` folders. Streets
+cover the world and satellite covers the United States without Alaska. If a tile
+could not be fetched the page says so and leaves it off.
+
+The same layout can be built from the command line:
 
 ```sh
 # See what it would cost before downloading anything.

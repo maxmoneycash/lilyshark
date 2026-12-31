@@ -27,7 +27,7 @@ function offlineWorker(): Plugin {
       outDir = config.build.outDir
     },
     closeBundle() {
-      const shell: string[] = ['/', '/manifest.webmanifest', '/anatomy/index.html']
+      const shell: string[] = ['/', '/manifest.webmanifest', '/anatomy/index.html', '/map-card/index.html']
       const walk = (dir: string): void => {
         for (const entry of readdirSync(dir)) {
           const full = join(dir, entry)
@@ -75,8 +75,9 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin || url.pathname.startsWith('/api')) return
 
   if (request.mode === 'navigate') {
-    // Anatomy has its own entry point; the analyzer shell cannot render it.
-    const fallback = /^\\/anatomy(?:\\/|$)/.test(url.pathname) ? '/anatomy/index.html' : '/'
+    // These have their own entry points; the analyzer shell cannot render them.
+    const own = /^\\/(anatomy|map-card)(?:\\/|$)/.exec(url.pathname)
+    const fallback = own ? '/' + own[1] + '/index.html' : '/'
     event.respondWith(
       fetch(request).catch(() => caches.match(fallback).then((hit) => hit ?? caches.match('/index.html'))),
     )
@@ -148,6 +149,7 @@ export default defineConfig({
         main: join(__dirname, 'index.html'),
         flash: join(__dirname, 'flash', 'index.html'),
         anatomy: join(__dirname, 'anatomy', 'index.html'),
+        mapCard: join(__dirname, 'map-card', 'index.html'),
       },
     },
   },

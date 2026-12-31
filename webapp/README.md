@@ -116,6 +116,24 @@ LCD material/UV conventions, validation, and reproduction commands for
 Use a new versioned filename when changing the model so caches cannot keep an
 older asset.
 
+## Map card
+
+`/map-card/` ([`src/mapcard/`](src/mapcard/)) builds the microSD map folder in the
+browser. It writes the same files as `scripts/maps/build_map_card.py`, with no
+server of ours involved.
+
+- `grid.ts` holds the tile and pixel arithmetic. Its tests compare against
+  `vectors.json`, which `python3 webapp/scripts/map-card-vectors.py` (run from the
+  repository root, needs Pillow) writes from the Python tool. Regenerate it if that
+  tool changes.
+- `sources.ts` is the only file that names a map server. Most tile servers forbid
+  offline copies, so read the terms before adding one and record them there.
+  OpenFreeMap allows offline areas of up to 3,000 tiles and 50 MB with four
+  requests at a time, and `requests.ts` enforces those numbers.
+- Streets are drawn from vector tiles by an off-screen MapLibre map using
+  `streets-style.ts`, the same style the page previews.
+- A tile that did not arrive is left off the card and counted on the page.
+
 ## Develop
 
 ```sh

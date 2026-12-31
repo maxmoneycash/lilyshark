@@ -77,7 +77,7 @@ network you want to hear and that are legal where you are. The presets are in
 
 Where the deck has no picture, it shows the grid and says NO MAP HERE. The lines are
 a round distance apart; they are not streets. The firmware carries pictures of one
-place. For anywhere else, [put maps on a card](field-demo.md#taking-the-map-somewhere-new).
+place. For anywhere else, make a card at [lilyshark.com/map-card](https://lilyshark.com/map-card/).
 
 ## Chat
 

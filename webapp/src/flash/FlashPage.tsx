@@ -848,6 +848,9 @@ export function FlashPage({ onOpen }: { onOpen: (tab: Tab) => void }) {
                     </p>
                   </div>
                 </details>
+                <a className="help-link" href="/map-card/">
+                  Next: put offline maps of your area on a card
+                </a>
                 <a className="help-link" href={`${REPO}/issues`}>
                   Still stuck? Open an issue
                 </a>
