@@ -328,6 +328,16 @@ build_and_run meshcore_advert \
   src/core/meshcore_decoder.cpp \
   test/meshcore_tx/test_meshcore_advert.cpp
 
+build_and_run meshcore_chat \
+  src/crypto/aes128.cpp \
+  src/crypto/curve25519.cpp \
+  src/crypto/ed25519.cpp \
+  src/crypto/sha256.cpp \
+  src/core/meshcore_encode.cpp \
+  src/core/meshcore_decoder.cpp \
+  src/core/meshcore_chat.cpp \
+  test/meshcore_chat/test_meshcore_chat.cpp
+
 if [[ ${ran} -eq 0 ]]; then
   echo "No host test is named: ${only[*]}" >&2
   exit 2

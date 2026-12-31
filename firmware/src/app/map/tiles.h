@@ -1,7 +1,7 @@
 #pragma once
 
 // The picture under the map: tiles from a file, tiles baked into the firmware,
-// or a painted field when there is neither.
+// or a plain distance grid when there is neither.
 
 #include "../layout.h"
 #include "../state.h"
@@ -9,79 +9,38 @@
 
 namespace {
 
+/// Ground with no picture of it: a plain grid, and nothing else.
+///
+/// This used to draw invented terrain -- hills, water, parks and streets, all
+/// from a hash of the coordinates -- which looked like a map of wherever you
+/// were standing and was a map of nowhere. The grid is anchored to the ground,
+/// so it moves with you and its spacing is a real distance.
 void paint_field_pixels(std::uint16_t *pixels, double origin_lat, double origin_lon,
                         double meters_per_pixel) noexcept
 {
-    if (pixels == nullptr || meters_per_pixel < 0.05) return;
-    const double lat_rad = origin_lat * 0.017453292519943295;
-    const double origin_east = origin_lon * 111320.0 * std::cos(lat_rad);
-    const double origin_north = origin_lat * 110540.0;
-    const lv_coord_t cx = kSatelliteWidth / 2;
-    const lv_coord_t cy = kSatelliteHeight / 2;
-    for (lv_coord_t y = 0; y < kSatelliteHeight; ++y) {
-        const double north = origin_north + (static_cast<double>(cy - y) * meters_per_pixel);
+    if (pixels == nullptr || meters_per_pixel <= 0.0) return;
+    const std::uint16_t ground = lv_color_to_u16(kMapNoImageryGround);
+    const std::uint16_t line = lv_color_to_u16(kMapNoImageryLine);
+    const std::size_t total = static_cast<std::size_t>(kSatelliteWidth) *
+                              static_cast<std::size_t>(kSatelliteHeight);
+    for (std::size_t index = 0; index < total; ++index) pixels[index] = ground;
+
+    const MapGroundGrid grid = map_ground_grid(origin_lat, origin_lon, meters_per_pixel);
+    for (double x = grid.first_x(kSatelliteWidth / 2); x < kSatelliteWidth; x += grid.step_px) {
+        const int column = static_cast<int>(std::lround(x));
+        if (column < 0 || column >= kSatelliteWidth) continue;
+        for (lv_coord_t y = 0; y < kSatelliteHeight; ++y) {
+            pixels[static_cast<std::size_t>(y) * kSatelliteWidth +
+                   static_cast<std::size_t>(column)] = line;
+        }
+    }
+    for (double y = grid.first_y(kSatelliteHeight / 2); y < kSatelliteHeight;
+         y += grid.step_px) {
+        const int row = static_cast<int>(std::lround(y));
+        if (row < 0 || row >= kSatelliteHeight) continue;
         for (lv_coord_t x = 0; x < kSatelliteWidth; ++x) {
-            const double east = origin_east + (static_cast<double>(x - cx) * meters_per_pixel);
-            const float hills = map_value_noise(east, north, 220.0) * 0.55f +
-                                map_value_noise(east, north, 78.0) * 0.30f +
-                                map_value_noise(east, north, 26.0) * 0.15f;
-            const float water = map_value_noise(east + 400.0, north - 180.0, 340.0);
-            const int cell_x = static_cast<int>(std::floor(east / 120.0));
-            const int cell_y = static_cast<int>(std::floor(north / 120.0));
-            const std::uint32_t cell = map_hash2(cell_x, cell_y);
-            const bool ns_road = (cell & 3U) != 0U;
-            const bool ew_road = (cell & 12U) != 0U;
-            const bool park = ((cell >> 4U) % 11U) == 0U && hills > 0.34f && hills < 0.62f;
-            const double road = std::min(ns_road ? map_grid_distance(east, 120.0) : 1.0e9,
-                                         ew_road ? map_grid_distance(north, 120.0) : 1.0e9);
-            const double alley = std::min(map_grid_distance(east, 40.0),
-                                          map_grid_distance(north, 40.0));
-            std::uint8_t red;
-            std::uint8_t green;
-            std::uint8_t blue;
-            if (map_satellite && !map_chart) {
-                if (water < 0.31f) {
-                    red = 18; green = 42; blue = 52;
-                } else if (park) {
-                    red = 46; green = 78; blue = 36;
-                } else if (hills < 0.40f) {
-                    red = 58; green = 82; blue = 38;
-                } else if (hills < 0.62f) {
-                    red = 92; green = 88; blue = 48;
-                } else {
-                    red = 132; green = 112; blue = 72;
-                }
-                if (road < 7.0) {
-                    red = 52; green = 50; blue = 46;
-                } else if (alley < 3.5 && ((cell >> 8U) & 1U) != 0U) {
-                    red = static_cast<std::uint8_t>(red * 3 / 4);
-                    green = static_cast<std::uint8_t>(green * 3 / 4);
-                    blue = static_cast<std::uint8_t>(blue * 3 / 4);
-                }
-            } else {
-                if (water < 0.31f) {
-                    red = 8; green = 16; blue = 30;
-                } else if (park) {
-                    red = 10; green = 28; blue = 20;
-                } else {
-                    const int band = static_cast<int>(hills * 8.0f);
-                    red = static_cast<std::uint8_t>(10 + band);
-                    green = static_cast<std::uint8_t>(16 + band);
-                    blue = static_cast<std::uint8_t>(24 + band * 2);
-                }
-                if (road < 7.0) {
-                    red = 78; green = 88; blue = 104;
-                } else if (alley < 3.5 && ((cell >> 8U) & 1U) != 0U) {
-                    red = 36; green = 44; blue = 56;
-                }
-                const int contour = static_cast<int>(hills * 18.0f);
-                if (std::abs((hills * 18.0f) - static_cast<float>(contour)) < 0.08f &&
-                    road >= 7.0) {
-                    red = 28; green = 52; blue = 62;
-                }
-            }
-            pixels[static_cast<std::size_t>(y) * kSatelliteWidth + static_cast<std::size_t>(x)] =
-                lv_color_to_u16(lv_color_make(red, green, blue));
+            pixels[static_cast<std::size_t>(row) * kSatelliteWidth +
+                   static_cast<std::size_t>(x)] = line;
         }
     }
 }
@@ -454,12 +413,8 @@ bool ensure_field_map(double latitude_degrees, double longitude_degrees) noexcep
     }
 
     // Imagery that covers the whole frame is tried before anything is drawn.
-    // The field chart underneath is a 320x204 pass of layered value noise in
-    // double precision, and the ESP32-S3 has no hardware for doubles -- around
-    // a quarter of a million emulated float operations. Painting it beneath
-    // imagery that hides every pixel of it was the most expensive thing a
-    // redraw did, and a redraw happens on every tap, zoom step and pan. That
-    // is the whole of the "the map is laggy when I press the buttons".
+    // A redraw happens on every tap, zoom step and pan, so nothing is painted
+    // that imagery is about to hide.
     //
     // The card outranks flash: it is the only imagery that follows you off the
     // baked spot.
@@ -487,7 +442,7 @@ bool ensure_field_map(double latitude_degrees, double longitude_degrees) noexcep
     }
 #endif
 
-    // Nothing covers the whole frame, so the chart earns its cost here.
+    // Nothing covers the whole frame, so what is missing shows as bare grid.
     paint_field_pixels(pixels, latitude_degrees, longitude_degrees, mpp);
     if (blit_map_card(pixels, scratch, latitude_degrees, longitude_degrees, map_zoom,
                       nullptr)) {

@@ -17,60 +17,20 @@ void draw_field_chart(lv_obj_t *parent, lv_coord_t top, lv_coord_t bottom,
     const lv_coord_t height = bottom - top;
     const lv_coord_t cx = 160;
     const lv_coord_t cy = top + height / 2;
-    theme::rect(parent, 0, top, width, height,
-                (map_satellite && !map_chart) ? lv_color_hex(0x2A3A18) : lv_color_hex(0x0A1018));
-    const double lat_rad = origin_lat * 0.017453292519943295;
-    const double origin_east = origin_lon * 111320.0 * std::cos(lat_rad);
-    const double origin_north = origin_lat * 110540.0;
-    const double cell = 120.0;
-    const double left = origin_east - static_cast<double>(cx) * meters_per_pixel;
-    const double right = origin_east + static_cast<double>(cx) * meters_per_pixel;
-    const double north = origin_north + static_cast<double>(cy - top) * meters_per_pixel;
-    const double south = origin_north - static_cast<double>(bottom - cy) * meters_per_pixel;
-    if (meters_per_pixel > 0.1) {
-        const int x0 = static_cast<int>(std::floor(left / cell));
-        const int x1 = static_cast<int>(std::ceil(right / cell));
-        const int y0 = static_cast<int>(std::floor(south / cell));
-        const int y1 = static_cast<int>(std::ceil(north / cell));
-        for (int gy = y0; gy <= y1; ++gy) {
-            for (int gx = x0; gx <= x1; ++gx) {
-                const std::uint32_t cell_hash = map_hash2(gx, gy);
-                const lv_coord_t px = cx + static_cast<lv_coord_t>(
-                    ((static_cast<double>(gx) * cell - origin_east) / meters_per_pixel));
-                const lv_coord_t py = cy - static_cast<lv_coord_t>(
-                    ((static_cast<double>(gy) * cell - origin_north) / meters_per_pixel));
-                const lv_coord_t block = static_cast<lv_coord_t>(cell / meters_per_pixel);
-                if (block < 6 || px > width || py > bottom || px + block < 0 || py + block < top) {
-                    continue;
-                }
-                const bool park = ((cell_hash >> 4U) % 11U) == 0U;
-                const bool water = ((cell_hash >> 8U) % 17U) == 0U;
-                if (water) {
-                    theme::rect(parent, px, py, block, block,
-                                (map_satellite && !map_chart) ? lv_color_hex(0x163038)
-                                                              : lv_color_hex(0x0C1828));
-                } else if (park) {
-                    theme::rect(parent, px + 2, py + 2,
-                                block > 6 ? block - 4 : block,
-                                block > 6 ? block - 4 : block,
-                                (map_satellite && !map_chart) ? lv_color_hex(0x2E4E24)
-                                                              : lv_color_hex(0x0C1C16));
-                }
+    theme::rect(parent, 0, top, width, height, kMapNoImageryGround);
+    if (meters_per_pixel > 0.0) {
+        const MapGroundGrid grid = map_ground_grid(origin_lat, origin_lon, meters_per_pixel);
+        for (double x = grid.first_x(cx); x < width; x += grid.step_px) {
+            if (x >= 0.0) {
+                theme::rect(parent, static_cast<lv_coord_t>(x), top, 1, height,
+                            kMapNoImageryLine);
             }
         }
-        const lv_color_t road = (map_satellite && !map_chart) ? lv_color_hex(0x3A3834)
-                                                             : lv_color_hex(0x4E5868);
-        for (int gx = x0; gx <= x1; ++gx) {
-            const lv_coord_t px = cx + static_cast<lv_coord_t>(
-                ((static_cast<double>(gx) * cell - origin_east) / meters_per_pixel));
-            if (px < 0 || px >= width) continue;
-            theme::rect(parent, px, top, 1, height, road);
-        }
-        for (int gy = y0; gy <= y1; ++gy) {
-            const lv_coord_t py = cy - static_cast<lv_coord_t>(
-                ((static_cast<double>(gy) * cell - origin_north) / meters_per_pixel));
-            if (py < top || py >= bottom) continue;
-            theme::rect(parent, 0, py, width, 1, road);
+        for (double y = grid.first_y(height / 2); y < height; y += grid.step_px) {
+            if (y >= 0.0) {
+                theme::rect(parent, 0, top + static_cast<lv_coord_t>(y), width, 1,
+                            kMapNoImageryLine);
+            }
         }
     }
     const double ring_m[] = {100.0, 200.0, 500.0, 1000.0, 2000.0};
@@ -78,9 +38,7 @@ void draw_field_chart(lv_obj_t *parent, lv_coord_t top, lv_coord_t bottom,
         if (meters_per_pixel < 0.1) break;
         const lv_coord_t radius = static_cast<lv_coord_t>(meters / meters_per_pixel);
         if (radius < 16 || radius > 130) continue;
-        draw_map_ring(parent, cx, cy, radius, (map_satellite && !map_chart)
-                                                 ? lv_color_hex(0x6A6040)
-                                                 : lv_color_hex(0x2A4050));
+        draw_map_ring(parent, cx, cy, radius, lv_color_hex(0x2A4050));
         char label[12]{};
         if (meters >= 1000.0) std::snprintf(label, sizeof(label), "%.0fkm", meters / 1000.0);
         else std::snprintf(label, sizeof(label), "%.0fm", meters);
@@ -94,6 +52,13 @@ void draw_field_chart(lv_obj_t *parent, lv_coord_t top, lv_coord_t bottom,
 const char *current_map_layer_name() noexcept
 {
     return map_chart ? "GRID" : (map_satellite ? "SAT" : "ROADS");
+}
+
+/// Said only when a picture was asked for and there is none. On the GRID layer
+/// the grid is what the operator chose.
+const char *map_no_imagery_note() noexcept
+{
+    return map_chart ? "" : "  NO MAP HERE";
 }
 
 /// Text that reads over imagery without a black bar behind it. The map is the
@@ -206,14 +171,7 @@ void plot_field_map(lv_obj_t *parent, const MapMark *marks, std::size_t mark_cou
         // bottomed out at 50 m: past about z16 nothing fitted the pixel
         // window and it fell through to a hardcoded "200 M" printed over a
         // bar that really measured 34 m at z18 and 8 m at z20.
-        const double target = 56.0 * meters_per_pixel;
-        const double decade = std::pow(10.0, std::floor(std::log10(target)));
-        const double normalised = target / decade;
-        const double step = normalised < 1.5 ? 1.0
-                          : normalised < 3.5 ? 2.0
-                          : normalised < 7.5 ? 5.0
-                                             : 10.0;
-        bar_m = step * decade;
+        bar_m = map_round_distance(56.0 * meters_per_pixel);
         if (bar_m < 1.0) bar_m = 1.0;
     } else {
         bar_m = 4800.0 / static_cast<double>(1 << (map_zoom - kMapZoomMin));
@@ -241,11 +199,11 @@ void plot_field_map(lv_obj_t *parent, const MapMark *marks, std::size_t mark_cou
     if (detail_line != nullptr && detail_line[0] != '\0') {
         std::snprintf(hud, sizeof(hud), "Z%d %s%s", map_zoom, detail_line,
                       map_using_imagery ? (map_imagery_edge ? "  BLURRY" : "")
-                                        : "  NO IMAGERY");
+                                        : map_no_imagery_note());
     } else {
         std::snprintf(hud, sizeof(hud), "Z%d%s", map_zoom,
                       map_using_imagery ? (map_imagery_edge ? "  BLURRY" : "")
-                                        : "  NO IMAGERY");
+                                        : map_no_imagery_note());
     }
     if (hud[0] != '\0') {
         // Top-left on its own. The position sits in the bottom stack, so the
