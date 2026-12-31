@@ -1,7 +1,3 @@
-<p align="center">
-  <img src="docs/media/hero.jpg" alt="Lilyshark running on a LILYGO T-Deck Plus, held up against a city at night" width="620">
-</p>
-
 <h1 align="center">Lilyshark</h1>
 
 <p align="center">
@@ -21,6 +17,10 @@
   <a href="https://github.com/maxmoneycash/lilyshark/actions/workflows/build.yml"><img alt="Build" src="https://github.com/maxmoneycash/lilyshark/actions/workflows/build.yml/badge.svg?branch=main"></a>
   <a href="#where-it-stands"><img alt="Status: alpha" src="https://img.shields.io/badge/status-alpha-FF4F9D"></a>
   <a href="LICENSE"><img alt="License: GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-F0F4EF"></a>
+</p>
+
+<p align="center">
+  <img src="docs/media/hero.jpg" alt="Lilyshark running on a LILYGO T-Deck Plus, held up against a city at night" width="620">
 </p>
 
 Mesh radios send texts for kilometres with no phone network and no internet. Most
@@ -59,7 +59,7 @@ guessing. Lilyshark gives you the chat window, and then shows you why.
 <table>
   <tr>
     <td width="33%"><img src="docs/media/screens/watch.png" alt="WATCH listing a node using your number, a swapped key and a rewritten message"></td>
-    <td width="33%"><img src="docs/media/screens/spectrum.png" alt="A sweep of the band"></td>
+    <td width="33%"><img src="docs/media/screens/spectrum-swept.png" alt="A finished sweep of the band, with its peaks"></td>
     <td width="33%"><img src="docs/media/screens/nodes.png" alt="Nodes heard, with age, signal and distance"></td>
   </tr>
   <tr>
@@ -69,7 +69,7 @@ guessing. Lilyshark gives you the chat window, and then shows you why.
   </tr>
 </table>
 
-These are the firmware's own screens at full size.
+These are the firmware's own screens, showing simulated traffic.
 [See all of them](docs/guide/screens.md).
 
 ## Get started
