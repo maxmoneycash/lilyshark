@@ -92,7 +92,16 @@ the radio would, and requires the frame to reach the capture sink.
 ## Taking the map somewhere new
 
 The firmware carries imagery for one baked location. Away from it the map falls
-back to a drawn field chart. A microSD card fixes that for good:
+back to a drawn field chart. A microSD card fixes that for good.
+
+Open [lilyshark.com/map-card](https://lilyshark.com/map-card/), move the map until
+your area is in the frame, and press **Download**. Unzip the file and copy its
+`maps` folder to the top level of the card. One download holds up to 2,000 tiles,
+261 MB on the card; for more, make several and merge their `maps` folders. Streets
+cover the world and satellite covers the United States without Alaska. If a tile
+could not be fetched the page says so and leaves it off.
+
+The same layout can be built from the command line:
 
 ```sh
 # See what it would cost before downloading anything.

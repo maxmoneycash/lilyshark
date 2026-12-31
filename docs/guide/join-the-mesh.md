@@ -47,8 +47,10 @@ Save the exact image revision, card, antenna, and profile with the log.
 
 ## Optional map imagery
 
-The map can read imagery from a microSD card. Plan and fetch tiles for your
-own location, then copy the resulting `maps` directory to the card:
+The map can read imagery from a microSD card. The easy way is
+[lilyshark.com/map-card](https://lilyshark.com/map-card/): choose your area,
+download, and copy the `maps` folder to the card. Or plan and fetch tiles from the
+command line, then copy the resulting `maps` directory:
 
 ```sh
 python3 scripts/maps/build_map_card.py --lat 37.3230 --lon -122.0322 \
