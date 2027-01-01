@@ -198,7 +198,7 @@ function App() {
     window.scrollTo(0, 0);
   }, []);
   useEffect(() => {
-    document.title = tab === "FLASH" ? "Flash Lilyshark — LILYGO T-Deck" : "Lilyshark — Mesh Radio Analyzer";
+    document.title = tab === "FLASH" ? "Flashing paused — Lilyshark" : "Lilyshark — Mesh Radio Analyzer";
   }, [tab]);
   // Phone nav: the pages live behind a hamburger instead of a side-scroll.
   const [menuOpen, setMenuOpen] = useState(false);

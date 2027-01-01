@@ -960,3 +960,12 @@
 .meshterm .flash-page :is(p, .hint, .tagline) {
   text-wrap: pretty;
 }
+
+/* Flashing on hold: the notice keeps the installer's page, type and palette. */
+.meshterm .flash-page.flash-hold .status-dot.hold-dot {
+  background: var(--fg);
+}
+.meshterm .flash-page.flash-hold .hold-card {
+  max-width: 62ch;
+  margin-top: 40px;
+}
