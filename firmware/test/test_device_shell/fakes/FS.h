@@ -54,6 +54,13 @@ class File {
         return got;
     }
 
+    bool seek(std::size_t position) noexcept
+    {
+        if(!*this || position > data_->bytes.size()) return false;
+        position_ = position;
+        return true;
+    }
+
     void flush() noexcept
     {
         if(*this) ++data_->flush_calls;

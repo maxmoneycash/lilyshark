@@ -12,7 +12,7 @@ kept as raw bytes with its radio measurements.
 | Protocol | Read today | Stays closed |
 | --- | --- | --- |
 | **Meshtastic** | The outer header: source, destination, packet id, channel hash, hop limit and start, next hop, relay, and the broadcast, acknowledge and MQTT flags. Payloads on the default channel, and on any channel whose key you have added. | A channel whose key you don't have. |
-| **MeshCore** | Version 1 route and payload type, path, transport codes, group channel, acknowledgement checksum, and a check that the lengths add up. The web analyzer also reads adverts. | Direct, group and anonymous messages. |
+| **MeshCore** | Version 1 route and payload type, path, transport codes, group channel, acknowledgement checksum, and a check that the lengths add up. The web analyzer also reads adverts. Chat opens direct messages sent to this deck, Public, and channels you have added. | Other people's direct messages, channels without a key, and anonymous messages. |
 | **Reticulum / RNode** | The RNode header, split marker, header type, packet and destination type, context, hops and address hashes. LXMF messages that were sent without encryption: both addresses, time, title, body and field count. | LXMF to a single destination, which is encrypted end to end, and anything under an interface access code. |
 | **Anything else** | The bytes, whether the CRC passed, and every radio measurement. | It is labelled unknown, never guessed. |
 

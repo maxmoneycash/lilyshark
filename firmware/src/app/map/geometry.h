@@ -310,38 +310,48 @@ double map_meters_per_pixel(double latitude_degrees) noexcept
     return map_meters_per_pixel_at(latitude_degrees, map_zoom);
 }
 
-std::uint32_t map_hash2(int x, int y) noexcept
+const lv_color_t kMapNoImageryGround = lv_color_hex(0x0A1018);
+const lv_color_t kMapNoImageryLine = lv_color_hex(0x1C2A38);
+
+/// A round number of metres, 1-2-5, close to `meters`.
+double map_round_distance(double meters) noexcept
 {
-    std::uint32_t h = static_cast<std::uint32_t>(x) * 374761393U +
-                      static_cast<std::uint32_t>(y) * 668265263U + 0x9e3779b9U;
-    h = (h ^ (h >> 13U)) * 1274126177U;
-    return h ^ (h >> 16U);
+    const double decade = std::pow(10.0, std::floor(std::log10(meters)));
+    const double normalised = meters / decade;
+    return decade * (normalised < 1.5 ? 1.0 : normalised < 3.5 ? 2.0
+                     : normalised < 7.5 ? 5.0 : 10.0);
 }
 
-float map_value_noise(double world_x, double world_y, double cell) noexcept
-{
-    const double gx = world_x / cell;
-    const double gy = world_y / cell;
-    const int x0 = static_cast<int>(std::floor(gx));
-    const int y0 = static_cast<int>(std::floor(gy));
-    const float fx = static_cast<float>(gx - static_cast<double>(x0));
-    const float fy = static_cast<float>(gy - static_cast<double>(y0));
-    const float ux = fx * fx * (3.0f - 2.0f * fx);
-    const float uy = fy * fy * (3.0f - 2.0f * fy);
-    const auto sample = [](int x, int y) {
-        return static_cast<float>(map_hash2(x, y) & 1023U) / 1023.0f;
-    };
-    const float a = sample(x0, y0);
-    const float b = sample(x0 + 1, y0);
-    const float c = sample(x0, y0 + 1);
-    const float d = sample(x0 + 1, y0 + 1);
-    return (a + (b - a) * ux) * (1.0f - uy) + (c + (d - c) * ux) * uy;
-}
+/// Where a grid pinned to the ground falls on the screen.
+struct MapGroundGrid {
+    double step_px = 48.0;
+    /// Pixels from the view centre to the nearest line west of it and north of it.
+    double west_px = 0.0;
+    double north_px = 0.0;
 
-double map_grid_distance(double value, double step) noexcept
+    double first_x(int centre) const noexcept
+    {
+        return std::fmod(static_cast<double>(centre) - west_px, step_px);
+    }
+    double first_y(int centre) const noexcept
+    {
+        return std::fmod(static_cast<double>(centre) - north_px, step_px);
+    }
+};
+
+MapGroundGrid map_ground_grid(double latitude_degrees, double longitude_degrees,
+                              double meters_per_pixel) noexcept
 {
-    const double nearest = std::round(value / step) * step;
-    return std::abs(value - nearest);
+    MapGroundGrid grid{};
+    if (meters_per_pixel <= 0.0) return grid;
+    const double step_m = map_round_distance(48.0 * meters_per_pixel);
+    const double east = longitude_degrees * 111320.0 *
+                        std::cos(latitude_degrees * 0.017453292519943295);
+    const double north = latitude_degrees * 110540.0;
+    grid.step_px = step_m / meters_per_pixel;
+    grid.west_px = (east - std::floor(east / step_m) * step_m) / meters_per_pixel;
+    grid.north_px = (std::ceil(north / step_m) * step_m - north) / meters_per_pixel;
+    return grid;
 }
 
 } // namespace

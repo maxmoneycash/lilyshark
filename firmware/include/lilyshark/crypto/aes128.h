@@ -7,8 +7,8 @@
 // be proven correct in CI, and this one is checked against the FIPS-197
 // known-answer vectors.
 //
-// Encryption only. Counter mode and CCM need the forward direction for both
-// encrypting and decrypting, so the inverse cipher would be dead weight.
+// Counter mode and CCM use the forward direction both ways. Only MeshCore, which
+// encrypts block by block, needs the inverse, so only AES-128 has one.
 // AES-256 exists here because Meshtastic public-key direct messages encrypt
 // under a 32-byte SHA-256-derived session key.
 
@@ -29,6 +29,10 @@ class Aes128 {
 
     /// Transform one 16-byte block. `in` and `out` may be the same buffer.
     void encryptBlock(const std::uint8_t in[kAesBlockSize],
+                      std::uint8_t out[kAesBlockSize]) const noexcept;
+
+    /// Undo encryptBlock. `in` and `out` may be the same buffer.
+    void decryptBlock(const std::uint8_t in[kAesBlockSize],
                       std::uint8_t out[kAesBlockSize]) const noexcept;
 
   private:

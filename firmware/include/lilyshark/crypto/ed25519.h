@@ -124,5 +124,11 @@ Ed25519Check ed25519CheckTrailer(const std::uint8_t signature[kEd25519SignatureS
 void ed25519KeyFromX25519(std::uint8_t out[kEd25519PublicKeySize],
                           const std::uint8_t x25519_public_key[32]) noexcept;
 
+/// The other direction: the X25519 key belonging to an Ed25519 one, by
+/// u = (1 + y) / (1 - y). MeshCore agrees on a shared secret this way, running
+/// x25519() with the low half of the expanded private key as the scalar.
+void x25519KeyFromEd25519(std::uint8_t out[32],
+                          const std::uint8_t ed25519_public_key[kEd25519PublicKeySize]) noexcept;
+
 } // namespace crypto
 } // namespace lilyshark

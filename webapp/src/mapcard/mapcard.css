@@ -1,0 +1,350 @@
+@font-face {
+	font-family: "JetBrains Mono";
+	src: url("../mesh/assets/fonts/JetBrainsMono-Regular.woff2") format("woff2");
+	font-weight: 400;
+	font-display: swap;
+}
+@font-face {
+	font-family: "JetBrains Mono";
+	src: url("../mesh/assets/fonts/JetBrainsMono-Bold.woff2") format("woff2");
+	font-weight: 700;
+	font-display: swap;
+}
+/* The flasher's paper and pink, so the two set-up pages read as one. */
+:root {
+	--fg: #b80062;
+	--bg: #f2e2ec;
+	--panel: #fbf3f7;
+	--ink: #291d26;
+	--dim: #795268;
+	--border: #d8bdcc;
+	--err: #a3241c;
+	color-scheme: light;
+	background: var(--bg);
+	color: var(--ink);
+	font: 14px/1.5 "JetBrains Mono", ui-monospace, monospace;
+	-webkit-font-smoothing: antialiased;
+}
+* {
+	box-sizing: border-box;
+	margin: 0;
+}
+button,
+input {
+	font: inherit;
+	color: inherit;
+}
+a {
+	color: var(--fg);
+	text-underline-offset: 4px;
+}
+button {
+	min-height: 44px;
+	cursor: pointer;
+	touch-action: manipulation;
+}
+button:disabled {
+	cursor: default;
+}
+:is(a, button, .maplibregl-canvas):focus-visible,
+.choice:has(:focus-visible) {
+	outline: 2px solid var(--fg);
+	outline-offset: 2px;
+}
+.card-page {
+	display: flex;
+	flex-direction: column;
+	min-height: 100dvh;
+	padding: 0 max(24px, env(safe-area-inset-right)) 24px max(24px, env(safe-area-inset-left));
+}
+header {
+	display: flex;
+	align-items: baseline;
+	gap: 24px;
+	padding: 16px 0;
+}
+.brand {
+	display: inline-flex;
+	align-items: center;
+	min-height: 44px;
+	font-weight: 700;
+	text-decoration: none;
+}
+h1 {
+	font-size: 24px;
+	line-height: 1.2;
+	letter-spacing: -0.03em;
+}
+header p {
+	color: var(--dim);
+}
+main {
+	flex: 1;
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) 340px;
+	gap: 24px;
+}
+
+.area {
+	position: relative;
+	min-height: 480px;
+	overflow: hidden;
+	background: #171c22;
+}
+.area-map {
+	position: absolute;
+	inset: 0;
+}
+.area-map .maplibregl-canvas:focus-visible {
+	outline-offset: -3px;
+}
+.area-frame {
+	position: absolute;
+	inset: 72px;
+	border: 2px solid #ff4f9d;
+	box-shadow: 0 0 0 200vmax #0d11158c;
+	pointer-events: none;
+}
+.area-frame span {
+	position: absolute;
+	left: -2px;
+	bottom: 100%;
+	padding: 2px 8px;
+	background: #ff4f9d;
+	color: #1a0f15;
+	font-weight: 700;
+	white-space: nowrap;
+	font-variant-numeric: tabular-nums;
+}
+.area-buttons {
+	position: absolute;
+	top: 14px;
+	right: 14px;
+	display: grid;
+	gap: 1px;
+	background: var(--border);
+}
+.area-buttons button {
+	display: grid;
+	place-items: center;
+	width: 44px;
+	height: 44px;
+	padding: 0;
+	border: 0;
+	background: var(--panel);
+	color: var(--ink);
+}
+.area-buttons button:hover:not(:disabled) {
+	color: var(--fg);
+}
+.area-buttons button:disabled {
+	color: var(--border);
+}
+.area-problem {
+	position: absolute;
+	left: 14px;
+	right: 72px;
+	top: 14px;
+	padding: 10px 14px;
+	background: var(--panel);
+	color: var(--err);
+}
+.area-credit {
+	position: absolute;
+	right: 0;
+	bottom: 0;
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0 12px;
+	padding: 4px 10px;
+	background: #0d1115d9;
+	font-size: 11px;
+}
+.area-credit a {
+	color: #e4e8ec;
+	text-decoration: none;
+}
+.area-credit a:hover {
+	text-decoration: underline;
+}
+
+.panel {
+	display: flex;
+	flex-direction: column;
+	gap: 24px;
+}
+fieldset {
+	min-width: 0;
+	padding: 0;
+	border: 0;
+}
+legend {
+	padding: 0 0 8px;
+	color: var(--dim);
+}
+.pair {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	gap: 8px;
+}
+.choice {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	min-height: 44px;
+	padding: 0 14px;
+	border: 1px solid var(--border);
+	cursor: pointer;
+}
+.choice input {
+	flex: none;
+	width: 16px;
+	height: 16px;
+	margin: 0;
+	outline: none;
+	accent-color: var(--fg);
+}
+.choice:has(:checked) {
+	border-color: var(--fg);
+	background: var(--panel);
+	font-weight: 700;
+}
+fieldset:disabled .choice {
+	cursor: default;
+	color: var(--dim);
+}
+.choice.row + .choice.row {
+	margin-top: 8px;
+}
+.choice .size {
+	margin-left: auto;
+	font-weight: 400;
+	font-variant-numeric: tabular-nums;
+}
+.action {
+	display: grid;
+	gap: 12px;
+	/* Tall enough for its longest usual message, so the steps below stay put. */
+	min-height: 132px;
+	align-content: start;
+	padding-top: 20px;
+	border-top: 1px solid var(--border);
+}
+.total {
+	font-variant-numeric: tabular-nums;
+}
+.total small {
+	display: block;
+	color: var(--dim);
+	font-size: inherit;
+}
+.problem {
+	color: var(--err);
+}
+.note {
+	color: var(--dim);
+}
+.go,
+.quiet {
+	width: 100%;
+	padding: 10px 16px;
+	border: 1px solid var(--fg);
+	font-weight: 700;
+}
+.go {
+	background: var(--fg);
+	color: #fff;
+}
+.go:hover:not(:disabled) {
+	background: #96004f;
+}
+.go:disabled {
+	border-color: var(--border);
+	background: none;
+	color: var(--dim);
+}
+.quiet {
+	background: none;
+	color: var(--fg);
+}
+.quiet:hover {
+	background: var(--panel);
+}
+progress {
+	appearance: none;
+	display: block;
+	width: 100%;
+	height: 8px;
+	border: 0;
+	background: var(--border);
+}
+progress::-webkit-progress-bar {
+	background: var(--border);
+}
+progress::-webkit-progress-value {
+	background: var(--fg);
+}
+progress::-moz-progress-bar {
+	background: var(--fg);
+}
+ol {
+	display: grid;
+	gap: 12px;
+	padding: 20px 0 0;
+	border-top: 1px solid var(--border);
+	list-style: none;
+	counter-reset: step;
+}
+li {
+	position: relative;
+	padding-left: 28px;
+	counter-increment: step;
+}
+li::before {
+	content: counter(step);
+	position: absolute;
+	left: 0;
+	color: var(--fg);
+	font-weight: 700;
+}
+kbd {
+	display: inline-block;
+	min-width: 24px;
+	padding: 0 6px;
+	border: 1px solid var(--dim);
+	border-radius: 4px;
+	background: var(--panel);
+	font: inherit;
+	font-weight: 700;
+	text-align: center;
+}
+
+@media (max-width: 860px) {
+	.card-page {
+		padding-inline: 16px;
+	}
+	header {
+		flex-wrap: wrap;
+		gap: 0 16px;
+		padding: 4px 0 12px;
+	}
+	.brand {
+		width: 100%;
+	}
+	h1 {
+		font-size: 22px;
+	}
+	main {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.area {
+		min-height: 0;
+		height: min(52dvh, 460px);
+	}
+	.area-frame {
+		inset: 44px 68px 44px 20px;
+	}
+	.action {
+		min-height: 0;
+	}
+}

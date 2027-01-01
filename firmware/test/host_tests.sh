@@ -125,6 +125,20 @@ build_and_run app_settings \
   src/core/app_settings.cpp \
   test/app_settings/test_app_settings.cpp
 
+# Quiet by default: no position on the air unless SHARE POSITION is on, and
+# then stock Meshtastic's 13-bit cell centre, no more often than stock.
+build_and_run position_sharing \
+  src/core/position_sharing.cpp \
+  src/core/meshtastic_encode.cpp \
+  src/core/meshtastic_payload.cpp \
+  src/core/meshtastic_pkc.cpp \
+  src/core/mesh_identity.cpp \
+  src/crypto/aes128.cpp \
+  src/crypto/aes_ccm.cpp \
+  src/crypto/curve25519.cpp \
+  src/crypto/sha256.cpp \
+  test/position_sharing/test_position_sharing.cpp
+
 build_and_run app_shell \
   src/ui/app_shell.cpp \
   test/app_shell/test_app_shell.cpp
@@ -327,6 +341,16 @@ build_and_run meshcore_advert \
   src/core/meshcore_encode.cpp \
   src/core/meshcore_decoder.cpp \
   test/meshcore_tx/test_meshcore_advert.cpp
+
+build_and_run meshcore_chat \
+  src/crypto/aes128.cpp \
+  src/crypto/curve25519.cpp \
+  src/crypto/ed25519.cpp \
+  src/crypto/sha256.cpp \
+  src/core/meshcore_encode.cpp \
+  src/core/meshcore_decoder.cpp \
+  src/core/meshcore_chat.cpp \
+  test/meshcore_chat/test_meshcore_chat.cpp
 
 if [[ ${ran} -eq 0 ]]; then
   echo "No host test is named: ${only[*]}" >&2

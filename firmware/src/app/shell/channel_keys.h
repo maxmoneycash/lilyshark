@@ -162,14 +162,16 @@ void chat_sync_key_threads() noexcept
     // under them, by identity rather than by index.
     const ChatPeer previous = chat_active_thread();
 
-    ChatPeer rebuilt[kChatPeerCapacity]{};
+    static ChatPeer rebuilt[kChatPeerCapacity];
+    for (ChatPeer &peer : rebuilt) peer = ChatPeer{};
     std::size_t count = 0U;
     rebuilt[count] = chat_peer_count > 0U ? chat_peers[0] : ChatPeer{};
     // Slot zero is EVERYONE and stays the public thread whatever else happens
     // to the key list. Nothing below can write a fingerprint into it.
     rebuilt[count].node = 0xffffffffU;
     rebuilt[count].key_fp[0] = '\0';
-    std::snprintf(rebuilt[count].name, sizeof(rebuilt[count].name), "EVERYONE");
+    std::snprintf(rebuilt[count].name, sizeof(rebuilt[count].name), "%s",
+                  chat_public_name());
     ++count;
 
     for (std::size_t slot = 0; slot < channel_keys.size() && count < kChatPeerCapacity;
@@ -222,6 +224,24 @@ void chat_sync_key_threads() noexcept
         break;
     }
     chat_sync_unread();
+}
+
+/// Show the conversations of the network the radio is on. The half-typed message
+/// goes, because it was written to somebody else.
+void chat_use_network(ChatNetwork network) noexcept
+{
+    if (network == chat_network) return;
+    chat_network = network;
+    for (ChatPeer &peer : chat_peers) peer = ChatPeer{};
+    chat_peer_count = 1U;
+    chat_peer_index = 0U;
+    chat_draft[0] = '\0';
+    chat_draft_len = 0U;
+    chat_scroll_offset = 0U;
+    chat_tx_failed = false;
+    chat_key_threads_built = false;
+    chat_sync_key_threads();
+    chat_remember_peers_from_log();
 }
 
 #if defined(LILYSHARK_DEVICE)

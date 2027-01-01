@@ -8,7 +8,9 @@
 #include <memory>
 #include <string>
 
+inline constexpr std::uint8_t FILE_READ = 0;
 inline constexpr std::uint8_t FILE_WRITE = 1;
+inline constexpr std::uint8_t FILE_APPEND = 2;
 
 class SDClass {
   public:
@@ -62,15 +64,18 @@ class SDClass {
         return true;
     }
 
-    fs::File open(const char *path, std::uint8_t)
+    fs::File open(const char *path, std::uint8_t mode = FILE_READ)
     {
         if(!device_shell_fake::state().sd_present ||
            device_shell_fake::state().sd_removed ||
            device_shell_fake::state().fail_file_open || path == nullptr) return {};
+        if(mode == FILE_READ && !exists(path)) return {};
         auto &entry = device_shell_fake::state().files[path];
         if(!entry) entry = std::make_shared<device_shell_fake::FileData>();
         device_shell_fake::record("sd.open." + std::string(path));
-        return fs::File(entry);
+        fs::File file(entry);
+        if(mode == FILE_READ) (void)file.seek(0);
+        return file;
     }
 
     bool remove(const char *path)

@@ -70,8 +70,10 @@ bool parsePosition(const std::uint8_t *bytes, std::size_t length, MeshtasticPayl
     std::size_t cursor = 0;
     bool have_lat = false;
     bool have_lon = false;
+    bool have_precision = false;
     std::uint32_t lat_i = 0;
     std::uint32_t lon_i = 0;
+    std::uint32_t precision_bits = 0;
     while (cursor < length) {
         std::uint32_t tag = 0;
         if (!readVarint(bytes, length, cursor, tag)) return false;
@@ -83,6 +85,9 @@ bool parsePosition(const std::uint8_t *bytes, std::size_t length, MeshtasticPayl
         } else if (field == 2U && wire == kWire32) {
             if (!readFixed32(bytes, length, cursor, lon_i)) return false;
             have_lon = true;
+        } else if (field == 23U && wire == kWireVarint) {
+            if (!readVarint(bytes, length, cursor, precision_bits)) return false;
+            have_precision = true;
         } else if (!skipField(bytes, length, cursor, wire)) {
             return false;
         }
@@ -91,6 +96,8 @@ bool parsePosition(const std::uint8_t *bytes, std::size_t length, MeshtasticPayl
     parsed.latitude_degrees = meshtasticDegrees(lat_i);
     parsed.longitude_degrees = meshtasticDegrees(lon_i);
     parsed.has_position = true;
+    parsed.has_precision_bits = have_precision;
+    parsed.precision_bits = precision_bits;
     return true;
 }
 

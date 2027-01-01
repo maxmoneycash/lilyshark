@@ -13,7 +13,7 @@ Two interactive maps, if you would rather look than read:
 | [guide/hardware.md](guide/hardware.md) | What you need, and photos of it running |
 | [guide/using-the-deck.md](guide/using-the-deck.md) | Every screen and key, pairing a phone, private messages |
 | [guide/captures.md](guide/captures.md) | Capture files, screenshots and Wireshark |
-| [guide/screens.md](guide/screens.md) | Pictures of all 41 screens and the web analyzer |
+| [guide/screens.md](guide/screens.md) | Pictures of all 45 screens and the web analyzer |
 
 ## On the mesh
 

@@ -40,6 +40,7 @@
 #endif
 
 #include "theme.h"
+#include "lilyshark/protocols/meshcore_chat.h"
 #include "lilyshark/core/app_settings.h"
 #include "lilyshark/core/channel_keys.h"
 #include "lilyshark/core/identity_watch.h"
@@ -64,6 +65,7 @@
 #if defined(LILYSHARK_DEVICE)
 #include "lilyshark/core/monotonic_time.h"
 #include "lilyshark/core/capture_runtime.h"
+#include "lilyshark/core/position_sharing.h"
 #include "lilyshark/device/simulate_source.h"
 #include "lilyshark/core/profile_settings.h"
 #include "lilyshark/core/profile_tuning.h"
@@ -121,6 +123,13 @@ bool transmit_meshtastic(lilyshark::MeshtasticPort port, const char *text,
 void transmit_meshtastic_ack(std::uint32_t to_node, std::uint32_t packet_id,
                              const MeshtasticChannelSeal &seal = MeshtasticChannelSeal{}) noexcept;
 void announce_local_mesh_identity() noexcept;
+bool send_nodeinfo_beacon(std::uint32_t now_ms) noexcept;
+const char *transmit_shared_position(std::uint32_t now_ms) noexcept;
+/// Queue a MeshCore message: to a person, to Public, or to the seal's channel.
+/// Returns nullptr, or the short reason it was not sent.
+const char *transmit_meshcore_text(const char *text, std::uint32_t to_contact = 0xffffffffU,
+                                   const MeshtasticChannelSeal &seal =
+                                       MeshtasticChannelSeal{}) noexcept;
 #endif
 
 #if defined(SET_LOOP_TASK_STACK_SIZE)

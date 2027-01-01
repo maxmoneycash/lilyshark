@@ -47,8 +47,10 @@ Save the exact image revision, card, antenna, and profile with the log.
 
 ## Optional map imagery
 
-The map can read imagery from a microSD card. Plan and fetch tiles for your
-own location, then copy the resulting `maps` directory to the card:
+The map can read imagery from a microSD card. The easy way is
+[lilyshark.com/map-card](https://lilyshark.com/map-card/): choose your area,
+download, and copy the `maps` folder to the card. Or plan and fetch tiles from the
+command line, then copy the resulting `maps` directory:
 
 ```sh
 python3 scripts/maps/build_map_card.py --lat 37.3230 --lon -122.0322 \
@@ -85,8 +87,10 @@ supported device connectivity; Safari has no Web Bluetooth or Web Serial.
 
 Two T-Deck Plus units have exchanged and decoded live Meshtastic traffic and
 direct messages. Range depends on placement, antenna, obstruction, and RF
-settings. A GPS position is needed for a map location; a received identity
-alone does not provide one. The spectrum scan and microSD capture paths still
+settings. A map location needs a GPS position and, on the sending deck,
+**Settings → Display → SHARE POSITION** turned on. It is off by default, and what
+it sends is the centre of an area about 5.8 km tall. A received identity alone
+does not provide a location. The spectrum scan and microSD capture paths still
 need physical validation.
 
 The internet relay is an optional, separately connected path, **off by

@@ -29,6 +29,17 @@ struct AppSettings {
     /// for a radio. Off by default, and always announced in the UI while on —
     /// a capture made in simulate mode must never look like one off the air.
     bool simulate_mode = false;
+    /// SHARE POSITION: whether this deck may put its location on the air at
+    /// all. Off by default, and off again after a settings reset. While it is
+    /// off the deck sends no Meshtastic position and its MeshCore advert
+    /// carries no location, whatever its GPS or a paired phone knows. On, the
+    /// position goes out at stock Meshtastic's public-channel precision; see
+    /// lilyshark/core/position_sharing.h.
+    ///
+    /// Stored in a flag bit that older firmware treats as unknown, so a deck
+    /// rolled back to a build without this setting rejects the record and
+    /// starts from defaults rather than misreading it.
+    bool share_position = false;
 };
 
 enum class AppSettingsDecodeResult : std::uint8_t {

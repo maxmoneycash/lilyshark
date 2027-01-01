@@ -31,6 +31,13 @@ Things this project deliberately does and does not do:
   UndefinedBehaviorSanitizer with malformed-input cases.
 - **Unknown frames stay raw.** Decoders add only the meaning they can prove;
   unknown or encrypted payloads are preserved as bytes, never guessed at.
+- **The deck's location is opt-in, and coarse when shared.** SHARE POSITION is off
+  by default and after a setup reset. While it is off the firmware sends no
+  Meshtastic position and no MeshCore location, from its own GPS or a paired phone.
+  On, every position is cut to 13 bits, the centre of a cell about 5.8 km tall, and
+  the encoder itself refuses an invalid one. A paired phone and a linked analyzer
+  still receive the exact fix over Bluetooth or USB. Versions up to
+  `v0.1.0-alpha.8` broadcast the exact position by default.
 - **Web API is read-mostly.** The deployed app proxies to a network indexer;
   it does not custody keys or sign transactions. Wallet interactions happen
   client-side through the standard Aptos wallet adapter.

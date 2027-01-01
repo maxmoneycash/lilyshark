@@ -6,7 +6,25 @@ pre-release, so versions are dates, not semver.
 
 ## [Unreleased]
 
+## [v0.1.0-alpha.9]
+
+### Security
+- **The deck no longer broadcasts your location.** Earlier versions sent the exact
+  GPS position on the public channel as soon as there was a fix, or a paired phone's
+  position without one. The new **SHARE POSITION** setting (Settings → Display) is
+  off by default, and stays off when you update. Turned on, it shares the centre of
+  an area about 5.8 km tall, at most hourly on Meshtastic. MeshCore announcements
+  follow the same setting.
+- Linking the web analyzer no longer sends a position. `LSK TX meshtastic position`
+  is refused, with a reason, unless sharing is on and there is a real fix.
+
 ### Added
+- MeshCore chat: contacts, encrypted direct messages with receipts and retries,
+  Public and other channels, and routes through repeaters. MeshCore people appear in
+  Nodes and on the map. Tested against MeshCore's own code; not yet on the air.
+- MeshCore `#` channels: type the name where a channel key goes.
+- Chat history on the microSD card, in `/lilyshark/chats.txt`. It is plain text.
+- `LSK TX meshcore public` and `LSK TX meshcore dm` over USB, for testing.
 - WATCH (`W`): reports signs that a Meshtastic node is using somebody else's
   identity. Swapped, withdrawn and shared keys, forged signatures, rewritten
   messages, packets under your own node number, two radios on one number, and
@@ -16,6 +34,16 @@ pre-release, so versions are dates, not semver.
   own test data.
 
 ### Changed
+- Nothing is announced until first-run setup is finished, and automatic Meshtastic
+  identity announcements are at least ten minutes apart. Two used to go out at boot.
+- Chat shows the network the radio is tuned to, wraps long messages, allows 160
+  characters, and holds 200 messages instead of 24. One saved conversation is lost
+  on the update, because the stored format changed.
+- Where there is no map picture, the map shows a distance grid marked NO MAP HERE. It
+  used to draw invented streets, water and hills.
+- At zoom 21 and closer, distances on the map are real again. Every node used to be
+  drawn on top of you, over a scale that said 200 m. Arrows to nodes off the edge of
+  the map no longer point the wrong way up or down.
 - Ed25519 signature checks run their two multiplications in one shared pass,
   which halves their cost. The verdict is the same for every input, which was
   checked against the old code on 66,000 random and hostile signatures.

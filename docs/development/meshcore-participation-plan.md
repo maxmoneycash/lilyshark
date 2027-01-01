@@ -17,6 +17,11 @@ The golden advert vector in Stage 1 was generated with MeshCore's own vendored
 ed25519 C library and independently verified by meshcore.js (`@noble/curves`),
 so two unrelated implementations agree on every byte before we write any C++.
 
+> **Stages 0 to 5 are built.** The code is `firmware/src/core/meshcore_chat.cpp`, and
+> `firmware/test/meshcore_interop/run.sh` runs it against MeshCore's own client and
+> repeater classes. No stage has met its on-air milestone yet. The text below is the
+> plan as it was written.
+
 ## 1. What participation requires on the wire
 
 MeshCore is connectionless flood routing over raw LoRa frames. A participating

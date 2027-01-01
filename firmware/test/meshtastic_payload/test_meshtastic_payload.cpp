@@ -218,11 +218,17 @@ void testEncodePositionRoundTrips()
     request.latitude_degrees = 37.75442;
     request.longitude_degrees = -122.44772;
     std::uint8_t frame[128]{};
+    // No precision, no position: the encoder fails closed, as stock does at
+    // position_precision 0. (Precision itself is pinned in position_sharing.)
+    assert(encodeMeshtasticFrame(request, frame, sizeof(frame)) == 0U);
+    // Exact, so this test stays about the round trip.
+    request.position_precision_bits = kMeshtasticFullPositionPrecision;
     const std::size_t n = encodeMeshtasticFrame(request, frame, sizeof(frame));
     assert(n > 16);
     MeshtasticPayload payload{};
     assert(readMeshtasticPayload(frame + 16, n - 16, request.from_node, request.packet_id, payload));
     assert(payload.has_position);
+    assert(payload.has_precision_bits && payload.precision_bits == 32U);
     assert(payload.latitude_degrees > 37.754 && payload.latitude_degrees < 37.755);
     assert(payload.longitude_degrees < -122.447 && payload.longitude_degrees > -122.448);
 }

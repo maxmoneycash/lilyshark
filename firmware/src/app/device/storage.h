@@ -268,33 +268,178 @@ void reset_identity_watch() noexcept
     }
 }
 
+/// One buffer for packing records, shared because they are packed one at a time.
+/// In PSRAM: the internal memory it would take is what Bluetooth runs in.
+constexpr std::size_t kRecordBufferSize = 4096U;
+static_assert(kRecordBufferSize >= kChatArchiveSize &&
+              kRecordBufferSize >= ::lilyshark::kMeshCoreContactRecordSize,
+              "the record buffer must hold any record");
+std::uint8_t *record_buffer() noexcept
+{
+    static std::uint8_t *buffer = nullptr;
+    if(buffer == nullptr) buffer = static_cast<std::uint8_t *>(ps_malloc(kRecordBufferSize));
+    return buffer;
+}
+
 bool write_chat_log() noexcept
 {
-    if(!ensure_preferences_ready()) return false;
-    // Static rather than automatic: two and a half kilobytes is more stack
-    // than the loop task has to spare.
-    static std::uint8_t bytes[kChatArchiveSize]{};
-    if(encode_chat_archive(bytes, sizeof(bytes)) != sizeof(bytes)) return false;
-    return profile_preferences.putBytes("chat", bytes, sizeof(bytes)) == sizeof(bytes);
+    char *text = reinterpret_cast<char *>(record_buffer());
+    if(text == nullptr || !ensure_preferences_ready()) return false;
+    const std::size_t length = encode_chat_archive(text, kChatArchiveSize);
+    return length != 0U && profile_preferences.putBytes("chat", text, length) == length;
 }
 
 bool load_chat_log() noexcept
 {
     if(!ensure_preferences_ready()) return false;
-    if(profile_preferences.getBytesLength("chat") != kChatArchiveSize) return false;
-    static std::uint8_t bytes[kChatArchiveSize]{};
-    if(profile_preferences.getBytes("chat", bytes, sizeof(bytes)) != sizeof(bytes)) return false;
-    if(!decode_chat_archive(bytes, sizeof(bytes))) return false;
-    // The thread list is rebuilt from the lines rather than stored twice, so
-    // there is no second copy to fall out of step with them.
-    for(std::size_t index = 0; index < chat_log_count; ++index) {
-        const ChatLine &line = chat_log[(chat_log_start + index) % kChatLogCapacity];
-        if(!line.mine && line.peer != 0U && line.peer != 0xffffffffU) {
-            chat_remember_peer(line.peer, line.from);
+    const std::size_t length = profile_preferences.getBytesLength("chat");
+    if(length == 0U || length > kChatArchiveSize) return false;
+    char *text = reinterpret_cast<char *>(record_buffer());
+    if(text == nullptr) return false;
+    if(profile_preferences.getBytes("chat", text, length) != length) return false;
+    if(!decode_chat_archive(text, length)) return false;
+    chat_remember_peers_from_log();
+    chat_log_dirty = false;
+    chat_card_dirty = true;
+    return true;
+}
+
+// ── Every message, on the card ──────────────────────────────────────────────
+
+constexpr const char *kChatHistoryPath = "/lilyshark/chats.txt";
+/// Enough of the end of the file to fill the log with ordinary messages.
+constexpr std::size_t kChatHistoryTail = 48U * 1024U;
+std::uint32_t chat_card_next_ms = 0;
+bool chat_card_failure_reported = false;
+
+/// Replace the log with the end of the card's history, then put back anything
+/// said while the card was out.
+void load_chat_history_from_card() noexcept
+{
+    if(!sd_mounted || !SD.exists(kChatHistoryPath)) return;
+    fs::File file = SD.open(kChatHistoryPath, FILE_READ);
+    if(!file) return;
+    const std::size_t size = file.size();
+    const std::size_t length = size < kChatHistoryTail ? size : kChatHistoryTail;
+    char *text = static_cast<char *>(ps_malloc(length + 1U));
+    ChatLine *absent = static_cast<ChatLine *>(ps_malloc(sizeof(ChatLine) * kChatLogCapacity));
+    const bool read = text != nullptr && absent != nullptr && length != 0U &&
+                      file.seek(size - length) &&
+                      file.read(reinterpret_cast<std::uint8_t *>(text), length) == length;
+    file.close();
+    if(read) {
+        std::size_t absent_count = 0;
+        for(std::size_t index = 0; index < chat_log_count; ++index) {
+            const ChatLine &line = chat_log[(chat_log_start + index) % kChatLogCapacity];
+            if(!line.on_card) (void)new (&absent[absent_count++]) ChatLine(line);
+        }
+        chat_log_count = 0;
+        chat_log_start = 0;
+        std::size_t start = 0;
+        // Landing mid-file means landing mid-line.
+        if(length < size) {
+            while(start < length && text[start] != '\n') ++start;
+            if(start < length) ++start;
+        }
+        (void)load_chat_history(text + start, length - start, true);
+        for(std::size_t index = 0; index < absent_count; ++index) {
+            (void)chat_append_line(absent[index]);
+        }
+        chat_card_dirty = absent_count != 0U;
+        chat_remember_peers_from_log();
+    }
+    std::free(text);
+    std::free(absent);
+}
+
+/// Append what the card does not have yet. The file only grows, so a card pulled
+/// at the wrong moment costs the last line and nothing before it.
+bool append_chat_history_to_card() noexcept
+{
+    if(!SD.exists("/lilyshark") && !SD.mkdir("/lilyshark")) return false;
+    const bool fresh = !SD.exists(kChatHistoryPath);
+    fs::File file = SD.open(kChatHistoryPath, FILE_APPEND);
+    if(!file) return false;
+    bool ok = true;
+    const auto write = [&](const char *text, std::size_t length) {
+        ok = ok && file.write(reinterpret_cast<const std::uint8_t *>(text), length) == length;
+        return ok;
+    };
+    if(fresh) (void)write(kChatHistoryHeader, std::strlen(kChatHistoryHeader));
+    char *text = reinterpret_cast<char *>(record_buffer());
+    if(text == nullptr) ok = false;
+    for(std::size_t index = 0; ok && index < chat_log_count; ++index) {
+        ChatLine &line = chat_log[(chat_log_start + index) % kChatLogCapacity];
+        if(!line.on_card) {
+            const std::size_t length = encode_chat_line(line, text, kRecordBufferSize, false);
+            if(length == 0U || write(text, length)) line.on_card = true;
+        } else if(line.receipt_unsaved) {
+            const int length = std::snprintf(text, kRecordBufferSize, "A\t%u\t%lx\n",
+                                             static_cast<unsigned>(line.network),
+                                             static_cast<unsigned long>(line.pending_id));
+            if(write(text, static_cast<std::size_t>(length))) line.receipt_unsaved = false;
         }
     }
-    chat_log_dirty = false;
+    file.close();
+    return ok;
+}
+
+void service_chat_history(std::uint32_t now_ms) noexcept
+{
+    if(!chat_card_dirty || !sd_mounted || app_settings.simulate_mode ||
+       static_cast<std::int32_t>(now_ms - chat_card_next_ms) < 0) {
+        return;
+    }
+    const bool ok = append_chat_history_to_card();
+    chat_card_next_ms = now_ms + (ok ? 2000U : 60000U);
+    if(ok) {
+        chat_card_dirty = false;
+        chat_card_failure_reported = false;
+        // Flash remembers which lines the card has.
+        chat_log_dirty = true;
+        chat_log_save_due_ms = now_ms + kChatSaveDebounceMs;
+    } else if(!chat_card_failure_reported) {
+        chat_card_failure_reported = true;
+        record_runtime_event(RuntimeEventSeverity::Warning, RuntimeEventType::Storage,
+                             "Chat history could not be written to the card");
+    }
+}
+
+// ── MeshCore contacts ───────────────────────────────────────────────────────
+
+std::uint32_t meshcore_contacts_saved_revision = 0;
+std::uint32_t meshcore_contacts_next_save_ms = 0;
+
+bool load_meshcore_contacts() noexcept
+{
+    constexpr std::size_t size = ::lilyshark::kMeshCoreContactRecordSize;
+    std::uint8_t *bytes = record_buffer();
+    if(bytes == nullptr || meshcore_chat() == nullptr || !ensure_preferences_ready() ||
+       profile_preferences.getBytesLength("mcpeople") != size ||
+       profile_preferences.getBytes("mcpeople", bytes, size) != size ||
+       !meshcore_chat()->decodeContacts(bytes, size)) {
+        return false;
+    }
+    meshcore_contacts_saved_revision = meshcore_chat()->contactRevision();
     return true;
+}
+
+/// Anybody can announce themselves, so anybody can change this list. Ten minutes
+/// is what stands between them and the flash.
+void service_meshcore_contacts(std::uint32_t now_ms) noexcept
+{
+    ::lilyshark::MeshCoreChat *chat = meshcore_chat();
+    if(chat == nullptr || chat->contactRevision() == meshcore_contacts_saved_revision ||
+       static_cast<std::int32_t>(now_ms - meshcore_contacts_next_save_ms) < 0) {
+        return;
+    }
+    meshcore_contacts_next_save_ms = now_ms + 600000U;
+    constexpr std::size_t size = ::lilyshark::kMeshCoreContactRecordSize;
+    std::uint8_t *bytes = record_buffer();
+    if(bytes == nullptr || !chat->encodeContacts(bytes, size) || !ensure_preferences_ready()) return;
+    if(profile_preferences.putBytes("mcpeople", bytes, size) == size) {
+        meshcore_contacts_saved_revision = chat->contactRevision();
+    }
 }
 
 bool write_saved_profile(const RadioProfile &profile) noexcept

@@ -36,7 +36,8 @@ std::uint32_t chat_active_dest() noexcept
 /// would pour a private channel into the public conversation.
 bool chat_line_belongs_to(const ChatLine &line, const ChatPeer &thread) noexcept
 {
-    return line.peer == thread.node && std::strcmp(line.key_fp, thread.key_fp) == 0;
+    return line.network == chat_network && line.peer == thread.node &&
+           std::strcmp(line.key_fp, thread.key_fp) == 0;
 }
 
 /// Index of the first direct-message thread. EVERYONE holds slot 0 and the
@@ -51,24 +52,37 @@ std::size_t chat_first_dm_index() noexcept
 
 void chat_remember_peer(std::uint32_t node, const char *name) noexcept
 {
-    if (node == 0U || node == 0xffffffffU || node == localMeshtasticNodeNum()) {
+    if (node == 0U || node == 0xffffffffU ||
+        (chat_network == ChatNetwork::Meshtastic && node == localMeshtasticNodeNum())) {
         return;
     }
     for (std::size_t index = 0; index < chat_peer_count; ++index) {
         if (chat_peers[index].node != node) continue;
         if (name != nullptr && name[0] != '\0') {
-            std::snprintf(chat_peers[index].name, sizeof(chat_peers[index].name), "%.7s",
+            std::snprintf(chat_peers[index].name, sizeof(chat_peers[index].name), "%.15s",
                           name);
         }
         return;
     }
     if (chat_peer_count >= kChatPeerCapacity) {
-        // Evict the oldest correspondent, never EVERYONE and never a keyed
-        // channel: those two are threads the operator configured, and a
-        // stranger's first packet must not be able to close one.
+        // Somebody has to go: the oldest correspondent, never EVERYONE and
+        // never a keyed channel, and nobody this deck has a conversation with
+        // while there is a stranger to drop instead.
         const std::size_t first = chat_first_dm_index();
-        if (first + 1U >= kChatPeerCapacity) return;
-        for (std::size_t index = first; index + 1U < chat_peer_count; ++index) {
+        if (first >= kChatPeerCapacity) return;
+        std::size_t leaving = first;
+        for (std::size_t index = first; index < chat_peer_count; ++index) {
+            bool talked = index == chat_peer_index;
+            for (std::size_t line = 0; line < chat_log_count && !talked; ++line) {
+                talked = chat_line_belongs_to(
+                    chat_log[(chat_log_start + line) % kChatLogCapacity], chat_peers[index]);
+            }
+            if (talked) continue;
+            leaving = index;
+            break;
+        }
+        if (chat_peer_index > leaving) --chat_peer_index;
+        for (std::size_t index = leaving; index + 1U < chat_peer_count; ++index) {
             chat_peers[index] = chat_peers[index + 1U];
         }
         chat_peer_count = kChatPeerCapacity - 1U;
@@ -78,10 +92,21 @@ void chat_remember_peer(std::uint32_t node, const char *name) noexcept
     peer = ChatPeer{};
     peer.node = node;
     if (name != nullptr && name[0] != '\0') {
-        std::snprintf(peer.name, sizeof(peer.name), "%.7s", name);
+        std::snprintf(peer.name, sizeof(peer.name), "%.15s", name);
     } else {
         std::snprintf(peer.name, sizeof(peer.name), "%04X",
                       static_cast<unsigned>(node & 0xffffU));
+    }
+}
+
+/// Rebuild the direct-message threads from the messages themselves, so there is
+/// no second list to fall out of step with them.
+void chat_remember_peers_from_log() noexcept
+{
+    for (std::size_t index = 0; index < chat_log_count; ++index) {
+        const ChatLine &line = chat_log[(chat_log_start + index) % kChatLogCapacity];
+        if (line.network != chat_network || line.key_fp[0] != '\0') continue;
+        chat_remember_peer(line.peer, line.mine ? nullptr : line.from);
     }
 }
 

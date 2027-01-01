@@ -518,6 +518,7 @@ void testAStoredKeyYieldsTheSameParseAsTheDefaultKey()
     request.port = MeshtasticPort::Position;
     request.latitude_degrees = 37.8044;
     request.longitude_degrees = -122.2712;
+    request.position_precision_bits = kMeshtasticSharedPositionPrecision;
 
     std::uint8_t open_frame[kMaxFrameBytes]{};
     const std::size_t open_size =
@@ -552,6 +553,8 @@ void testAStoredKeyYieldsTheSameParseAsTheDefaultKey()
     assert(keyed_payload.has_position == open_payload.has_position);
     assert(keyed_payload.latitude_degrees == open_payload.latitude_degrees);
     assert(keyed_payload.longitude_degrees == open_payload.longitude_degrees);
+    assert(keyed_payload.has_precision_bits && open_payload.has_precision_bits);
+    assert(keyed_payload.precision_bits == open_payload.precision_bits);
 }
 
 void testCaptureRecordsCarryNoKeyMaterial()

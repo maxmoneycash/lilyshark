@@ -3,6 +3,7 @@
 #include "lilyshark/protocols/meshtastic_payload.h"
 
 #include "lilyshark/protocols/meshtastic_pkc.h"
+#include "lilyshark/protocols/meshtastic_position.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -59,8 +60,18 @@ struct MeshtasticEncodeRequest {
     std::uint32_t request_id = 0;
     MeshtasticPort port = MeshtasticPort::TextMessage;
     const char *text = nullptr;
+    /// A POSITION_APP request's fix, as measured. The encoder coarsens it to
+    /// `position_precision_bits` exactly as stock firmware does -- top bits
+    /// kept, centred in the cell, precision_bits written -- and refuses NaN,
+    /// out-of-range and 0,0 outright, so no caller can put an exact or a
+    /// bogus position on the air by forgetting a step.
     double latitude_degrees = 0.0;
     double longitude_degrees = 0.0;
+    /// Meshtastic position_precision: 1-31 coarsens, 32 is exact. Zero, the
+    /// default, means "share nothing" and the encoder refuses a position
+    /// request, the way stock's allocPositionPacket returns nullptr at
+    /// precision 0. Fail closed: a request that never set this sends nothing.
+    std::uint32_t position_precision_bits = 0;
     const char *long_name = "Lilyshark";
     const char *short_name = "LSK";
     /// Hashed into the header; stock nodes drop frames whose hash names a
@@ -99,7 +110,9 @@ bool meshtasticRequestUsesPkc(const MeshtasticEncodeRequest &request) noexcept;
 
 /// Build a native 16-byte header plus ciphertext, sealed under
 /// `request.channel_key` or the published default PSK when that is null.
-/// Returns 0 if the buffer is too small or the request is empty.
+/// Returns 0 if the buffer is too small or the request is empty, and for a
+/// position request whose precision is 0 or whose fix is not a plausible
+/// place (NaN, out of range, or exactly 0,0).
 std::size_t encodeMeshtasticFrame(const MeshtasticEncodeRequest &request,
                                   std::uint8_t *out, std::size_t out_size) noexcept;
 

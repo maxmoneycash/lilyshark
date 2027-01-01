@@ -203,7 +203,8 @@ lowercase hex digits, and kept as printed.
 | `LSK SWEEP stop` | `{"kind":"sweep","state":"stopped"}` | `{"reason":"bad-sweep"}` |
 | `LSK INJ <hex>` | `{"kind":"inj"}` | `{"reason":"bad-inj"}` |
 | `LSK TX meshcore advert[ flood]` | `{"proto":"meshcore","kind":"advert","reach":"zero-hop"\|"flood"}` | `{"proto":"meshcore","reason":"…"}` |
-| `LSK TX meshtastic text\|dm\|position\|nodeinfo` | `{"proto":"meshtastic","kind":"text"\|"dm"\|"position"\|"nodeinfo"}` | **the same body**, with `ERR` instead of `OK` |
+| `LSK TX meshtastic text\|dm\|nodeinfo` | `{"proto":"meshtastic","kind":"text"\|"dm"\|"nodeinfo"}` | **the same body**, with `ERR` instead of `OK` |
+| `LSK TX meshtastic position` | `{"proto":"meshtastic","kind":"position"}` | the same body plus `"reason"`: `"sharing-off"` (SHARE POSITION is off, the default), `"no-fix"` or `"radio-error"` |
 | anything else after `LSK TX ` | — | `{"reason":"bad-tx"}` |
 
 That last row is the trap: `handle_mesh_tx_command` prints

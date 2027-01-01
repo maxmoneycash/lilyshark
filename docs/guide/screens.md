@@ -1,6 +1,6 @@
 # Every screen
 
-All 41 screens the deck can show. These are not mockups. The simulator runs the
+All 45 screens the deck can show. These are not mockups. The simulator runs the
 firmware's own drawing code at the deck's 320x240, and the test suite compares
 every pixel on every push. The traffic in them is generated.
 
@@ -58,6 +58,18 @@ What each one is for, and how to get to it, is in [using the deck](using-the-dec
     <td align="center"><sub>Messages</sub></td>
     <td align="center"><sub>Watch</sub></td>
     <td align="center"><sub>Watch detail</sub></td>
+  </tr>
+  <tr>
+    <td width="25%"><img src="../media/screens/chat.png" alt="A Meshtastic conversation"></td>
+    <td width="25%"><img src="../media/screens/chat-meshcore.png" alt="A MeshCore direct message, marked DELIVERED"></td>
+    <td width="25%"><img src="../media/screens/map-empty.png" alt="The map where the deck has no picture: a grid marked NO MAP HERE"></td>
+    <td width="25%"><img src="../media/screens/spectrum-swept.png" alt="Spectrum after a sweep"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Chat</sub></td>
+    <td align="center"><sub>Chat on MeshCore</sub></td>
+    <td align="center"><sub>Map with no picture</sub></td>
+    <td align="center"><sub>Spectrum, swept</sub></td>
   </tr>
 </table>
 

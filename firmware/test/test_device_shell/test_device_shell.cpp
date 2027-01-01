@@ -12,6 +12,8 @@
 #include "lilyshark/core/identity_watch.h"
 #include "lilyshark/core/profile_settings.h"
 #include "lilyshark/crypto/aes128.h"
+#include "lilyshark/crypto/ed25519.h"
+#include "lilyshark/protocols/meshcore_chat.h"
 #include "lilyshark/protocols/meshtastic_encode.h"
 #include "lilyshark/protocols/meshtastic_payload.h"
 #include "lilyshark/protocols/meshtastic_pkc.h"
@@ -21,6 +23,7 @@
 #include "../lxmf/fixtures.h"
 
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -253,6 +256,77 @@ std::size_t radioOperationCount(radiolib_fake::Operation expected)
         if(operation == expected) ++count;
     }
     return count;
+}
+
+/// What this deck has put on the air, by Meshtastic port. Frames are opened
+/// with the published default key exactly as any stock receiver in earshot
+/// would open them; anything that does not open that way is `other`.
+struct TransmittedPorts {
+    std::size_t node_info = 0;
+    std::size_t position = 0;
+    std::size_t other = 0;
+};
+
+/// Open one transmitted frame under the published default key, as any stock
+/// receiver in earshot would. False for anything that does not open that way.
+bool openTransmittedMeshtastic(const std::vector<std::uint8_t> &frame,
+                               lilyshark::MeshtasticPayload &payload)
+{
+    if(frame.size() <= 16U) return false;
+    const auto le32 = [&frame](std::size_t at) {
+        return static_cast<std::uint32_t>(frame[at]) |
+               (static_cast<std::uint32_t>(frame[at + 1U]) << 8U) |
+               (static_cast<std::uint32_t>(frame[at + 2U]) << 16U) |
+               (static_cast<std::uint32_t>(frame[at + 3U]) << 24U);
+    };
+    return lilyshark::readMeshtasticPayload(frame.data() + 16U, frame.size() - 16U, le32(4U),
+                                            le32(8U), payload);
+}
+
+/// Every Meshtastic position this deck has put on the air, in order.
+std::vector<lilyshark::MeshtasticPayload> transmittedPositions()
+{
+    std::vector<lilyshark::MeshtasticPayload> positions{};
+    for(const std::vector<std::uint8_t> &frame : radiolib_fake::state().transmitted) {
+        lilyshark::MeshtasticPayload payload{};
+        if(openTransmittedMeshtastic(frame, payload) &&
+           payload.portnum == static_cast<std::uint16_t>(lilyshark::MeshtasticPort::Position)) {
+            positions.push_back(payload);
+        }
+    }
+    return positions;
+}
+
+/// A position as it went out: 13 bits of precision, written on the wire, at
+/// exactly this cell centre (1e-7 degree). The centres are worked by hand in
+/// the scenario, not computed with the code under test.
+bool isThirteenBitCell(const lilyshark::MeshtasticPayload &payload, std::int32_t latitude_i,
+                       std::int32_t longitude_i)
+{
+    return payload.has_position && payload.has_precision_bits &&
+           payload.precision_bits == 13U &&
+           std::llround(payload.latitude_degrees * 1e7) == latitude_i &&
+           std::llround(payload.longitude_degrees * 1e7) == longitude_i;
+}
+
+TransmittedPorts transmittedPorts()
+{
+    TransmittedPorts counts{};
+    for(const std::vector<std::uint8_t> &frame : radiolib_fake::state().transmitted) {
+        lilyshark::MeshtasticPayload payload{};
+        if(!openTransmittedMeshtastic(frame, payload)) {
+            ++counts.other;
+        } else if(payload.portnum ==
+                  static_cast<std::uint16_t>(lilyshark::MeshtasticPort::Position)) {
+            ++counts.position;
+        } else if(payload.portnum ==
+                  static_cast<std::uint16_t>(lilyshark::MeshtasticPort::NodeInfo)) {
+            ++counts.node_info;
+        } else {
+            ++counts.other;
+        }
+    }
+    return counts;
 }
 
 void timerCallback(lv_timer_t *)
@@ -1287,9 +1361,21 @@ bool freshOnboardingScenario()
     if(!require(hasLabel(lv_screen_active(), "CHECK") &&
                     hasLabel(lv_screen_active(), "6 / 6"),
                 "onboarding did not advance after applying the profile")) return false;
+    // A deck in first-run setup has not chosen a network yet, and must not
+    // be announcing itself on whichever one it booted with.
+    if(!require(radiolib_fake::state().transmitted.empty(),
+                "the deck transmitted before first-run setup was finished")) return false;
     sendKeyboard('\r');
     if(!require(hasLabel(lv_screen_active(), "HOME"),
                 "completed onboarding did not open Home")) return false;
+    for(int pass = 0; pass < 4; ++pass) {
+        device_shell_fake::advance_ms(250U);
+        loop();
+    }
+    const TransmittedPorts announced = transmittedPorts();
+    if(!require(announced.node_info == 1U && announced.position == 0U &&
+                    announced.other == 0U,
+                "finishing setup must announce one NodeInfo and nothing else")) return false;
 
     lilyshark::AppSettings saved{};
     if(!require(state().saved_app_settings.size() == lilyshark::kAppSettingsV1Size &&
@@ -1299,7 +1385,337 @@ bool freshOnboardingScenario()
                     saved.onboarding_complete &&
                     saved.onboarding_version == lilyshark::kAppSettingsOnboardingVersion,
                 "completed onboarding did not persist valid app settings")) return false;
+    if(!require(!saved.share_position,
+                "first-run setup turned position sharing on")) return false;
     return true;
+}
+
+/// Quiet by default, through the real setup() and loop().
+///
+/// A deck that has never been told to share its position must never put one
+/// on the air: not at boot, not when the analyzer links, not when asked over
+/// USB, not hours later. It announces itself once at boot -- once, where it
+/// used to announce twice -- and turning SHARE POSITION on in Settings is
+/// persisted and still sends nothing without a fix rather than a 0,0.
+///
+/// The GPS has a fix the whole time it matters. Without one this scenario
+/// would pass with the opt-in deleted, because "no fix" alone also sends
+/// nothing; the fix is what makes "off" the thing being tested. The
+/// coordinates are synthetic.
+bool quietDefaultScenario()
+{
+    device_shell_fake::reset();
+    Wire.reset();
+    radiolib_fake::state().reset();
+    if(!require(seedCompletedAppSettings(), "completed app settings could not be encoded")) {
+        return false;
+    }
+    state().gps_fix = true;
+    state().gps_latitude_degrees = 12.3456789;
+    state().gps_longitude_degrees = -98.7654321;
+    setup();
+    for(int pass = 0; pass < 8; ++pass) {
+        device_shell_fake::advance_ms(250U);
+        loop();
+    }
+    TransmittedPorts sent = transmittedPorts();
+    if(!require(sent.node_info == 1U && sent.position == 0U && sent.other == 0U,
+                "boot must announce exactly one NodeInfo and no position")) return false;
+
+    // Linking the analyzer is not a reason for a second NodeInfo ten
+    // seconds after the first, nor for a position.
+    Serial.pushInput("LSK HELLO");
+    loop();
+    sent = transmittedPorts();
+    if(!require(sent.node_info == 1U && sent.position == 0U,
+                "the analyzer link sent a second NodeInfo or a position")) return false;
+
+    // An explicit request is refused, and says why.
+    std::size_t frames_before = radiolib_fake::state().transmitted.size();
+    Serial.pushInput("LSK TX meshtastic position");
+    loop();
+    if(!require(state().serial_log.find(
+                    "LSK ERR {\"proto\":\"meshtastic\",\"kind\":\"position\","
+                    "\"reason\":\"sharing-off\"}") != std::string::npos &&
+                    radiolib_fake::state().transmitted.size() == frames_before,
+                "a position request with sharing off was not refused")) return false;
+
+    // Hours later: the NodeInfo schedule runs, the position never does.
+    for(int hour = 0; hour < 7; ++hour) {
+        device_shell_fake::advance_ms(3600U * 1000U);
+        loop();
+    }
+    sent = transmittedPorts();
+    if(!require(sent.position == 0U && sent.node_info == 3U,
+                "seven quiet hours must carry two scheduled NodeInfos and no position")) {
+        return false;
+    }
+
+    lilyshark::AppSettings persisted{};
+    if(!require(loadSavedAppSettings(persisted) && !persisted.share_position,
+                "the persisted default was not SHARE POSITION off")) return false;
+
+    // The GPS loses its fix before sharing is turned on, so the next step
+    // tests "on, but nothing to send" rather than the first fix going out.
+    state().gps_fix = false;
+    device_shell_fake::advance_ms(250U);
+    loop();
+
+    // The setting is visible where the other device toggles are, and says
+    // what off means.
+    sendKeyboard('8');
+    for(std::size_t index = 0; index < 3U; ++index) {
+        sendKeyboard(static_cast<std::uint8_t>(LV_KEY_DOWN));
+    }
+    sendKeyboard('\r');
+    if(!require(hasLabel(lv_screen_active(), "DISPLAY") &&
+                    hasLabel(lv_screen_active(), "SHARE POSITION") &&
+                    hasLabel(lv_screen_active(), "NOT SENT"),
+                "Settings did not show SHARE POSITION off")) return false;
+    for(std::size_t index = 0; index < 5U; ++index) {
+        sendKeyboard(static_cast<std::uint8_t>(LV_KEY_DOWN));
+    }
+    sendKeyboard(static_cast<std::uint8_t>(LV_KEY_RIGHT));
+    if(!require(hasLabel(lv_screen_active(), "ON  ~3 KM") &&
+                    loadSavedAppSettings(persisted) && persisted.share_position,
+                "turning SHARE POSITION on was not shown and persisted")) return false;
+
+    // On, but this deck has no fix and no phone: nothing goes out. Before
+    // the encoder learned to refuse it, this same request sent 0,0.
+    frames_before = radiolib_fake::state().transmitted.size();
+    Serial.pushInput("LSK TX meshtastic position");
+    loop();
+    device_shell_fake::advance_ms(2000U);
+    loop();
+    if(!require(state().serial_log.find(
+                    "LSK ERR {\"proto\":\"meshtastic\",\"kind\":\"position\","
+                    "\"reason\":\"no-fix\"}") != std::string::npos &&
+                    radiolib_fake::state().transmitted.size() == frames_before,
+                "a deck with no fix sent a position")) return false;
+
+    sendKeyboard(static_cast<std::uint8_t>(LV_KEY_LEFT));
+    return require(hasLabel(lv_screen_active(), "NOT SENT") &&
+                       loadSavedAppSettings(persisted) && !persisted.share_position,
+                   "turning SHARE POSITION back off was not shown and persisted");
+}
+
+/// Settings > Display > SHARE POSITION, flipped from Home the way an
+/// operator does it.
+void toggleSharePositionFromHome()
+{
+    sendKeyboard('8');
+    for(std::size_t index = 0; index < 3U; ++index) {
+        sendKeyboard(static_cast<std::uint8_t>(LV_KEY_DOWN));
+    }
+    sendKeyboard('\r');
+    for(std::size_t index = 0; index < 5U; ++index) {
+        sendKeyboard(static_cast<std::uint8_t>(LV_KEY_DOWN));
+    }
+    sendKeyboard(static_cast<std::uint8_t>(LV_KEY_RIGHT));
+}
+
+/// SHARE POSITION on, with a GPS fix, through the real setup() and loop().
+///
+/// This is the one configuration that puts a position on the air, and the
+/// unit tests cannot see the wiring between the setting, the GPS, the beacon
+/// clock and the encoder. So here it is end to end, against values worked by
+/// hand: what goes out is the 13-bit cell centre with precision_bits set,
+/// never the fix; the beacon waits six hours while the deck stays in its
+/// cell and one hour after it moves; an explicit request obeys the same
+/// precision; and turning the setting off stops all of it at once.
+///
+/// The coordinates are synthetic. Nobody lives there.
+bool sharedPositionScenario()
+{
+    device_shell_fake::reset();
+    Wire.reset();
+    radiolib_fake::state().reset();
+    lilyshark::AppSettings settings = lilyshark::defaultAppSettings();
+    settings.onboarding_version = lilyshark::kAppSettingsOnboardingVersion;
+    settings.onboarding_complete = true;
+    settings.share_position = true;
+    if(!require(settings.gps_enabled && seedAppSettings(settings),
+                "share-on app settings could not be encoded")) return false;
+    // 12.3456789, -98.7654321 is 123456789, -987654321 in 1e-7 degree. Top
+    // 13 bits (mask 0xfff80000) plus half a cell (0x40000):
+    constexpr std::int32_t kHomeCellLat = 123469824;
+    constexpr std::int32_t kHomeCellLon = -987496448;
+    // 12.5, -98.5 is 125000000, -985000000, another cell:
+    constexpr std::int32_t kAwayCellLat = 125042688;
+    constexpr std::int32_t kAwayCellLon = -984875008;
+    state().gps_fix = true;
+    state().gps_latitude_degrees = 12.3456789;
+    state().gps_longitude_degrees = -98.7654321;
+
+    setup();
+    for(int pass = 0; pass < 8; ++pass) {
+        device_shell_fake::advance_ms(250U);
+        loop();
+    }
+    std::vector<lilyshark::MeshtasticPayload> positions = transmittedPositions();
+    if(!require(positions.size() == 1U &&
+                    isThirteenBitCell(positions[0], kHomeCellLat, kHomeCellLon),
+                "the first fix must go out once, as the 13-bit cell centre")) return false;
+    if(!require(std::llround(positions[0].latitude_degrees * 1e7) != 123456789 &&
+                    std::llround(positions[0].longitude_degrees * 1e7) != -987654321,
+                "the exact fix went on the air")) return false;
+
+    // A few metres of jitter is the same cell: nothing for six hours.
+    state().gps_latitude_degrees = 12.3456999;
+    state().gps_longitude_degrees = -98.7654111;
+    device_shell_fake::advance_ms(3600U * 1000U);
+    loop();
+    device_shell_fake::advance_ms((4U * 3600U + 58U * 60U) * 1000U);
+    loop();
+    if(!require(transmittedPositions().size() == 1U,
+                "a deck sitting in one cell re-sent its position inside six hours")) return false;
+    device_shell_fake::advance_ms(3U * 60U * 1000U);
+    loop();
+    positions = transmittedPositions();
+    if(!require(positions.size() == 2U &&
+                    isThirteenBitCell(positions[1], kHomeCellLat, kHomeCellLon),
+                "the stationary re-send did not come at six hours, in the same cell")) {
+        return false;
+    }
+
+    // Into another cell: one hour after the last send, not sooner.
+    state().gps_latitude_degrees = 12.5;
+    state().gps_longitude_degrees = -98.5;
+    device_shell_fake::advance_ms(59U * 60U * 1000U);
+    loop();
+    if(!require(transmittedPositions().size() == 2U,
+                "a move sent a position inside the hour")) return false;
+    device_shell_fake::advance_ms(2U * 60U * 1000U);
+    loop();
+    positions = transmittedPositions();
+    if(!require(positions.size() == 3U &&
+                    isThirteenBitCell(positions[2], kAwayCellLat, kAwayCellLon),
+                "a move did not send the new cell centre after an hour")) return false;
+
+    // Asked for explicitly: sent at once, and no finer than the beacon.
+    Serial.pushInput("LSK TX meshtastic position");
+    loop();
+    positions = transmittedPositions();
+    if(!require(state().serial_log.find(
+                    "LSK OK {\"proto\":\"meshtastic\",\"kind\":\"position\"}") !=
+                        std::string::npos &&
+                    positions.size() == 4U &&
+                    isThirteenBitCell(positions[3], kAwayCellLat, kAwayCellLon),
+                "an explicit position request was not the 13-bit cell centre")) return false;
+
+    // Off, from Settings: persisted, and nothing more goes out -- not on
+    // the schedule, not after another move, not on request.
+    toggleSharePositionFromHome();
+    lilyshark::AppSettings persisted{};
+    if(!require(hasLabel(lv_screen_active(), "NOT SENT") &&
+                    loadSavedAppSettings(persisted) && !persisted.share_position,
+                "turning SHARE POSITION off was not shown and persisted")) return false;
+    state().gps_latitude_degrees = 12.3456789;
+    state().gps_longitude_degrees = -98.7654321;
+    for(int hour = 0; hour < 7; ++hour) {
+        device_shell_fake::advance_ms(3600U * 1000U);
+        loop();
+    }
+    const std::size_t frames_before = radiolib_fake::state().transmitted.size();
+    Serial.pushInput("LSK TX meshtastic position");
+    loop();
+    return require(transmittedPositions().size() == 4U &&
+                       radiolib_fake::state().transmitted.size() == frames_before &&
+                       state().serial_log.find(
+                           "LSK ERR {\"proto\":\"meshtastic\",\"kind\":\"position\","
+                           "\"reason\":\"sharing-off\"}") != std::string::npos,
+                   "a position went out after SHARE POSITION was turned off");
+}
+
+/// The MeshCore advert's location field obeys SHARE POSITION too.
+///
+/// It used to carry the exact GPS fix in every advert, every fifteen
+/// minutes, with no setting at all. Now: absent while sharing is off, and
+/// the same 13-bit cell centre a Meshtastic position would carry, in
+/// MeshCore's micro-degrees, once it is on.
+bool meshCoreAdvertLocationScenario()
+{
+    device_shell_fake::reset();
+    Wire.reset();
+    radiolib_fake::state().reset();
+    if(!require(seedCompletedAppSettings(), "MeshCore app settings could not be encoded")) {
+        return false;
+    }
+    const auto *profile = lilyshark::findBuiltinProfile(2);
+    state().saved_profile.resize(lilyshark::kSavedProfileV2Size);
+    if(!require(profile != nullptr &&
+                    profile->protocol_hint == lilyshark::ProtocolId::MeshCore &&
+                    lilyshark::encodeSavedProfileV2(*profile, state().saved_profile.data(),
+                                                     state().saved_profile.size()),
+                "MeshCore test profile could not be encoded")) return false;
+    // A stored identity, so the deck can advertise without hardware
+    // randomness. Any seed whose public key is not reserved will do.
+    std::uint8_t seed[lilyshark::crypto::kEd25519SeedSize]{};
+    std::uint8_t public_key[lilyshark::crypto::kEd25519PublicKeySize]{};
+    std::uint8_t private_key[lilyshark::crypto::kEd25519PrivateKeySize]{};
+    for(std::uint8_t attempt = 1U; attempt != 0U; ++attempt) {
+        std::memset(seed, attempt, sizeof(seed));
+        lilyshark::crypto::ed25519CreateKeypair(public_key, private_key, seed);
+        if(public_key[0] != 0x00U && public_key[0] != 0xffU) break;
+    }
+    state().saved_records["mcid"].assign(private_key, private_key + sizeof(private_key));
+    state().gps_fix = true;
+    state().gps_latitude_degrees = 12.3456789;
+    state().gps_longitude_degrees = -98.7654321;
+
+    // An advert's app data starts after the header, the empty path and the
+    // 100-byte key/timestamp/signature block; 0x10 in its flags byte says a
+    // location follows.
+    constexpr std::size_t kAppData = 2U + 100U;
+    struct AdvertLocation {
+        bool present = false;
+        std::int32_t latitude_micros = 0;
+        std::int32_t longitude_micros = 0;
+    };
+    const auto adverts = []() {
+        std::vector<AdvertLocation> found{};
+        for(const std::vector<std::uint8_t> &frame : radiolib_fake::state().transmitted) {
+            if(frame.size() <= kAppData || frame[0] != 0x12U || frame[1] != 0x00U) continue;
+            AdvertLocation location{};
+            location.present = (frame[kAppData] & 0x10U) != 0U;
+            if(location.present && frame.size() >= kAppData + 9U) {
+                const auto le32 = [&frame](std::size_t at) {
+                    return static_cast<std::int32_t>(
+                        static_cast<std::uint32_t>(frame[at]) |
+                        (static_cast<std::uint32_t>(frame[at + 1U]) << 8U) |
+                        (static_cast<std::uint32_t>(frame[at + 2U]) << 16U) |
+                        (static_cast<std::uint32_t>(frame[at + 3U]) << 24U));
+                };
+                location.latitude_micros = le32(kAppData + 1U);
+                location.longitude_micros = le32(kAppData + 5U);
+            }
+            found.push_back(location);
+        }
+        return found;
+    };
+
+    setup();
+    for(int pass = 0; pass < 8; ++pass) {
+        device_shell_fake::advance_ms(250U);
+        loop();
+    }
+    std::vector<AdvertLocation> sent = adverts();
+    if(!require(sent.size() == 1U && !sent[0].present,
+                "with sharing off the boot advert must carry no location")) return false;
+
+    toggleSharePositionFromHome();
+    lilyshark::AppSettings persisted{};
+    if(!require(loadSavedAppSettings(persisted) && persisted.share_position,
+                "turning SHARE POSITION on was not persisted")) return false;
+    device_shell_fake::advance_ms(15U * 60U * 1000U);
+    loop();
+    sent = adverts();
+    // 123469824 and -987496448 in 1e-7 degree, rounded half away from zero
+    // to 1e-6.
+    return require(sent.size() == 2U && sent[1].present &&
+                       sent[1].latitude_micros == 12346982 &&
+                       sent[1].longitude_micros == -98749645,
+                   "with sharing on the advert must carry the 13-bit cell centre");
 }
 
 bool onboardingSaveFailureScenario()
@@ -2417,8 +2833,141 @@ bool chatDraftIsBoundToItsThreadScenario()
     return true;
 }
 
+// A MeshCore conversation through the deck's own setup() and loop(), with the
+// other end played by a second MeshCoreChat. Whether a stock node agrees with
+// either of them is test/meshcore_interop's question.
+bool meshcoreConversationScenario()
+{
+    using Kind = lilyshark::MeshCoreEventKind;
+    device_shell_fake::reset();
+    Wire.reset();
+    auto &radio = radiolib_fake::state();
+    radio.reset();
+    if(!require(seedCompletedAppSettings(), "app settings could not be encoded")) return false;
+    std::vector<std::uint8_t> profile(lilyshark::kSavedProfileV2Size);
+    if(!require(lilyshark::encodeSavedProfileV2(lilyshark::builtinProfiles()[1], profile.data(),
+                                                profile.size()) &&
+                    lilyshark::builtinProfiles()[1].protocol_hint ==
+                        lilyshark::ProtocolId::MeshCore,
+                "the MeshCore profile could not be seeded")) return false;
+    state().saved_profile = profile;
+    std::uint8_t deck_public[32], deck_private[64], peer_public[32], peer_private[64];
+    const std::uint8_t deck_seed[32] = {4}, peer_seed[32] = {9};
+    lilyshark::crypto::ed25519CreateKeypair(deck_public, deck_private, deck_seed);
+    lilyshark::crypto::ed25519CreateKeypair(peer_public, peer_private, peer_seed);
+    state().saved_records["mcid"].assign(deck_private, deck_private + 64);
+    // An earlier conversation, waiting on the card. The last line was cut off.
+    const std::string earlier = "LILYSHARK CHAT 1\n"
+                                "M\t1\tffffffff\t\t\t0\t0\t\tBen\tfrom last week\n"
+                                "M\t0\tffffffff\t\t\t0\t0\t\tFJEL\ton the other network\n"
+                                "M\t1\tfff";
+    auto card = std::make_shared<device_shell_fake::FileData>();
+    card->bytes.assign(earlier.begin(), earlier.end());
+    state().directories.insert("/lilyshark");
+    state().files["/lilyshark/chats.txt"] = card;
+    setup();
+
+    auto peer = std::make_unique<lilyshark::MeshCoreChat>();
+    const lilyshark::MeshCoreIdentity peer_self{peer_public, peer_private};
+    std::size_t heard = 0;
+    std::vector<lilyshark::MeshCoreEvent> events;
+    const auto toDeck = [&](const std::uint8_t *bytes, std::size_t length) {
+        radio.packet.assign(bytes, bytes + length);
+        radio.packet_length = length;
+        radio.irq_flags = RADIOLIB_SX126X_IRQ_HEADER_VALID;
+        radio.triggerDio1();
+        loop();
+    };
+    const auto run = [&](unsigned steps) {
+        for(unsigned step = 0; step < steps; ++step) {
+            device_shell_fake::advance_ms(100U);
+            loop();
+            const std::uint32_t now = static_cast<std::uint32_t>(state().now_us / 1000U);
+            for(; heard < radio.transmitted.size(); ++heard) {
+                const auto event = peer->receive(radio.transmitted[heard].data(),
+                                                 radio.transmitted[heard].size(), peer_self,
+                                                 nullptr, now);
+                if(event.kind != Kind::None) events.push_back(event);
+            }
+            std::uint8_t frame[lilyshark::kMeshCoreMaxFrameBytes];
+            const std::size_t length = peer->nextFrame(now, frame, sizeof(frame));
+            if(length != 0U) toDeck(frame, length);
+        }
+    };
+    run(10U);
+    if(!require(events.size() == 1U && events[0].kind == Kind::ContactNew,
+                "the deck did not announce itself on MeshCore")) return false;
+    const std::uint32_t deck_id = events[0].contact->id();
+
+    sendKeyboard('C');
+    if(!require(hasLabel(lv_screen_active(), "PUBLIC") &&
+                    hasLabel(lv_screen_active(), "from last week") &&
+                    !hasLabel(lv_screen_active(), "on the other network"),
+                "Chat did not open on MeshCore's own history from the card")) return false;
+
+    lilyshark::MeshCoreAdvertAppData app{};
+    app.name = "Ana";
+    app.has_location = true;
+    app.latitude_micros = 37774900;
+    app.longitude_micros = -122419400;
+    std::uint8_t advert[lilyshark::kMeshCoreMaxFrameBytes];
+    const std::size_t advert_length = lilyshark::encodeMeshCoreAdvert(
+        app, 100U, lilyshark::MeshCoreAdvertReach::ZeroHop, peer_public, peer_private, advert,
+        sizeof(advert));
+    toDeck(advert, advert_length);
+    run(2U);
+    sendKeyboard('\t');
+    if(!require(hasLabel(lv_screen_active(), "Ana") &&
+                    hasLabel(lv_screen_active(), "ONLY THIS NODE WILL SEE THIS."),
+                "a new MeshCore contact did not become a conversation")) return false;
+
+    for(const char *c = "on my way"; *c != '\0'; ++c) sendKeyboard(static_cast<std::uint8_t>(*c));
+    sendKeyboard('\r');
+    run(20U);
+    if(!require(events.back().kind == Kind::DirectText &&
+                    std::strcmp(events.back().text, "on my way") == 0,
+                "the typed message did not reach the MeshCore contact")) return false;
+    if(!require(hasLabel(lv_screen_active(), "YOU  DELIVERED"),
+                "the MeshCore receipt did not mark the message DELIVERED")) return false;
+
+    if(!require(peer->sendDirect(deck_id, "see you at the gate", 200U, peer_self,
+                                 static_cast<std::uint32_t>(state().now_us / 1000U)) != 0U,
+                "the peer could not answer")) return false;
+    run(20U);
+    if(!require(hasLabel(lv_screen_active(), "see you at the gate"),
+                "the MeshCore answer did not appear in Chat")) return false;
+    if(!require(events.back().kind == Kind::Delivered,
+                "the deck did not confirm the message it received")) return false;
+
+    const std::size_t before = events.size();
+    Serial.pushInput("LSK TX meshcore public hello everyone");
+    run(5U);
+    if(!require(events.size() == before + 1U && events.back().kind == Kind::ChannelText &&
+                    std::strcmp(events.back().text, "hello everyone") == 0,
+                "the message to Public did not arrive")) return false;
+
+    // The deck stays off other people's networks: nothing Meshtastic left it.
+    run(60U);
+    const std::string saved(card->bytes.begin(), card->bytes.end());
+    if(!require(saved.rfind(earlier, 0) == 0 &&
+                    saved.find("\tME\ton my way\n") != std::string::npos &&
+                    saved.find("\tAna\tsee you at the gate\n") != std::string::npos &&
+                    occurrenceCount(saved, "from last week") == 1U,
+                "the card's history is not the old lines plus the new ones")) return false;
+    device_shell_fake::advance_ms(20000U);
+    loop();
+    if(!require(!state().saved_records["mcpeople"].empty() && !state().saved_records["chat"].empty(),
+                "contacts and recent messages were not kept for the next start")) return false;
+
+    sendKeyboard(0x08U);
+    sendKeyboard('3');
+    return require(hasLabel(lv_screen_active(), "Ana"), "Nodes did not list the MeshCore contact");
+}
+
 void testDeviceShellEntryPath()
 {
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, runIsolated(meshcoreConversationScenario),
+                                  "MeshCore conversation scenario failed");
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, runIsolated(analyzerTelemetryReceiveProvenanceScenario),
                                   "analyzer receive telemetry provenance scenario failed");
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, runIsolated(analyzerTelemetryTransmitProvenanceScenario),
@@ -2435,6 +2984,12 @@ void testDeviceShellEntryPath()
                                   "recoverable device-shell scenario failed");
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, runIsolated(freshOnboardingScenario),
                                   "fresh-onboarding device-shell scenario failed");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, runIsolated(quietDefaultScenario),
+                                  "quiet-default device-shell scenario failed");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, runIsolated(sharedPositionScenario),
+                                  "shared-position device-shell scenario failed");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, runIsolated(meshCoreAdvertLocationScenario),
+                                  "MeshCore advert location device-shell scenario failed");
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, runIsolated(onboardingSaveFailureScenario),
                                   "onboarding-save-failure device-shell scenario failed");
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, runIsolated(onboardingProfileSaveFailureScenario),

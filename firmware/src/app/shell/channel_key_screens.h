@@ -96,10 +96,31 @@ void build_channel_key_entry(lv_obj_t *parent)
               &font_pixel_6x8);
     put_label(parent, "ENTER MOVES ON TO NAMING THE KEY.", 10, 156, theme::text_muted(),
               &font_pixel_6x8);
+    put_label(parent, "MESHCORE # CHANNEL? JUST TYPE ITS NAME: #TEST", 10, 180,
+              theme::lime(), &font_pixel_6x8);
+}
+
+/// A MeshCore hashtag channel is its name: the key is worked out from it, so
+/// there are no digits to type.
+bool channel_key_is_hashtag() noexcept
+{
+    return !channel_key_renaming && channel_key_digit_count == 0U && channel_key_name[0] == '#';
 }
 
 void build_channel_key_name_entry(lv_obj_t *parent)
 {
+    if(channel_key_is_hashtag()) {
+        put_label(parent, "MESHCORE # CHANNEL", 10, 32, theme::pink(), &font_pixel_6x8);
+        draw_outline_rect(parent, 10, 72, 300, 28, theme::pink());
+        char shown[kChannelKeyNameCapacity + 1U]{};
+        std::snprintf(shown, sizeof(shown), "%s_", channel_key_name);
+        put_label(parent, shown, 20, 82, theme::text(), &font_pixel_6x8);
+        put_label(parent, "ENTER ADDS THE CHANNEL. CAPITALS MATTER.", 10, 120,
+                  theme::text_muted(), &font_pixel_6x8);
+        put_label(parent, "ANYONE WHO KNOWS THE NAME CAN READ IT.", 10, 132, theme::amber(),
+                  &font_pixel_6x8);
+        return;
+    }
     put_label(parent, channel_key_renaming ? "RENAME THIS KEY" : "NAME THIS KEY", 10, 32,
               theme::pink(), &font_pixel_6x8);
     put_label(parent, "USE THE CHANNEL'S OWN NAME.", 10, 48, theme::amber(),
@@ -189,7 +210,13 @@ void commit_channel_key_name() noexcept
     }
 
     std::uint8_t key[kChannelKeySize]{};
-    if(!parseChannelKeyHex(channel_key_digits, key, sizeof(key))) {
+    if(channel_key_is_hashtag()) {
+        if(channel_key_name_length < 2U) {
+            set_channel_key_notice("TYPE THE CHANNEL'S NAME");
+            return;
+        }
+        ::lilyshark::meshCoreHashtagKey(channel_key_name, key);
+    } else if(!parseChannelKeyHex(channel_key_digits, key, sizeof(key))) {
         set_channel_key_notice("KEY MUST BE 32 HEX");
         channel_key_page = ChannelKeyPage::EnterKey;
         return;
@@ -370,6 +397,16 @@ bool handle_channel_keys_key(std::uint32_t key) noexcept
         }
         if(key >= 32U && key < 127U) {
             const char typed = static_cast<char>(key);
+            if(typed == '#' && channel_key_digit_count == 0U) {
+                channel_key_renaming = false;
+                channel_key_name[0] = '#';
+                channel_key_name[1] = '\0';
+                channel_key_name_length = 1U;
+                channel_key_page = ChannelKeyPage::EnterName;
+                channel_key_notice[0] = '\0';
+                build_current_screen();
+                return true;
+            }
             const bool hex = (typed >= '0' && typed <= '9') ||
                              (typed >= 'a' && typed <= 'f') ||
                              (typed >= 'A' && typed <= 'F');

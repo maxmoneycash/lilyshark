@@ -69,6 +69,28 @@ void handle_mesh_tx_command(const char *line) noexcept
                                           : "MeshCore advert transmitted");
         return;
     }
+    // `LSK TX meshcore public <text>` and `LSK TX meshcore dm <8 hex> <text>`,
+    // for testing next to a stock node.
+    const bool to_public = std::strncmp(line, "LSK TX meshcore public ", 23) == 0;
+    if (to_public || std::strncmp(line, "LSK TX meshcore dm ", 19) == 0) {
+        std::uint32_t contact = 0xffffffffU;
+        const char *text = line + 23;
+        const char *failure = nullptr;
+        if (!to_public) {
+            char *end = nullptr;
+            contact = static_cast<std::uint32_t>(std::strtoul(line + 19, &end, 16));
+            if (end != line + 27 || *end != ' ') failure = "bad-contact";
+            text = end + 1;
+        }
+        if (failure == nullptr) failure = transmit_meshcore_text(text, contact);
+        if (failure != nullptr) {
+            emit_lsk_printf("LSK ERR {\"proto\":\"meshcore\",\"reason\":\"%s\"}\n", failure);
+        } else {
+            emit_lsk_printf("LSK OK {\"proto\":\"meshcore\",\"kind\":\"%s\"}\n",
+                            to_public ? "public" : "dm");
+        }
+        return;
+    }
     if (std::strncmp(line, "LSK TX meshcore", 15) == 0) {
         emit_lsk_println("LSK ERR {\"reason\":\"bad-tx\"}");
         return;
@@ -123,13 +145,26 @@ void handle_mesh_tx_command(const char *line) noexcept
         return;
     }
     if (std::strcmp(line, "LSK TX meshtastic position") == 0) {
-        const bool ok = transmit_meshtastic(MeshtasticPort::Position, nullptr);
-        emit_lsk_printf("LSK %s {\"proto\":\"meshtastic\",\"kind\":\"position\"}\n",
-                      ok ? "OK" : "ERR");
+        // An explicit request is still a position: it obeys SHARE POSITION
+        // and the precision rule, and says which one stopped it.
+        const char *refused = transmit_shared_position(millis());
+        if (refused != nullptr) {
+            emit_lsk_printf(
+                "LSK ERR {\"proto\":\"meshtastic\",\"kind\":\"position\",\"reason\":\"%s\"}\n",
+                refused);
+        } else {
+            emit_lsk_println("LSK OK {\"proto\":\"meshtastic\",\"kind\":\"position\"}");
+        }
         return;
     }
     if (std::strcmp(line, "LSK TX meshtastic nodeinfo") == 0) {
+        // Explicit, so not held to the automatic floor -- but once sent it
+        // counts as the latest NodeInfo, so an automatic one does not follow.
         const bool ok = transmit_meshtastic(MeshtasticPort::NodeInfo, nullptr);
+        if (ok) {
+            const std::uint32_t sent_ms = millis();
+            mesh_beacon_last_nodeinfo_ms = sent_ms == 0U ? 1U : sent_ms;
+        }
         emit_lsk_printf("LSK %s {\"proto\":\"meshtastic\",\"kind\":\"nodeinfo\"}\n",
                       ok ? "OK" : "ERR");
         return;
@@ -291,9 +326,15 @@ void handle_analyzer_link_command(const char *line, bool from_ble) noexcept
         if(first_link) {
             record_runtime_event(RuntimeEventSeverity::Success, RuntimeEventType::System,
                                  "Web analyzer linked");
-            (void)transmit_meshtastic(MeshtasticPort::NodeInfo, nullptr);
-            if (hardware_status.snapshot().gps.state == GpsState::Fix) {
-                (void)transmit_meshtastic(MeshtasticPort::Position, nullptr);
+            // A new link is a reason to announce, not a reason to spend the
+            // channel: the NodeInfo honours the automatic floor, so plugging
+            // a cable in and out cannot become a transmit button. It no
+            // longer sends a position at all. That is the beacon's job, and
+            // this was a second, unpaced path that put the exact fix on the
+            // air every time a cable or a Bluetooth client linked.
+            if (!app_settings.simulate_mode && radio_service.status().initialized &&
+                onboarding_complete) {
+                (void)send_nodeinfo_beacon(millis());
             }
         }
     } else if(std::strcmp(line, "LSK BYE") == 0) {

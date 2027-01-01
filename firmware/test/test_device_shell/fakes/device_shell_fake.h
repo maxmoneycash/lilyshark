@@ -52,6 +52,13 @@ struct State {
     /// Pulled from the slot. Writes fail, and so does every follow-up read.
     bool sd_removed = false;
     std::uint32_t battery_adc_mv = 2000;
+    /// The GPS receiver on UART1, as TinyGPS++ reports it (fakes/TinyGPS++.h).
+    /// Attached and talking, with no fix, like a T-Deck Plus indoors -- until
+    /// a test gives it one. Every coordinate a test puts here is synthetic.
+    bool gps_receiver_attached = true;
+    bool gps_fix = false;
+    double gps_latitude_degrees = 0.0;
+    double gps_longitude_degrees = 0.0;
 
     std::string serial_log{};
     std::vector<std::string> trace{};

@@ -36,7 +36,10 @@ ARRAYS = [
 ]
 NAMED = {
     "MAP NODE CARD": "kMapNodeCardHash",
+    "MAP EMPTY": "kMapEmptyHash",
     "CHAT": "kChatHash",
+    "MESHCORE PUBLIC": "kMeshCorePublicHash",
+    "MESHCORE DIRECT": "kMeshCoreDirectHash",
     "CHANNEL KEYS": "kChannelKeysHash",
     "SPECTRUM SWEPT": "kSpectrumSweptHash",
     "WATCH DETAIL": "kWatchDetailHash",

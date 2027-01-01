@@ -61,6 +61,11 @@ struct MeshtasticPayload {
     bool has_position = false;
     double latitude_degrees = 0.0;
     double longitude_degrees = 0.0;
+    /// Position.precision_bits (field 23): how many leading bits of each
+    /// coordinate the sender kept. 32 is exact; 13 is stock's public-channel
+    /// default, a cell about 5.8 km tall whose centre is the point above.
+    bool has_precision_bits = false;
+    std::uint32_t precision_bits = 0;
     /// Telemetry a node reports about itself (port 67). Each flag says the
     /// field was actually present -- a peer that reports voltage but not
     /// battery percent is common, and showing 0% for it would be a lie.

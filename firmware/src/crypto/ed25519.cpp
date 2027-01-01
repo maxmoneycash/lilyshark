@@ -819,5 +819,17 @@ void ed25519KeyFromX25519(std::uint8_t out[kEd25519PublicKeySize],
     out[31] &= 0x7fU;
 }
 
+void x25519KeyFromEd25519(std::uint8_t out[32],
+                          const std::uint8_t ed25519_public_key[kEd25519PublicKeySize]) noexcept
+{
+    Gf y, numerator, denominator;
+    unpack25519(y, ed25519_public_key);
+    add(numerator, kOne, y);
+    sub(denominator, kOne, y);
+    inv25519(denominator, denominator);
+    mul(numerator, numerator, denominator);
+    pack25519(out, numerator);
+}
+
 } // namespace crypto
 } // namespace lilyshark

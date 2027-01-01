@@ -78,10 +78,14 @@ for index in "${!interaction_preview_names[@]}"; do
 done
 
 render_png "${static_dir}/watch-01.ppm" "${firmware_preview_dir}/watch-detail.png"
+render_png "${static_dir}/spectrum-01.ppm" "${firmware_preview_dir}/spectrum-swept.png"
+render_png "${static_dir}/chat-01.ppm" "${firmware_preview_dir}/chat.png"
+render_png "${static_dir}/meshcore-chat-02.ppm" "${firmware_preview_dir}/chat-meshcore.png"
+render_png "${static_dir}/map-empty-01.ppm" "${firmware_preview_dir}/map-empty.png"
 
 firmware_preview_count="$(find "${firmware_preview_dir}" -maxdepth 1 -type f -name '*.png' | wc -l | tr -d ' ')"
-if [[ "${firmware_preview_count}" -ne 41 ]]; then
-  echo "Expected 41 firmware gallery frames, found ${firmware_preview_count}" >&2
+if [[ "${firmware_preview_count}" -ne 45 ]]; then
+  echo "Expected 45 firmware gallery frames, found ${firmware_preview_count}" >&2
   exit 1
 fi
 for firmware_preview in "${firmware_preview_dir}"/*.png; do
@@ -107,4 +111,4 @@ if [[ "${gif_geometry}" != "320x240" ]]; then
   exit 1
 fi
 
-echo "Regenerated the 41 screens and live-diagnostics.gif in docs/media"
+echo "Regenerated the 45 screens and live-diagnostics.gif in docs/media"

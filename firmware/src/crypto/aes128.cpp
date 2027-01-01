@@ -97,6 +97,18 @@ void encryptWithSchedule(const std::uint8_t *round_keys, unsigned rounds,
     std::memcpy(out, state, kAesBlockSize);
 }
 
+/// kSbox read backwards, built once. 256 bytes of RAM instead of a second
+/// table that could disagree with the first.
+struct InverseSbox {
+    std::uint8_t value[256]{};
+    InverseSbox() noexcept
+    {
+        for (unsigned index = 0; index < 256U; ++index) {
+            value[kSbox[index]] = static_cast<std::uint8_t>(index);
+        }
+    }
+};
+
 } // namespace
 
 Aes128::Aes128(const std::uint8_t key[kAes128KeySize]) noexcept
@@ -119,6 +131,39 @@ Aes128::Aes128(const std::uint8_t key[kAes128KeySize]) noexcept
                 static_cast<std::uint8_t>(round_keys_[(word - 4) * 4 + byte] ^ temp[byte]);
         }
     }
+}
+
+void Aes128::decryptBlock(const std::uint8_t in[kAesBlockSize],
+                          std::uint8_t out[kAesBlockSize]) const noexcept
+{
+    static const InverseSbox inverse;
+    std::uint8_t state[kAesBlockSize];
+    for (std::size_t index = 0; index < kAesBlockSize; ++index) {
+        state[index] = static_cast<std::uint8_t>(in[index] ^
+                                                 round_keys_[10U * kAesBlockSize + index]);
+    }
+    for (unsigned round = 10; round-- > 0;) {
+        std::uint8_t shifted[kAesBlockSize];
+        for (unsigned column = 0; column < 4; ++column) {
+            for (unsigned row = 0; row < 4; ++row) {
+                shifted[row + 4U * ((column + row) % 4U)] = state[row + 4U * column];
+            }
+        }
+        for (std::size_t index = 0; index < kAesBlockSize; ++index) {
+            state[index] = static_cast<std::uint8_t>(inverse.value[shifted[index]] ^
+                                                     round_keys_[round * kAesBlockSize + index]);
+        }
+        if (round == 0) break;
+        for (unsigned column = 0; column < 4; ++column) {
+            std::uint8_t *col = state + 4U * column;
+            const std::uint8_t a0 = col[0], a1 = col[1], a2 = col[2], a3 = col[3];
+            col[0] = static_cast<std::uint8_t>(gmul(a0, 14) ^ gmul(a1, 11) ^ gmul(a2, 13) ^ gmul(a3, 9));
+            col[1] = static_cast<std::uint8_t>(gmul(a0, 9) ^ gmul(a1, 14) ^ gmul(a2, 11) ^ gmul(a3, 13));
+            col[2] = static_cast<std::uint8_t>(gmul(a0, 13) ^ gmul(a1, 9) ^ gmul(a2, 14) ^ gmul(a3, 11));
+            col[3] = static_cast<std::uint8_t>(gmul(a0, 11) ^ gmul(a1, 13) ^ gmul(a2, 9) ^ gmul(a3, 14));
+        }
+    }
+    std::memcpy(out, state, kAesBlockSize);
 }
 
 void Aes128::encryptBlock(const std::uint8_t in[kAesBlockSize],

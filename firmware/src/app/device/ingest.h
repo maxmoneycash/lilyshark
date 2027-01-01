@@ -71,6 +71,88 @@ void report_identity_alert() noexcept
                   alert->weight == IdentityWeight::Alert ? "alert" : "check", message);
 }
 
+/// Announce a message. An unread badge on a screen the operator is not looking
+/// at is not a notification; this banner shows wherever they are, and the next
+/// screen build picks it up. Being on the right tab counts as looking; being on
+/// the public tab while a keyed message lands does not, which is why the key is
+/// part of the comparison.
+void announce_chat_message(const char *from, std::uint32_t peer, const char *key_fp,
+                           const char *event) noexcept
+{
+    const ChatPeer &viewing = chat_active_thread();
+    if (chat_open && viewing.node == peer && std::strcmp(viewing.key_fp, key_fp) == 0) return;
+    std::snprintf(shell_notice, sizeof(shell_notice), "NEW MESSAGE FROM %s", from);
+    chat_notice_until_ms = millis() + 12000U;
+    // A banner only works if someone is looking. In the field the deck is
+    // usually in a pocket.
+    ::lilyshark::playMessageChime();
+    // Redraw regardless of which screen is up. Settings, Help and About are
+    // neither time-driven nor covered by the live-data refresh, so without this
+    // the alert would wait for the operator to touch something.
+    live_data_dirty = true;
+    record_runtime_event(RuntimeEventSeverity::Info, RuntimeEventType::System, event);
+}
+
+/// What the MeshCore side made of a frame, or of time passing.
+void handle_meshcore_event(const ::lilyshark::MeshCoreEvent &event) noexcept
+{
+    using Kind = ::lilyshark::MeshCoreEventKind;
+    // Traffic goes with the network it was heard on.
+    if (event.kind == Kind::None || chat_network != ChatNetwork::MeshCore) return;
+    char message[kRuntimeEventMessageCapacity]{};
+    switch (event.kind) {
+        case Kind::ContactNew:
+            (void)announce_new_node(event.contact->id(), event.contact->name);
+            chat_remember_peer(event.contact->id(), event.contact->name);
+            break;
+        case Kind::ContactUpdated:
+            chat_remember_peer(event.contact->id(), event.contact->name);
+            break;
+        case Kind::DirectText:
+            chat_remember_peer(event.contact->id(), event.contact->name);
+            chat_push(event.contact->name, event.text, false, event.contact->id());
+            announce_chat_message(event.contact->name, event.contact->id(), "",
+                                  "MeshCore message received");
+            break;
+        case Kind::ChannelText: {
+            char print[kChannelKeyFingerprintDigits + 1]{};
+            const char *key_name = nullptr;
+            if (event.channel_slot >= 0) {
+                const std::size_t slot = static_cast<std::size_t>(event.channel_slot);
+                key_name = channel_keys.name(slot);
+                (void)channel_keys.fingerprint(slot, print, sizeof(print));
+            }
+            const char *from = event.sender[0] != '\0' ? event.sender : "UNKNOWN";
+            chat_push(from, event.text, false, 0xffffffffU, nullptr, 0U, false, key_name, print);
+            announce_chat_message(from, 0xffffffffU, print, "MeshCore channel message received");
+            break;
+        }
+        case Kind::Delivered:
+            (void)chat_mark_delivered(ChatNetwork::MeshCore, event.message_id);
+            break;
+        case Kind::Unconfirmed:
+            std::snprintf(message, sizeof(message), "No receipt from %.31s after 3 tries",
+                          event.contact != nullptr ? event.contact->name : "a removed contact");
+            record_runtime_event(RuntimeEventSeverity::Warning, RuntimeEventType::Radio, message);
+            break;
+        case Kind::None: break;
+    }
+    live_data_dirty = true;
+}
+
+void ingest_meshcore_frame(const RawFrame &frame) noexcept
+{
+    if (meshcore_chat() == nullptr || !meshcore_identity_ready) return;
+    const ::lilyshark::MeshCoreEvent event = meshcore_chat()->receive(
+        frame.bytes, frame.captured_length, meshcore_identity(), &channel_keys, millis());
+    if (event.contact != nullptr && frame.rf.hasField(RfFieldSnr) &&
+        frame.rf.hasField(RfFieldRssi)) {
+        meshcore_chat()->noteSignal(event.contact->id(), frame.rf.snr_db_x10,
+                                    frame.rf.rssi_dbm_x10);
+    }
+    handle_meshcore_event(event);
+}
+
 void ingest_analyzer_frame(const RawFrame &frame, const RadioProfile &profile,
                            bool allow_capture) noexcept
 {
@@ -228,18 +310,7 @@ void ingest_analyzer_frame(const RawFrame &frame, const RadioProfile &profile,
                 chat_payload.has_request_id &&
                 stored->decoded.destination == localMeshtasticNodeNum() &&
                 stored->decoded.source != localMeshtasticNodeNum()) {
-                for (std::size_t index = 0; index < chat_log_count; ++index) {
-                    ChatLine &line =
-                        chat_log[(chat_log_start + index) % kChatLogCapacity];
-                    if (line.mine && !line.acked &&
-                        line.pending_id == chat_payload.request_id) {
-                        line.acked = true;
-                        live_data_dirty = true;
-                        chat_log_dirty = true;
-                        chat_log_save_due_ms = millis() + kChatSaveDebounceMs;
-                        break;
-                    }
-                }
+                (void)chat_mark_delivered(ChatNetwork::Meshtastic, chat_payload.request_id);
             }
             // Outbound: a want-ack packet addressed to us gets the Routing
             // acknowledgement official firmware would send, so a stock
@@ -349,35 +420,17 @@ void ingest_analyzer_frame(const RawFrame &frame, const RadioProfile &profile,
                         }
                     }
 #endif
-                    // Announce it. An unread badge on a screen the operator is
-                    // not looking at is not a notification; this banner shows
-                    // wherever they are, and the next screen build picks it up.
-                    // Being on the right tab counts as looking; being on the
-                    // public tab while a keyed message lands does not, which
-                    // is why the key is part of this comparison too.
-                    const ChatPeer &viewing = chat_active_thread();
-                    const bool watched =
-                        chat_open && viewing.node == peer &&
-                        std::strcmp(viewing.key_fp, keyed ? chat_key_fp : "") == 0;
-                    if (!watched) {
-                        std::snprintf(shell_notice, sizeof(shell_notice),
-                                      "NEW MESSAGE FROM %s", from);
-                        chat_notice_until_ms = millis() + 12000U;
-                        // A banner only works if someone is looking. In the
-                        // field the deck is usually in a pocket.
-                        ::lilyshark::playMessageChime();
-                        // Redraw regardless of which screen is up. Settings,
-                        // Help and About are neither time-driven nor covered
-                        // by the live-data refresh, so without this the alert
-                        // would wait for the operator to touch something.
-                        live_data_dirty = true;
-                        record_runtime_event(RuntimeEventSeverity::Info,
-                                             RuntimeEventType::System,
-                                             "Meshtastic text received");
-                    }
+                    announce_chat_message(from, peer, keyed ? chat_key_fp : "",
+                                          "Meshtastic text received");
                 }
             }
         }
+    }
+    if(stored != nullptr && stored->raw.rf.origin == FrameOrigin::Radio &&
+       stored->raw.rf.direction != FrameDirection::Transmit &&
+       stored->raw.rf.crc == CrcStatus::Valid && !stored->raw.wasTruncated() &&
+       profile.protocol_hint == ProtocolId::MeshCore) {
+        ingest_meshcore_frame(stored->raw);
     }
     if(stored != nullptr) emit_analyzer_heard_frame(*stored);
     if(!first_frame_event_recorded) {

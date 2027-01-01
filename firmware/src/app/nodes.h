@@ -199,6 +199,45 @@ std::size_t collect_live_nodes(std::array<LiveNodeSummary, 8> &summaries) noexce
             summary.crc_errors = incrementedNodeCrcErrorCount(summary.crc_errors);
         }
     }
+    // MeshCore frames do not say who sent them; the people behind them are known
+    // from their signed announcements instead. Newest first.
+    if (chat_network == ChatNetwork::MeshCore && meshcore_chat() != nullptr) {
+        const std::uint32_t now_ms = millis();
+        std::array<bool, ::lilyshark::kMeshCoreContactCapacity> listed{};
+        while (count < summaries.size()) {
+            const ::lilyshark::MeshCoreContact *newest = nullptr;
+            std::size_t newest_index = 0;
+            for (std::size_t index = 0; index < listed.size(); ++index) {
+                const ::lilyshark::MeshCoreContact *contact = meshcore_chat()->contactAt(index);
+                if (contact == nullptr || listed[index] || !contact->heard_this_run) continue;
+                if (newest == nullptr ||
+                    now_ms - contact->last_heard_ms < now_ms - newest->last_heard_ms) {
+                    newest = contact;
+                    newest_index = index;
+                }
+            }
+            if (newest == nullptr) break;
+            listed[newest_index] = true;
+            LiveNodeSummary &summary = summaries[count++];
+            summary = LiveNodeSummary{};
+            summary.protocol = ProtocolId::MeshCore;
+            summary.id = newest->id();
+            summary.heard_on_radio = true;
+            summary.frames = 1U;
+            summary.hops = newest->hops > 3U ? 3U : newest->hops;
+            const std::uint64_t age_us =
+                static_cast<std::uint64_t>(now_ms - newest->last_heard_ms) * 1000ULL;
+            const std::uint64_t now_us = static_cast<std::uint64_t>(esp_timer_get_time());
+            summary.last_seen_us = now_us > age_us ? now_us - age_us : 0ULL;
+            summary.latest_snr_x10 = newest->snr_db_x10;
+            summary.snr_sum_x10 = newest->snr_db_x10;
+            summary.latest_rssi_x10 = newest->rssi_dbm_x10;
+            summary.has_position = newest->has_location;
+            summary.latitude_degrees = static_cast<double>(newest->latitude_micros) / 1e6;
+            summary.longitude_degrees = static_cast<double>(newest->longitude_micros) / 1e6;
+            std::snprintf(summary.label, sizeof(summary.label), "%.8s", newest->name);
+        }
+    }
     // The internet's rumours fill whatever slots the radio's own hearings
     // left free -- never the other way around, and a node the radio heard is
     // never duplicated by its rumour.

@@ -58,6 +58,20 @@ void setup()
     // the Ed25519 public key is the address, and its first byte is the path
     // hash every peer files us under.
     load_meshcore_advert_clock();
+    if(meshcore_chat() != nullptr) {
+        meshcore_chat()->configure(
+            []() noexcept -> std::uint8_t {
+#if defined(ESP_PLATFORM)
+                return static_cast<std::uint8_t>(esp_random());
+#else
+                return 0U;
+#endif
+            },
+            [](std::size_t length) noexcept -> std::uint32_t {
+                return radio_service.airtimeUsFor(length) / 1000U + 1U;
+            });
+        (void)load_meshcore_contacts();
+    }
     if(load_or_create_meshcore_identity()) {
         Serial.printf("Lilyshark MeshCore identity: %02x%02x%02x%02x\n",
                       meshcore_public_key[0], meshcore_public_key[1], meshcore_public_key[2],
@@ -129,6 +143,7 @@ void setup()
         ? (app_settings.capture_enabled ? lilyshark::CaptureStorageStatus::NotOpen
                                         : lilyshark::CaptureStorageStatus::CaptureDisabled)
         : boot_mount_status;
+    load_chat_history_from_card();
     if(app_settings.capture_enabled) (void)start_capture_session();
     // Both boot lines used to end at "unavailable", which was the same word
     // for a card that was never inserted, a card that refused the file, and a
