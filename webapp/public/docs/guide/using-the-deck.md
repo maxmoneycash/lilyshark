@@ -142,8 +142,22 @@ with live SNR, and the primary channel, and keeps them up to date.
   type in the app is sent by the deck and lands in its own chat log, marked
   DELIVERED when the other side acknowledges it.
 - **Positions go to the app,** so its map shows the nodes the deck's map does.
+  It also gets the deck's own exact position, over Bluetooth only.
 - **Settings do not come back yet.** Changing the radio in the app has no
   effect. Use the deck's own Settings.
+
+## Your location
+
+The deck doesn't tell anyone where you are unless you ask it to. **Settings →
+Display → SHARE POSITION** is off on a new deck. While it is off, no message or
+announcement carries a location, whatever the GPS or a paired phone knows.
+
+Turned on, other people see the centre of an area about 5.8 km tall, never your
+exact spot. That is what stock Meshtastic shares on a public channel. It goes out
+at most once an hour on Meshtastic, and with the deck's announcements on MeshCore.
+
+Versions up to `v0.1.0-alpha.8` sent your exact position as soon as the GPS had a
+fix. Update, or turn GPS off.
 
 ## Private messages and channel keys
 

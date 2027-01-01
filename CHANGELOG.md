@@ -6,6 +6,18 @@ pre-release, so versions are dates, not semver.
 
 ## [Unreleased]
 
+## [v0.1.0-alpha.9]
+
+### Security
+- **The deck no longer broadcasts your location.** Earlier versions sent the exact
+  GPS position on the public channel as soon as there was a fix, or a paired phone's
+  position without one. The new **SHARE POSITION** setting (Settings → Display) is
+  off by default, and stays off when you update. Turned on, it shares the centre of
+  an area about 5.8 km tall, at most hourly on Meshtastic. MeshCore announcements
+  follow the same setting.
+- Linking the web analyzer no longer sends a position. `LSK TX meshtastic position`
+  is refused, with a reason, unless sharing is on and there is a real fix.
+
 ### Added
 - MeshCore chat: contacts, encrypted direct messages with receipts and retries,
   Public and other channels, and routes through repeaters. MeshCore people appear in
@@ -22,6 +34,8 @@ pre-release, so versions are dates, not semver.
   own test data.
 
 ### Changed
+- Nothing is announced until first-run setup is finished, and automatic Meshtastic
+  identity announcements are at least ten minutes apart. Two used to go out at boot.
 - Chat shows the network the radio is tuned to, wraps long messages, allows 160
   characters, and holds 200 messages instead of 24. One saved conversation is lost
   on the update, because the stored format changed.

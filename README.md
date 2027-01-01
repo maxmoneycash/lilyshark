@@ -52,6 +52,8 @@ guessing. Lilyshark gives you the chat window, and then shows you why.
 - **It catches impostors.** On Meshtastic's default channel anyone can write as
   anyone. [WATCH](docs/security/identity-watch.md) lists forged signatures, swapped
   keys and radios using somebody else's number.
+- **It keeps your location to itself.** Position sharing is off until you turn it on,
+  and even then it gives an area a few kilometres wide, never your exact spot.
 - **It says when it doesn't know.** No map for this spot means a grid marked NO MAP
   HERE. A packet it can't read stays listed, as raw bytes. It never tries to break
   encryption.
@@ -101,10 +103,8 @@ Lilyshark is an alpha. This is what has been proven, and how.
 | MeshCore: contacts, direct messages, receipts, channels, routing through repeaters | Against [MeshCore's own code](firmware/test/meshcore_interop/), on a computer. Not on the air yet. |
 | WATCH, captures and chat history on a card, live Reticulum | In tests on a computer. Not on a real deck yet. |
 
-MeshCore chat, saved history and WATCH are newer than the last
-[release](https://github.com/maxmoneycash/lilyshark/releases).
-[Build from source](docs/development/building.md) to use them today.
-[The full list](docs/development/status.md)
+**Updating from alpha.8 or earlier?** Please do: those versions broadcast your exact
+GPS position. [What changed](CHANGELOG.md) · [The full list](docs/development/status.md)
 
 ## More than the deck
 

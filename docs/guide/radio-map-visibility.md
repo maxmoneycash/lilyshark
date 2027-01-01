@@ -31,7 +31,7 @@ access and is not a substitute for a working radio link.
 | MeshCore transmission is blocked during simulation, before radio initialization, on another protocol's profile, or without a persisted identity. | A running UI and synthetic packets do not establish real transmission. Specific failure reasons appear in the event/USB path. | `meshcore_advert_blocker` in `firmware/src/app/device/mesh_transmit.h` |
 | The signed advert identifies this radio as `Chat`, with its own name. | This is a companion identity, not a claim to operate as repeater infrastructure. | `transmit_meshcore_advert` in `firmware/src/app/device/mesh_transmit.h` |
 | An automatic advert is zero-hop; attempts are spaced 900,000 ms apart after the first one. | Direct listeners may discover it. Repeaters do not forward a zero-hop advert across the region. An unsuccessful first attempt is also paced. | `kMeshCoreAdvertMs` in `firmware/src/app/state.h`; its use in `firmware/src/app/device/loop.h` |
-| MeshCore advert coordinates require board GPS enabled, a fix, and valid position. | Starting indoors can yield a name/key without a position. Phone GPS fallback currently serves Meshtastic transmission, not MeshCore adverts. | `transmit_meshcore_advert` and `transmit_meshtastic` in `firmware/src/app/device/mesh_transmit.h` |
+| MeshCore advert coordinates require SHARE POSITION on (off by default), board GPS enabled, a fix, and a valid position, and are the centre of a 13-bit cell rather than the fix. | With sharing off, or indoors, a deck advertises a name/key without a position. Phone GPS fallback serves Meshtastic positions under the same rule, not MeshCore adverts. | `transmit_meshcore_advert` and `transmit_meshtastic` in `firmware/src/app/device/mesh_transmit.h` |
 | The Ed25519 key is persisted in NVS; a monotonic advert-clock floor is reserved before transmission. | A normal reboot preserves identity and replay ordering. The clock is not a verified wall-clock timestamp. Restoring an old identity/clock pair could still make adverts older than a peer's stored copy. | `load_or_create_meshcore_identity` and `reserve_meshcore_advert_timestamp` in `firmware/src/app/device/storage.h` |
 | Bluetooth exposes the Meshtastic service and protobuf conversation; USB exposes Lilyshark's `LSK` analyzer protocol. | A MeshCore RF profile does not turn either link into the MeshCore companion UART protocol. A MeshCore-only client may not discover or handshake with this firmware. | `firmware/src/device/tdeck_ble.cpp:129`; `webapp/src/lib/deviceLink.ts:1` |
 
@@ -90,7 +90,7 @@ confirm a same-profile nearby peer hears its ordinary advert and inspect the
 recorded role/position. Public infrastructure visibility additionally needs an
 observer receipt and region acceptance. Check those independently of Lilyshark's
 local pin. Connecting the USB analyzer is not entirely passive: the existing
-`LSK HELLO` handler can send Meshtastic NodeInfo/position, so do not describe that
+`LSK HELLO` handler can send a Meshtastic NodeInfo (never a position), so do not describe that
 connection as a transmission-free diagnostic (`handle_analyzer_link_command` in
 `firmware/src/app/device/link_commands.h`).
 

@@ -145,13 +145,26 @@ void handle_mesh_tx_command(const char *line) noexcept
         return;
     }
     if (std::strcmp(line, "LSK TX meshtastic position") == 0) {
-        const bool ok = transmit_meshtastic(MeshtasticPort::Position, nullptr);
-        emit_lsk_printf("LSK %s {\"proto\":\"meshtastic\",\"kind\":\"position\"}\n",
-                      ok ? "OK" : "ERR");
+        // An explicit request is still a position: it obeys SHARE POSITION
+        // and the precision rule, and says which one stopped it.
+        const char *refused = transmit_shared_position(millis());
+        if (refused != nullptr) {
+            emit_lsk_printf(
+                "LSK ERR {\"proto\":\"meshtastic\",\"kind\":\"position\",\"reason\":\"%s\"}\n",
+                refused);
+        } else {
+            emit_lsk_println("LSK OK {\"proto\":\"meshtastic\",\"kind\":\"position\"}");
+        }
         return;
     }
     if (std::strcmp(line, "LSK TX meshtastic nodeinfo") == 0) {
+        // Explicit, so not held to the automatic floor -- but once sent it
+        // counts as the latest NodeInfo, so an automatic one does not follow.
         const bool ok = transmit_meshtastic(MeshtasticPort::NodeInfo, nullptr);
+        if (ok) {
+            const std::uint32_t sent_ms = millis();
+            mesh_beacon_last_nodeinfo_ms = sent_ms == 0U ? 1U : sent_ms;
+        }
         emit_lsk_printf("LSK %s {\"proto\":\"meshtastic\",\"kind\":\"nodeinfo\"}\n",
                       ok ? "OK" : "ERR");
         return;
@@ -313,9 +326,15 @@ void handle_analyzer_link_command(const char *line, bool from_ble) noexcept
         if(first_link) {
             record_runtime_event(RuntimeEventSeverity::Success, RuntimeEventType::System,
                                  "Web analyzer linked");
-            (void)transmit_meshtastic(MeshtasticPort::NodeInfo, nullptr);
-            if (hardware_status.snapshot().gps.state == GpsState::Fix) {
-                (void)transmit_meshtastic(MeshtasticPort::Position, nullptr);
+            // A new link is a reason to announce, not a reason to spend the
+            // channel: the NodeInfo honours the automatic floor, so plugging
+            // a cable in and out cannot become a transmit button. It no
+            // longer sends a position at all. That is the beacon's job, and
+            // this was a second, unpaced path that put the exact fix on the
+            // air every time a cable or a Bluetooth client linked.
+            if (!app_settings.simulate_mode && radio_service.status().initialized &&
+                onboarding_complete) {
+                (void)send_nodeinfo_beacon(millis());
             }
         }
     } else if(std::strcmp(line, "LSK BYE") == 0) {

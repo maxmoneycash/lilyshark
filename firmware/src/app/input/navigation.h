@@ -506,7 +506,7 @@ bool handle_shell_navigation_key(std::uint32_t key)
                                                       : onboarding_profile_selection - 1U);
             shell_notice[0] = '\0';
         } else if(route == ShellRoute::DisplayInput) {
-            if(display_input_selection >= 5U) {
+            if(display_input_selection >= kDisplayRowInputs) {
                 return true;
             }
 #if defined(LILYSHARK_DEVICE)
@@ -537,6 +537,8 @@ bool handle_shell_navigation_key(std::uint32_t key)
 #endif
             } else if(display_input_selection == 3U) {
                 app_settings.resume_last_view = !app_settings.resume_last_view;
+            } else if(display_input_selection == kDisplayRowSharePosition) {
+                app_settings.share_position = !app_settings.share_position;
             } else {
                 app_settings.simulate_mode = !app_settings.simulate_mode;
             }
@@ -565,7 +567,12 @@ bool handle_shell_navigation_key(std::uint32_t key)
                                          app_settings.resume_last_view
                                              ? "Startup will resume the last live view"
                                              : "Startup will open Home");
-                } else if(display_input_selection == 4U) {
+                } else if(display_input_selection == kDisplayRowSharePosition) {
+                    record_runtime_event(RuntimeEventSeverity::Warning, RuntimeEventType::System,
+                                         app_settings.share_position
+                                             ? "Position sharing ON - 13-bit cell centre, hourly at most"
+                                             : "Position sharing off - no position will be sent");
+                } else if(display_input_selection == kDisplayRowSimulate) {
                     apply_simulate_mode_runtime(app_settings.simulate_mode);
                     record_runtime_event(RuntimeEventSeverity::Warning, RuntimeEventType::System,
                                          app_settings.simulate_mode

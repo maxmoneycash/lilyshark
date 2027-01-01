@@ -61,21 +61,33 @@ bool writeStringField(std::uint8_t *out, std::size_t cap, std::size_t &used, std
                            length);
 }
 
-std::int32_t degreesToMeshtastic(double degrees) noexcept
-{
-    return static_cast<std::int32_t>(degrees * 1e7);
-}
-
+/// Position { sfixed32 latitude_i = 1; sfixed32 longitude_i = 2;
+/// uint32 precision_bits = 23; }, in field order, as nanopb writes it.
+///
+/// This is the one place a position becomes bytes, so it is where the rules
+/// that keep a position honest and private are enforced rather than trusted:
+/// precision 0 sends nothing (stock: "Skip location send: precision 0"), an
+/// implausible fix sends nothing (stock: "lat/lon zero"), and whatever is
+/// sent has been through stock's own truncation. Time, altitude and the rest
+/// are left out, as stock leaves them out without a trusted clock or a flag
+/// asking for them.
 bool writePositionPayload(std::uint8_t *out, std::size_t cap, std::size_t &used,
-                          double lat, double lon) noexcept
+                          double lat, double lon, std::uint32_t precision) noexcept
 {
+    const std::uint32_t effective = meshtasticEffectivePrecision(precision);
+    if (effective == 0U) return false;
+    std::int32_t lat_i = 0;
+    std::int32_t lon_i = 0;
+    if (!meshtasticPositionFromDegrees(lat, lon, lat_i, lon_i)) return false;
+    lat_i = meshtasticTruncateCoordinate(lat_i, effective);
+    lon_i = meshtasticTruncateCoordinate(lon_i, effective);
     if (!writeTag(out, cap, used, 1, 5) || used + 4U > cap) return false;
-    writeLe32(out + used, static_cast<std::uint32_t>(degreesToMeshtastic(lat)));
+    writeLe32(out + used, static_cast<std::uint32_t>(lat_i));
     used += 4U;
     if (!writeTag(out, cap, used, 2, 5) || used + 4U > cap) return false;
-    writeLe32(out + used, static_cast<std::uint32_t>(degreesToMeshtastic(lon)));
+    writeLe32(out + used, static_cast<std::uint32_t>(lon_i));
     used += 4U;
-    return true;
+    return writeTag(out, cap, used, 23, 0) && writeVarint(out, cap, used, effective);
 }
 
 bool writeUserPayload(std::uint8_t *out, std::size_t cap, std::size_t &used,
@@ -150,7 +162,7 @@ std::size_t encodeMeshtasticFrame(const MeshtasticEncodeRequest &request,
         inner_used = text_len;
     } else if (request.port == MeshtasticPort::Position) {
         if (!writePositionPayload(inner, sizeof(inner), inner_used, request.latitude_degrees,
-                                  request.longitude_degrees)) {
+                                  request.longitude_degrees, request.position_precision_bits)) {
             return 0;
         }
     } else if (request.port == MeshtasticPort::NodeInfo) {

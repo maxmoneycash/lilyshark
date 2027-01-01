@@ -38,10 +38,14 @@ state, satellites, position, battery and radio profile.
 | | |
 | --- | --- |
 | GPS fix | outdoors, under two minutes from cold; indoors it may never lock |
-| Peer in NODES | within ~90 s (NodeInfo beacon) |
-| Peer on MAP | within ~60 s of both having a fix (position beacon) |
+| Peer in NODES | when it boots, then every three hours |
+| Peer on MAP | only if that deck has **Settings → Display → SHARE POSITION** on: once it has a fix, then at most hourly |
 
 Neither beacon needs a laptop attached. That was the bug described below.
+
+SHARE POSITION is off on a new deck, so out of the box neither appears on the
+other's map. Turned on, the dot is the centre of an area about 5.8 km tall, not
+where the deck is standing, so a deck next to you can read as kilometres away.
 
 ## Driving it
 

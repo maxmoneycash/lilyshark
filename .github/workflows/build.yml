@@ -185,15 +185,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cat > release-notes.md <<'EOF'
-          Lilyshark developer-alpha firmware for the original LILYGO T-Deck.
+          Lilyshark developer-alpha firmware for the LILYGO T-Deck and T-Deck Plus.
 
-          This build has passed the sanitizer-backed host suite, exact 320x240 checks for all analyzer and product-shell routes, the pinned ESP32-S3 build, and byte-level factory-image validation. It has not yet completed the physical T-Deck smoke test, so treat it as test firmware and report the first-boot serial log.
+          **Update if you run alpha.8 or earlier.** Those versions broadcast your exact GPS position on the public channel by default. This one doesn't share your location unless you turn on Settings → Display → SHARE POSITION, and then only as an area about 5.8 km tall.
 
-          Alpha.7 turns the analyzer views into a complete device product. The first visible application frame is the antialiased Lily Pink wordmark. A six-stage first run explains the diagnostic tools, selects the mesh family and radio preset, teaches the controls, reports actual hardware readiness, and persists completion only after a verified settings write. Home, Settings, radio profiles, capture and storage controls, device status, display and input controls, Help, About, guarded spectrum start, and guarded setup reset are all reachable on the T-Deck.
+          New in alpha.9:
 
-          App settings use a CRC-checked record. Failed writes roll values and runtime state back instead of reporting success. The Events feed records real system, radio, profile, capture, storage, spectrum, screenshot, survey, and hardware actions in a bounded scrollable history. Packet Detail has PKT, RF, DEC, HEX, and RAW tabs; HEX pages through every captured byte. Traffic Filter composes protocol, decode-state, and CRC predicates without changing capture files. Protocol Detail hands a selected class into that filter. Spectrum offers fast active-channel and deep regional sweeps with explicit receive pause and restoration. Capture can be stopped, restarted, or retried from the UI, and optional GPS restarts discard stale session data.
+          - **MeshCore chat:** contacts, encrypted direct messages with receipts and retries, Public and `#` channels, and routes through repeaters.
+          - **Chat history** on the microSD card, as plain text.
+          - **Honest maps:** a distance grid where there is no map picture, instead of invented streets. Make a card for your area at [lilyshark.com/map-card](https://lilyshark.com/map-card/).
+          - **WATCH** reports forged signatures, swapped keys and radios using somebody else's number on Meshtastic.
 
-          The device-shell test executes the real setup and loop through peripheral fakes. It proves the logo is flushed before the backlight turns on, completes all six onboarding stages, traverses every shell route and analyzer view, injects a 95-byte radio frame through decoding and both capture writers, exercises all five packet tabs and bounded HEX pages, filters Traffic through Protocol Detail, opens full event messages, and covers missing hardware plus persistence and storage failures. Exact render tests cover all 15 analyzer routes and 17 shell routes; a separate region-based test proves visible motion on every live diagnostic view. The alpha.6 panel-init and SPI2 fixes remain in place. Physical panel, input, radio, GPS, and microSD behavior still require the documented hardware smoke test.
+          **This build has not been run on a physical T-Deck yet.** It has passed the host tests, the simulator, the real setup and main loop against stand-in hardware, and conversations with MeshCore's own code on a computer. If you try it, please [say what happened](https://github.com/maxmoneycash/lilyshark/issues). One saved chat is lost on the update, because the storage format changed.
 
           - Flash `lilyshark-tdeck.factory.bin` at `0x0` for a fresh install.
           - Use `lilyshark-tdeck.bin` at `0x10000` only with the matching Lilyshark bootloader and partition table.

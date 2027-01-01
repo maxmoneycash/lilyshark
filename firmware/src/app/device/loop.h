@@ -65,28 +65,33 @@ void loop()
     // announced its position — which is exactly the field case, and it meant
     // two T-Decks could never place each other on a map. The radio is the
     // product; USB is an accessory.
-    if(!app_settings.simulate_mode && radio_service.status().initialized) {
+    //
+    // Not before first-run setup is finished, either. Until the operator has
+    // chosen a network the deck has no business announcing itself on
+    // whatever profile it happened to boot with; setup() and
+    // finish_first_run() already waited for this, and the loop did not.
+    if(!app_settings.simulate_mode && radio_service.status().initialized &&
+       onboarding_complete) {
         const RadioProfile &beacon_profile = radio_service.activeProfile();
         // Beacon in the language of the band you are tuned to. Meshtastic
         // NodeInfo on MeshCore's channel is noise nobody can read, and the
         // deck now has something better to say there.
         if(beacon_profile.protocol_hint == ProtocolId::Meshtastic) {
-            const GpsStatus &beacon_gps = hardware_status.snapshot().gps;
-            const bool have_fix = beacon_gps.state == GpsState::Fix && beacon_gps.position_valid;
-            if(have_fix &&
-               (mesh_beacon_last_position_ms == 0U ||
-                static_cast<std::uint32_t>(now - mesh_beacon_last_position_ms) >=
-                    kPositionBeaconMs)) {
-                // First fix goes out immediately: a peer should see you arrive,
-                // not a minute later.
-                mesh_beacon_last_position_ms = now == 0U ? 1U : now;
+            // Only with SHARE POSITION on, which it is not by default, and
+            // only a plausible fix at stock's public-channel precision. The
+            // first one goes out as soon as there is one -- a peer should see
+            // you arrive -- and then hourly while the cell changes, six-hourly
+            // while it does not. The attempt is paced whether or not the
+            // radio took it, so a failing radio is not retried every loop.
+            const ::lilyshark::SharedPosition shared = current_shared_position(now);
+            if(::lilyshark::positionBeaconDue(position_beacon, shared, now)) {
+                ::lilyshark::notePositionBeaconSent(position_beacon, shared, now);
                 (void)transmit_meshtastic(MeshtasticPort::Position, nullptr);
             }
             if(mesh_beacon_last_nodeinfo_ms == 0U ||
                static_cast<std::uint32_t>(now - mesh_beacon_last_nodeinfo_ms) >=
                    kNodeInfoBeaconMs) {
-                mesh_beacon_last_nodeinfo_ms = now == 0U ? 1U : now;
-                (void)transmit_meshtastic(MeshtasticPort::NodeInfo, nullptr);
+                (void)send_nodeinfo_beacon(now);
             }
         } else if(beacon_profile.protocol_hint == ProtocolId::MeshCore &&
                   meshcore_identity_ready) {

@@ -103,7 +103,7 @@ constexpr std::array<FieldPeerFix, 8> kFieldPeers = {{
     {"RidgeLink", 37.78400, -122.41480},
 }};
 
-constexpr char firmware_version[] = "v0.1.0-alpha.8";
+constexpr char firmware_version[] = "v0.1.0-alpha.9";
 Screen current_screen = Screen::traffic;
 AppShell app_shell{};
 AppSettings app_settings = defaultAppSettings();
@@ -145,16 +145,23 @@ std::array<NetRumourNode, 16> net_rumour_nodes{};
 // Where the PHONE says it is.
 //
 // The deck's GPS is a patch antenna behind a plastic case; indoors it often
-// never fixes, and a deck with no fix beacons no position, so nobody on the
-// mesh can place it. The phone in the same pocket almost always has a fix
-// and a far better antenna, and Meshtastic's own app already sends its
-// position to the radio -- so an ordinary client expects this to work.
+// never fixes. The phone in the same pocket almost always has a fix and a far
+// better antenna, and Meshtastic's own app already sends its position to the
+// radio -- so an ordinary client expects the radio to be able to use it.
+//
+// Using it is a decision about the operator's location, so it is held to the
+// same rule as the deck's own GPS and decided in one place,
+// selectSharedPosition(): nothing goes out unless SHARE POSITION is on, and
+// then only at stock Meshtastic's public-channel precision -- the same thing
+// stock firmware does to a phone's position (PositionModule::
+// alterReceivedProtobuf truncates it to the channel's precision). It used to
+// be broadcast exact, with no setting at all, whenever the deck lacked a fix.
 //
 // It is a FALLBACK, never an override: the deck's own receiver is the better
 // evidence about where the DECK is, and a phone left on a desk while the deck
-// walks away would otherwise quietly beacon the desk. Used only while the
-// deck has no fix of its own, and it goes stale on its own schedule so a
-// disconnected phone stops speaking for the deck within the hour.
+// walks away would otherwise place the desk. It goes stale on its own
+// schedule so a disconnected phone stops speaking for the deck within the
+// hour.
 struct PhoneFix {
     bool valid = false;
     double latitude_degrees = 0.0;
@@ -354,25 +361,31 @@ struct HeardButUnreported {
 HeardButUnreported heard_but_unreported{};
 std::uint32_t analyzer_link_last_telemetry_ms = 0;
 // Mesh beacons run off the radio, independent of any USB link.
-std::uint32_t mesh_beacon_last_position_ms = 0;
+//
+// Position pacing lives in PositionBeaconState (core/position_sharing): one
+// hour between sends while the deck moves from one precision cell to
+// another, six hours while it stays in the same one -- stock Meshtastic 2.8's
+// default interval and stationary floor. And none of it runs unless the
+// operator turned SHARE POSITION on, which a new or reset deck has not.
+//
+// The history matters. These were 60 s and 90 s, chosen when two decks on a
+// private LongFast channel were the entire mesh. Measured on the Bay Area
+// community slot they came to 42 transmissions in 24 minutes -- one every 34
+// seconds -- into a channel shared with everyone else in the region, and the
+// position they carried was the exact GPS fix. On a slow LoRa channel airtime
+// is the one resource nobody can make more of, and a position is not the
+// operator's alone to spend either: it says where they live.
+::lilyshark::PositionBeaconState position_beacon{};
 std::uint32_t mesh_beacon_last_nodeinfo_ms = 0;
-// Meshtastic's own defaults, and they are defaults for a reason.
-//
-// These were 60 s and 90 s, chosen when two decks on a private LongFast
-// channel were the entire mesh and the only cost of chattiness was to each
-// other. Measured on the Bay Area community slot they came to 42
-// transmissions in 24 minutes -- one every 34 seconds, 15x stock for position
-// and 120x for NodeInfo -- into a channel shared with everyone else in the
-// region. On a slow LoRa channel airtime is the one resource nobody can make
-// more of, and a node that takes an unfair share of it is not a bug the
-// operator sees; it is a bug everybody else sees.
-//
-// At SF9/250 kHz a position is 144 ms and a NodeInfo 185 ms, so the old
-// spacing spent 0.24% and 0.21% duty. These spacings spend 0.016% and
-// 0.0017%. Peers' dots go stale more slowly than they used to, which is the
-// trade every other radio on the channel has already made.
-constexpr std::uint32_t kPositionBeaconMs = 900000U;
+// Stock's default NodeInfo interval (default_node_info_broadcast_secs).
 constexpr std::uint32_t kNodeInfoBeaconMs = 10800000U;
+// Stock never sends an unsolicited NodeInfo within ten minutes of the last
+// one (NodeInfoModule's timeout before congestion scaling). Every automatic
+// path -- boot, finishing setup, leaving Simulate mode, the analyzer linking
+// -- goes through this floor, which is what stops them stacking: the boot
+// announcement and the first pass of loop() used to send two NodeInfos
+// back to back.
+constexpr std::uint32_t kNodeInfoMinimumSpacingMs = 600000U;
 
 // Our MeshCore identity. The public key IS the address on that network, so
 // this has the same all-or-nothing rule as the Curve25519 keypair above: a

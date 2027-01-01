@@ -14,12 +14,14 @@ constexpr std::uint8_t kGpsEnabledFlag = 1U << 2U;
 constexpr std::uint8_t kResumeLastViewFlag = 1U << 3U;
 constexpr std::uint8_t kSpectrumWarningAcknowledgedFlag = 1U << 4U;
 constexpr std::uint8_t kSimulateModeFlag = 1U << 5U;
+constexpr std::uint8_t kSharePositionFlag = 1U << 6U;
 constexpr std::uint8_t kKnownFlags = kOnboardingCompleteFlag |
                                       kCaptureEnabledFlag |
                                       kGpsEnabledFlag |
                                       kResumeLastViewFlag |
                                       kSpectrumWarningAcknowledgedFlag |
-                                      kSimulateModeFlag;
+                                      kSimulateModeFlag |
+                                      kSharePositionFlag;
 
 std::uint32_t getU32(const std::uint8_t *bytes) noexcept
 {
@@ -65,7 +67,8 @@ std::uint8_t encodeFlags(const AppSettings &settings) noexcept
         (settings.spectrum_warning_acknowledged
              ? kSpectrumWarningAcknowledgedFlag
              : 0U) |
-        (settings.simulate_mode ? kSimulateModeFlag : 0U));
+        (settings.simulate_mode ? kSimulateModeFlag : 0U) |
+        (settings.share_position ? kSharePositionFlag : 0U));
 }
 
 } // namespace
@@ -127,6 +130,9 @@ AppSettingsDecodeResult decodeAppSettings(const std::uint8_t *bytes,
     candidate.spectrum_warning_acknowledged =
         (bytes[5] & kSpectrumWarningAcknowledgedFlag) != 0U;
     candidate.simulate_mode = (bytes[5] & kSimulateModeFlag) != 0U;
+    // A record written before this flag existed has the bit clear, so every
+    // deck that upgrades keeps sharing off until its operator turns it on.
+    candidate.share_position = (bytes[5] & kSharePositionFlag) != 0U;
     candidate.onboarding_version = bytes[6];
     candidate.display_brightness = bytes[7];
     candidate.keyboard_brightness = bytes[8];

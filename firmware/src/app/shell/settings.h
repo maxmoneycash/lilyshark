@@ -282,8 +282,15 @@ void build_display_input(lv_obj_t * parent)
                        app_settings.simulate_mode ? "SYNTHETIC" : "OFF",
                        display_input_selection == 4,
                        app_settings.simulate_mode ? theme::amber() : theme::text_muted());
-    add_pixel_list_row(parent, kSettingsFirstY + kSettingsRowH * 5, kSettingsRowH, "INPUTS",
-                       input_value, display_input_selection == 5,
+    // Off says what off means: nothing about where this deck is goes on the
+    // air. On says how coarse it is, because "on" alone reads as "exact".
+    add_pixel_list_row(parent, kSettingsFirstY + kSettingsRowH * 5, kSettingsRowH,
+                       "SHARE POSITION",
+                       app_settings.share_position ? "ON  ~3 KM" : "NOT SENT",
+                       display_input_selection == kDisplayRowSharePosition,
+                       app_settings.share_position ? theme::amber() : theme::text_muted());
+    add_pixel_list_row(parent, kSettingsFirstY + kSettingsRowH * 6, kSettingsRowH, "INPUTS",
+                       input_value, display_input_selection == kDisplayRowInputs,
                        std::strcmp(touch_value, "READY") == 0 &&
                            std::strstr(input_value, "KB") != nullptr
                            ? theme::lime() : theme::amber());

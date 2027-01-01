@@ -117,7 +117,12 @@ constexpr lv_coord_t kHomeHelpW = 44;
 constexpr lv_coord_t kHomeHelpH = 20;
 constexpr lv_coord_t kSettingsFirstY = 24;
 constexpr lv_coord_t kSettingsRowH = 26;
-constexpr std::size_t kDisplayInputRows = 6;
+// Display & Input rows. SHARE POSITION sits after the other toggles and
+// before INPUTS, the status-only row, which stays last.
+constexpr std::size_t kDisplayRowSimulate = 4;
+constexpr std::size_t kDisplayRowSharePosition = 5;
+constexpr std::size_t kDisplayRowInputs = 6;
+constexpr std::size_t kDisplayInputRows = 7;
 // Peers start below the pinned THIS DEVICE row (y 44..64).
 constexpr lv_coord_t kNodesFirstY = 70;
 constexpr lv_coord_t kNodesRowH = 22;

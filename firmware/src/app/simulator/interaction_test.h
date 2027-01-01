@@ -232,21 +232,39 @@ bool run_simulator_interaction_test() noexcept
                                "Display & Input must expose startup-view behavior")) return false;
     handle_navigation_key(LV_KEY_DOWN);
     handle_navigation_key(LV_KEY_DOWN);
-    if(!expect_simulator_state(display_input_selection == 5U,
+    if(!expect_simulator_state(display_input_selection == kDisplayRowSharePosition &&
+                               !app_settings.share_position,
+                               "Display & Input must offer SHARE POSITION, off by default")) {
+        return false;
+    }
+    handle_navigation_key(LV_KEY_RIGHT);
+    if(!expect_simulator_state(app_settings.share_position,
+                               "SHARE POSITION must toggle on")) return false;
+    handle_navigation_key(LV_KEY_LEFT);
+    if(!expect_simulator_state(!app_settings.share_position,
+                               "SHARE POSITION must toggle back off")) return false;
+    handle_navigation_key(LV_KEY_DOWN);
+    if(!expect_simulator_state(display_input_selection == kDisplayRowInputs,
                                "Display & Input must select the INPUTS row")) return false;
     const std::uint8_t brightness_before_inputs = app_settings.display_brightness;
     const bool simulate_before_inputs = app_settings.simulate_mode;
+    const bool share_before_inputs = app_settings.share_position;
     handle_navigation_key(LV_KEY_RIGHT);
-    if(!expect_simulator_state(display_input_selection == 5U &&
+    if(!expect_simulator_state(display_input_selection == kDisplayRowInputs &&
                                app_settings.display_brightness == brightness_before_inputs &&
-                               app_settings.simulate_mode == simulate_before_inputs,
+                               app_settings.simulate_mode == simulate_before_inputs &&
+                               app_settings.share_position == share_before_inputs,
                                "INPUTS is status-only and must not mutate settings")) return false;
     handle_touch_tap(160, static_cast<std::uint16_t>(kSettingsFirstY) + 8U);
     if(!expect_simulator_state(display_input_selection == 0U,
                                "Display BRIGHTNESS row must stay a hit target")) return false;
     handle_touch_tap(160, static_cast<std::uint16_t>(
                               kSettingsFirstY + kSettingsRowH * 5 + 8));
-    if(!expect_simulator_state(display_input_selection == 5U,
+    if(!expect_simulator_state(display_input_selection == kDisplayRowSharePosition,
+                               "Display SHARE POSITION row must be a hit target")) return false;
+    handle_touch_tap(160, static_cast<std::uint16_t>(
+                              kSettingsFirstY + kSettingsRowH * 6 + 8));
+    if(!expect_simulator_state(display_input_selection == kDisplayRowInputs,
                                "Display INPUTS row must be a hit target")) return false;
     handle_touch_tap(20, static_cast<std::uint16_t>(kEventBackY) + 8U);
     if(!expect_simulator_state(app_shell.route() == ShellRoute::Settings,

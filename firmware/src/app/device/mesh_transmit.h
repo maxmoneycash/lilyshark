@@ -29,8 +29,49 @@ void announce_local_mesh_identity() noexcept
     Serial.printf("Lilyshark mesh identity: !%08lX (%s)\n",
                   static_cast<unsigned long>(localMeshtasticNodeNum()), short_name);
     if (!app_settings.simulate_mode && radio_service.status().initialized) {
-        (void)transmit_meshtastic(MeshtasticPort::NodeInfo, nullptr);
+        (void)send_nodeinfo_beacon(millis());
     }
+}
+
+/// Every automatic NodeInfo goes through here, and at most one goes out per
+/// kNodeInfoMinimumSpacingMs. Stamping the shared clock is what makes the
+/// boot announcement count as the scheduler's first beacon instead of being
+/// followed by a second one on the first pass of loop().
+///
+/// The attempt is stamped whether or not the radio took it, as the MeshCore
+/// advert's is: a deck that cannot transmit must not retry every loop.
+bool send_nodeinfo_beacon(std::uint32_t now_ms) noexcept
+{
+    // Not on a MeshCore or RNode profile, and not stamped there either: a
+    // refused attempt must not hold back the announcement owed when the
+    // operator tunes to a Meshtastic profile.
+    if (radio_service.activeProfile().protocol_hint != ProtocolId::Meshtastic) return false;
+    if (mesh_beacon_last_nodeinfo_ms != 0U &&
+        static_cast<std::uint32_t>(now_ms - mesh_beacon_last_nodeinfo_ms) <
+            kNodeInfoMinimumSpacingMs) {
+        return false;
+    }
+    mesh_beacon_last_nodeinfo_ms = now_ms == 0U ? 1U : now_ms;
+    return transmit_meshtastic(MeshtasticPort::NodeInfo, nullptr);
+}
+
+/// The position this deck may put on the air right now: the deck's own fix,
+/// else (where `allow_phone`) a fresh phone fix, and only with SHARE POSITION
+/// on. See core/position_sharing.h for the rule and its tests.
+::lilyshark::SharedPosition current_shared_position(std::uint32_t now_ms,
+                                                    bool allow_phone = true) noexcept
+{
+    ::lilyshark::PositionSharingInputs inputs{};
+    inputs.share_enabled = app_settings.share_position;
+    const GpsStatus &gps = hardware_status.snapshot().gps;
+    inputs.gps_fix = app_settings.gps_enabled && gps.state == GpsState::Fix &&
+                     gps.position_valid;
+    inputs.gps_latitude_degrees = gps.latitude_degrees;
+    inputs.gps_longitude_degrees = gps.longitude_degrees;
+    inputs.phone_fix = allow_phone && phone_fix_usable(now_ms);
+    inputs.phone_latitude_degrees = phone_fix.latitude_degrees;
+    inputs.phone_longitude_degrees = phone_fix.longitude_degrees;
+    return ::lilyshark::selectSharedPosition(inputs);
 }
 
 /// Ingest bytes this deck just put on the air, so traffic, captures and the
@@ -138,11 +179,19 @@ const char *transmit_meshcore_advert(MeshCoreAdvertReach reach) noexcept
     char name[24]{};
     formatLocalMeshtasticLongName(name, sizeof(name));
     app_data.name = name;
-    const GpsStatus &gps = hardware_status.snapshot().gps;
-    if (app_settings.gps_enabled && gps.state == GpsState::Fix && gps.position_valid) {
+    // An advert's location is a position on the air like any other, so it
+    // obeys the same rule: absent unless SHARE POSITION is on, and then the
+    // centre of the same 13-bit cell a Meshtastic position would carry, not
+    // the exact fix it used to carry every fifteen minutes. The deck's own
+    // GPS only, as before: the phone fallback has never reached MeshCore.
+    const ::lilyshark::SharedPosition shared =
+        current_shared_position(millis(), /*allow_phone=*/false);
+    if (shared.source != ::lilyshark::SharedPositionSource::None) {
         app_data.has_location = true;
-        app_data.latitude_micros = meshCoreDegreesToMicros(gps.latitude_degrees);
-        app_data.longitude_micros = meshCoreDegreesToMicros(gps.longitude_degrees);
+        app_data.latitude_micros =
+            ::lilyshark::meshtasticFixedToMeshCoreMicros(shared.wire_latitude_i);
+        app_data.longitude_micros =
+            ::lilyshark::meshtasticFixedToMeshCoreMicros(shared.wire_longitude_i);
     }
 
     std::uint8_t frame[kMeshCoreMaxFrameBytes]{};
@@ -276,18 +325,17 @@ bool transmit_meshtastic(MeshtasticPort port, const char *text, std::uint32_t to
     // so do we. Broadcasts stay fire-and-forget like the rest of the channel.
     request.want_ack =
         port == MeshtasticPort::TextMessage && to_node != 0xffffffffU && to_node != 0U;
-    const GpsStatus &gps = hardware_status.snapshot().gps;
-    if (gps.state == GpsState::Fix && gps.position_valid) {
-        request.latitude_degrees = gps.latitude_degrees;
-        request.longitude_degrees = gps.longitude_degrees;
-    } else if (phone_fix_usable(millis())) {
-        // No fix of our own. The phone's is a real measurement of a place
-        // within arm's reach of this radio, which is a better answer than
-        // broadcasting no position at all and being unplaceable on every
-        // other operator's map. The deck's own GPS always wins when it has
-        // one -- see PhoneFix.
-        request.latitude_degrees = phone_fix.latitude_degrees;
-        request.longitude_degrees = phone_fix.longitude_degrees;
+    if (port == MeshtasticPort::Position) {
+        // Every position this deck sends passes through here, whoever asked
+        // for it, so this is where the opt-in is enforced: no SHARE POSITION,
+        // no plausible fix -> no packet. The encoder then refuses again on
+        // its own if the precision is zero or the fix is not a place, so a
+        // future caller that skips this block still cannot leak one.
+        const ::lilyshark::SharedPosition shared = current_shared_position(millis());
+        if (shared.source == ::lilyshark::SharedPositionSource::None) return false;
+        request.latitude_degrees = shared.latitude_degrees;
+        request.longitude_degrees = shared.longitude_degrees;
+        request.position_precision_bits = shared.precision_bits;
     }
     if (!transmit_meshtastic_request(request)) return false;
     if (text != nullptr && text[0] != '\0') {
@@ -300,6 +348,22 @@ bool transmit_meshtastic(MeshtasticPort port, const char *text, std::uint32_t to
                   seal.fingerprint);
     }
     return true;
+}
+
+/// Send this deck's position now, on request, and record it with the beacon
+/// so the schedule does not repeat it. Returns nullptr when it went out, or
+/// the reason it did not: "sharing-off" (SHARE POSITION is off, the default),
+/// "no-fix" (neither the GPS nor a phone offers a plausible position), or
+/// "radio-error". Not paced -- an operator asked -- but never more precise
+/// than the beacon, because it goes through the same transmit gate.
+const char *transmit_shared_position(std::uint32_t now_ms) noexcept
+{
+    if (!app_settings.share_position) return "sharing-off";
+    const ::lilyshark::SharedPosition shared = current_shared_position(now_ms);
+    if (shared.source == ::lilyshark::SharedPositionSource::None) return "no-fix";
+    if (!transmit_meshtastic(MeshtasticPort::Position, nullptr)) return "radio-error";
+    ::lilyshark::notePositionBeaconSent(position_beacon, shared, now_ms);
+    return nullptr;
 }
 
 /// Confirm a received want-ack packet the way official firmware does: an

@@ -28,6 +28,7 @@
 #include <limits>
 
 #include "lilyshark/core/lora_airtime.h"
+#include "lilyshark/core/position_sharing.h"
 #include "lilyshark/core/builtin_profiles.h"
 #include "lilyshark/core/radio_profile.h"
 #include "lilyshark/protocols/meshcore_encode.h"
@@ -249,13 +250,17 @@ void testMeshtasticBeaconAirtime()
     position.short_name = "4B01";
     position.latitude_degrees = 37.7544;
     position.longitude_degrees = -122.4477;
+    // What the beacon actually sends when SHARE POSITION is on: stock's
+    // public-channel precision, which adds precision_bits (three bytes) to
+    // the frame. Sharing is off by default, and then no position is sent.
+    position.position_precision_bits = kMeshtasticSharedPositionPrecision;
     position.identity = &identity;
 
     std::uint8_t frame[256]{};
     const std::size_t position_bytes = encodeMeshtasticFrame(position, frame, sizeof(frame));
-    expectEqual("position beacon length", position_bytes, 30U);
+    expectEqual("position beacon length", position_bytes, 33U);
     const std::uint32_t position_us = bayAirtimeUs(position_bytes);
-    expectEqual("position beacon airtime (us)", position_us, 129536U);
+    expectEqual("position beacon airtime (us)", position_us, 139776U);
 
     MeshtasticEncodeRequest node_info = position;
     node_info.port = MeshtasticPort::NodeInfo;
@@ -274,22 +279,47 @@ void testMeshtasticBeaconAirtime()
     expectEqual("NodeInfo length without a public key", legacy_bytes, 53U);
     expectEqual("NodeInfo airtime without a public key (us)", bayAirtimeUs(legacy_bytes), 180736U);
 
-    // Steady state on Bay MF. kPositionBeaconMs is 900000 and
-    // kNodeInfoBeaconMs is 10800000, so the two schedules only line up over
-    // three hours: twelve positions and one NodeInfo. Measured over that
-    // window the arithmetic is exact, where a per-hour figure would need a
-    // third of a NodeInfo and start rounding. Duty is in parts-per-million
-    // because it is far below 1% and integer percent would call it zero.
-    const std::uint64_t window_us = 3ULL * 3600ULL * 1000000ULL;
-    const std::uint64_t window_airtime_us = 12ULL * position_us + node_info_us;
-    expectEqual("beacon airtime per three hours (us)", window_airtime_us, 1817088U);
-    const std::uint64_t duty_ppm = (window_airtime_us * 1000000ULL) / window_us;
-    expectEqual("beacon duty cycle (ppm)", duty_ppm, 168U);
+    // Steady state on Bay MF, over six hours: the window in which NodeInfo
+    // (every three hours, kNodeInfoBeaconMs in app/state.h), a moving position
+    // (kPositionBeaconIntervalMs) and a stationary one
+    // (kPositionStationaryBeaconMs) all line up, so every count is whole.
+    // Duty is in parts-per-million because it is far below 1% and integer
+    // percent would call it zero.
+    constexpr std::uint64_t kWindowMs = 6ULL * 3600ULL * 1000ULL;
+    constexpr std::uint64_t kNodeInfoIntervalMs = 3ULL * 3600ULL * 1000ULL;
+    static_assert(kWindowMs % kPositionBeaconIntervalMs == 0U &&
+                      kWindowMs % kPositionStationaryBeaconMs == 0U &&
+                      kWindowMs % kNodeInfoIntervalMs == 0U,
+                  "the window must hold a whole number of every beacon");
+    const std::uint64_t window_us = kWindowMs * 1000ULL;
+    const std::uint64_t node_infos = kWindowMs / kNodeInfoIntervalMs;
+
+    // Out of the box SHARE POSITION is off: NodeInfo is all the deck says.
+    const std::uint64_t quiet_airtime_us = node_infos * node_info_us;
+    expectEqual("default beacon airtime per six hours (us)", quiet_airtime_us, 525312U);
+    expectEqual("default beacon duty cycle (ppm)", (quiet_airtime_us * 1000000ULL) / window_us,
+                24U);
+
+    // Sharing on and sitting still: one position per six hours.
+    const std::uint64_t still_airtime_us =
+        quiet_airtime_us + (kWindowMs / kPositionStationaryBeaconMs) * position_us;
+    expectEqual("sharing, stationary: airtime per six hours (us)", still_airtime_us, 665088U);
+    expectEqual("sharing, stationary: duty cycle (ppm)",
+                (still_airtime_us * 1000000ULL) / window_us, 30U);
+
+    // Sharing on and changing cell every hour: the most the schedule allows.
+    const std::uint64_t moving_airtime_us =
+        quiet_airtime_us + (kWindowMs / kPositionBeaconIntervalMs) * position_us;
+    expectEqual("sharing, moving: airtime per six hours (us)", moving_airtime_us, 1363968U);
+    expectEqual("sharing, moving: duty cycle (ppm)",
+                (moving_airtime_us * 1000000ULL) / window_us, 63U);
 
     std::printf("  position   %zu bytes  %.2f ms\n", position_bytes, position_us / 1000.0);
     std::printf("  nodeinfo   %zu bytes  %.2f ms\n", node_info_bytes, node_info_us / 1000.0);
-    std::printf("  steady state %.4f%% duty (computed, not measured)\n",
-                (window_airtime_us * 100.0) / static_cast<double>(window_us));
+    std::printf("  steady state %.4f%% duty by default, %.4f%% sharing and moving "
+                "(computed, not measured)\n",
+                (quiet_airtime_us * 100.0) / static_cast<double>(window_us),
+                (moving_airtime_us * 100.0) / static_cast<double>(window_us));
 }
 
 /// The airtime the old constants spent, so the regression this file guards is
@@ -301,18 +331,21 @@ void testOldConstantsWereOverBudget()
 {
     const std::uint32_t position_us = bayAirtimeUs(30);
     const std::uint32_t node_info_us = bayAirtimeUs(95);
-    // Priced over the same three-hour window as the current spacing, so the
-    // two are directly comparable: 180 positions and 120 NodeInfos against 12
-    // and 1.
+    // Priced over three hours: 180 positions and 120 NodeInfos, against the
+    // current schedule at its busiest -- SHARE POSITION on and the deck
+    // changing cell every hour, so three positions and one NodeInfo. (By
+    // default the current schedule sends no position at all.)
     const std::uint64_t window_us = 3ULL * 3600ULL * 1000000ULL;
     const std::uint64_t old_airtime_us = 180ULL * position_us + 120ULL * node_info_us;
     const std::uint64_t old_duty_ppm = (old_airtime_us * 1000000ULL) / window_us;
-    const std::uint64_t new_airtime_us = 12ULL * position_us + node_info_us;
+    const std::uint64_t new_airtime_us =
+        (window_us / 1000ULL / kPositionBeaconIntervalMs) * bayAirtimeUs(33) + node_info_us;
 
     expectEqual("old spacing airtime per three hours (us)", old_airtime_us, 57292800U);
     expectEqual("old spacing duty cycle (ppm)", old_duty_ppm, 5304U);
-    // 100 transmissions an hour against 4.33. The observed 42 in 24 minutes
-    // that prompted the fix is the same rate: 100/hr is 40 per 24 minutes.
+    // 100 transmissions an hour against at most 1.33. The observed 42 in 24
+    // minutes that prompted the fix is the same rate: 100/hr is 40 per 24
+    // minutes.
     expectTrue("the old spacing cost more than thirty times the new one",
                old_airtime_us > new_airtime_us * 30ULL);
 
